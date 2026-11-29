@@ -1,6 +1,6 @@
 # Project multiplexer, universal tile layout, and nested editor utility tabs
 
-- **Status:** in progress; implementation authorized 2026-11-29
+- **Status:** done; implementation installed and verification limits explicitly accepted by owner on 2026-11-29
 - **Urgency:** normal
 - **Source baseline:** `vscode/` at VSCodium `1.143.17954-insider`
 - **Scope:** Windows desktop first, using existing cross-platform Electron APIs without OS-specific window reparenting
@@ -57,7 +57,7 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 | [04 — Shared active-runtime chrome]([COMPLETED]_phase04_shared-active-project-chrome.md) | done | Real active sidebar/menu and sandboxed extension webview behavior/geometry; hidden-host compositor pixels remain a verification limit |
 | [05 — Nested editor utility tabs]([COMPLETED]_phase05_nested-editor-utility-tabs.md) | done | Native nested files/save/close/utility ownership and actual terminal revival across three fresh processes |
 | [06 — Lifecycle and cross-project files]([COMPLETED]_phase06_lifecycle-and-cross-project-files.md) | done | Transactional dirty/unknown-state vetoes, explicit local↔SSH Copy/Move, durable recoveries and profile/backup UI |
-| [07 — Integration and verification]([IN-PROGRESS]_phase07_integration-and-verification.md) | in progress | Final source patch, production Windows package/install, documentation and completion validation |
+| [07 — Integration and verification]([COMPLETED]_phase07_integration-and-verification.md) | done | Production Windows package/install, native completion validation, documented limits explicitly accepted by owner |
 
 ## Dependency order
 
@@ -81,8 +81,8 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 
 ## Related investigations
 
-- `docs/investigations/2026-11-28_cross-project-split-layout--per-window-remote-authority.md`
-- `docs/investigations/2026-11-28_nested-editor-terminal-tabs--workbench-composition.md`
+- `docs/investigations/[RESOLVED]_2026-11-28_cross-project-split-layout--per-window-remote-authority.md`
+- `docs/investigations/[RESOLVED]_2026-11-28_nested-editor-terminal-tabs--workbench-composition.md`
 
 ## Current verification
 
@@ -101,5 +101,7 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 - Existing **VSCodium Insiders** Start Menu entry directly targets the new executable; its previous shortcut is backed up in the ignored evidence directory.
 - The original installation is retained unchanged because its directory could not be renamed (EPERM despite full-control ACL and no installed VSCodium process). No processes were stopped, permissions changed or user settings/extensions replaced. Existing CLI PATH is unchanged; use the Start Menu entry and **Open Project Multiplexer**.
 - Homeserver smoke used only its task-owned scratch/server root. After confirming no task process remained, that root was renamed with `-retained`; no shared services or existing project data were changed.
-- Native completion validation returned **partial acceptance**: no demonstrated implementation defect; the approved second-physical-host check remains unperformed/unwaived. A subsequent nonactivating native window capture now shows the composed nine-tile installed UI; physical OS input remains untested. Final closeout must preserve those limits or obtain the missing evidence/explicit owner disposition.
+- Native completion validation returned **partial acceptance**, with no demonstrated implementation defect. The owner then selected **Accept documented verification limits**, explicitly waiving the live second-host check and accepting the recorded physical-input/source-versus-shipping limits. A subsequent nonactivating native capture shows the composed nine-tile installed UI. No missing check is relabeled as passed.
+- Implementation/install commit: `bda6c34`; closeout also makes native-only regression discovery safe in the standard renderer test runner while retaining all 154 native test passes.
+- Temporary proof scripts/hooks and the instrumented throwaway application were removed after verification. JSON receipts, screenshots, source baselines and recovery artifacts remain locally; helper paths in historical phase/ledger entries identify past executions, not installed commands.
 

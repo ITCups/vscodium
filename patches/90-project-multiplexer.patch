@@ -64,23 +64,26 @@ diff --git a/src/vs/base/parts/ipc/test/electron-main/ipc.electron.test.ts b/src
 new file mode 100644
 --- /dev/null	
 +++ b/src/vs/base/parts/ipc/test/electron-main/ipc.electron.test.ts	
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,59 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
 +import { deepStrictEqual, strictEqual } from 'assert';
-+import { app, ipcMain, WebContentsView } from 'electron';
++import electron from 'electron';
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../test/common/utils.js';
 +import { BufferWriter, serialize } from '../../common/ipc.js';
 +import { Server } from '../../electron-main/ipc.electron.js';
 +
-+suite('Electron IPC contents lifetime', () => {
++// The standard renderer runner also discovers electron-main files.
++const nativeSuite = process.type === 'browser' ? suite : suite.skip;
++nativeSuite('Electron IPC contents lifetime', () => {
 +	const store = ensureNoDisposablesAreLeakedInTestSuite();
 +
 +	for (const initialized of [false, true]) {
 +		test(`destroyed workbench releases ${initialized ? 'established' : 'handshaking'} client subscriptions`, async () => {
++			const { app, ipcMain, WebContentsView } = electron;
 +			await app.whenReady();
 +			const server = store.add(new Server());
 +			const counts = () => ['vscode:disconnect', 'vscode:message'].map(channel => ipcMain.listenerCount(channel));

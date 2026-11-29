@@ -36,6 +36,14 @@ Integrate the completed phases without changing normal single-project windows. V
 - Documentation and commit references.
 - Completion-validation result, with any environment limitation stated rather than substituted with easier checks.
 
+## Accepted verification disposition
+
+- Owner selected **Accept documented verification limits** on 2026-11-29 after the native completion gate reported partial acceptance with no demonstrated implementation defect.
+- The second physical SSH host/live transient-retry scenario remains unperformed; real same-host SSH and deterministic unrelated-host/retry coverage are retained as separate evidence. This is an explicit acceptance waiver, not a claim that the missing checks passed.
+- Source/native SSH, restart and recovery fixtures remain distinguished from installed shipping smoke. Physical OS input remains untested. A later unfocused native-window capture demonstrates the composed installed UI without changing the product.
+- Implementation/install commit: `bda6c34`; final record closeout follows separately. No push or upstream release was requested or performed.
+
+
 ## Non-goals
 
 - Replacing normal single-project windows by default.
