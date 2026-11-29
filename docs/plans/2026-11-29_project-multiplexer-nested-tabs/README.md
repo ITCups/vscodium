@@ -1,6 +1,6 @@
 # Project multiplexer, universal tile layout, and nested editor utility tabs
 
-- **Status:** pending user review after layout revision; no implementation started
+- **Status:** approved 2026-11-29; implementation pending owner request
 - **Urgency:** normal
 - **Source baseline:** `vscode/` at VSCodium `1.143.17954-insider`
 - **Scope:** Windows desktop first, using existing cross-platform Electron APIs without OS-specific window reparenting

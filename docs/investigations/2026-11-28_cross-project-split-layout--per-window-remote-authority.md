@@ -53,7 +53,7 @@ Trace the ownership and cardinality of workspace context, remote-agent connectio
 - Native architecture refined to one `WebContentsView` and renderer per tile. Multiple tiles may target one workspace/authority with independent renderer/extension-host state; no transparent multi-region views or shared renderer globals.
 
 ## Open questions / follow-ups
-- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan written at owner request; pending user review before coding.
+- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan approved 2026-11-29; implementation pending owner request.
 - Phase 01 must prove independent per-view native IPC and active-view composition before shared chrome implementation.
 
 ## Related records

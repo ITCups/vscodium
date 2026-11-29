@@ -35,5 +35,5 @@ Inspect the current editor and terminal implementations and identify whether a t
 - Per project, restore file order, active file, active outer utility, and persistent terminal sessions. Output, Problems, and Ports repopulate from live providers rather than persisted snapshots.
 
 ## Open questions / follow-ups
-- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan written at owner request; pending user review before coding.
+- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan approved 2026-11-29; implementation pending owner request.
 - Phase 05 determines the composite-editor input/pane contract and child activation, close/dirty, keyboard, and drag/drop integration.
