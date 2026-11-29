@@ -2,6 +2,12 @@ update vscode to [@@MS_TAG@@](@@MS_URL@@)
 
 @@RELEASE_NOTES@@
 
+## Custom desktop layout
+
+- Add the opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): independently hosted project, file, extension-view, terminal and utility tiles; minimum row/column spans, neighbor reflow, adjacent sashes and persisted layouts.
+- Add shared active-runtime chrome and project-area Files/Terminal/Output/Ports/Problems tabs, with nested file tabs and native save/close behavior.
+- Add eager per-host SSH restoration, bounded transient retries, retained tile-backup recovery and explicit streamed cross-runtime Copy/Move with recoverable source/replacement paths.
+
 ## x86 64bits
 
 <table>

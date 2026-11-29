@@ -18,11 +18,11 @@ Each project’s main working area presents outer Files, Terminal, Output, Ports
 - `vscode/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts` and `projectAreaEditorSerializer.test.ts`.
 
 ### Modify
-- `vscode/src/vs/workbench/browser/parts/editor/editorGroupView.ts` and `editorPanes.ts` — integrate the project-area pane without recursive project-area children or changing ordinary editor-pane ownership.
-- `vscode/src/vs/workbench/services/editor/common/editorService.ts` and browser editor service — route file-open/close/save requests to the active group’s Files child model in project-area mode.
-- `vscode/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts`, `terminalEditor.ts` and `terminalActions.ts` — reveal/create terminals in the utility host while preserving persistent-session and drag behavior.
-- `vscode/src/vs/workbench/contrib/output/browser/outputView.ts`, `contrib/markers/browser/markersView.ts`, and `contrib/remote/browser/tunnelView.ts` — extract/reuse widget bodies with explicit disposal and scoped context rather than moving the singleton PanelPart DOM.
-- `vscode/src/vs/workbench/workbench.common.main.ts` or the existing contribution import boundary — register the feature.
+- `vscode/src/vs/workbench/browser/parts/editor/{editorGroupView,editorCommands}.ts` and `services/editor/browser/editorService.ts` — native nested consumer routing and structural migration events.
+- `vscode/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts` — retained native terminal ownership; `terminal/electron-browser/localTerminalBackend.ts` — readiness before revived-process lookup.
+- `vscode/src/vs/workbench/contrib/output/browser/outputView.ts` and `services/commands/common/commandService.ts` — scoped utility command ownership and channel selection.
+- `vscode/src/vs/workbench/api/browser/mainThreadEditorTabs.ts` — stable outer input identity across mutable selected-child resources.
+- `vscode/src/vs/workbench/workbench.desktop.main.ts` — desktop contribution registration; native consumer/model/serializer and terminal readiness regressions follow existing suites.
 
 ## Implementation
 

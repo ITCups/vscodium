@@ -1,6 +1,6 @@
 # Project multiplexer, universal tile layout, and nested editor utility tabs
 
-- **Status:** approved 2026-11-29; implementation pending owner request
+- **Status:** in progress; implementation authorized 2026-11-29
 - **Urgency:** normal
 - **Source baseline:** `vscode/` at VSCodium `1.143.17954-insider`
 - **Scope:** Windows desktop first, using existing cross-platform Electron APIs without OS-specific window reparenting
@@ -21,8 +21,8 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 ### Grid and resizing
 
 - The layout is an explicit row/column track grid. Every tile stores its start row/column and row/column span; every track stores a proportional weight. All available space is filled.
-- Users can drag tiles, change spans, and drag grid sashes. Expanding a tile pushes overlapping tiles into the nearest suitable free cells while preserving relative order and existing spans.
-- If no suitable free cells remain, add an implicit row/column in the expansion direction and rebalance weights. Do not silently shrink other tiles’ spans or overflow the viewport.
+- Users can drag tiles, change spans, and drag grid sashes. Expanding a tile pushes overlapping tiles into the nearest suitable free cells while preserving relative order and requested minimum spans.
+- If no suitable free cells remain, add an implicit row/column in the expansion direction and rebalance weights. Neighbors may grow beyond their requested minimum spans to fill gaps; do not shrink below requested spans or overflow the viewport. Owner selected this fill rule during implementation.
 - Sash dragging redistributes weight only between the two adjacent tracks. Tiles spanning those tracks grow/shrink naturally; unrelated tracks keep their proportions.
 - Persist tile identities/content/runtime targets, positions, spans, track weights and the active runtime/tile. Restore the layout after restart and scale it to the new window/display size.
 
@@ -34,7 +34,7 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 - Outer utility tabs inside a full project tile are Files, Terminal, Output, Ports, and Problems. Only Files has a nested row of file tabs; utilities keep native instance/channel controls. Regular file/utility tiles remain independently placeable outside that hierarchy.
 - Restore project-tile file order, active file/utility, and persistent terminals. Output, Problems, and Ports repopulate from live providers.
 - Closing any tile or the shell performs that tile’s normal dirty checks and names the vetoing tile/runtime. No automatic save or hidden dirty runtime.
-- Tile dragging edits layout. Cross-runtime file Copy/Move is explicit and confirms destination/overwrite; file tabs do not implicitly transfer between tiles.
+- Tile dragging edits layout. Cross-runtime file Copy/Move is explicit and confirms destination/replacement; file tabs do not implicitly transfer between tiles. Owner approved recoverable Move: uncertain source or prior-destination data is retained under reported recovery paths rather than deleted; native providers cannot guarantee version-checked deletion.
 - Ctrl+Alt+Arrow navigates spatially and Ctrl+Alt+1…9 selects tiles in visual order; the shell consumes these before the workbench.
 
 ## Architecture decisions
@@ -51,13 +51,13 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 
 | Phase | Status | Deliverable |
 |---|---|---|
-| [01 — Embedded workbench foundation](phase01_embedded-workbench-foundation.md) | pending | Independent project and regular-file views; per-renderer configuration/IPC and composition proof |
-| [02 — Dynamic layout and persistence](phase02_dynamic-layout-persistence.md) | pending | Universal track grid, spans, deterministic reflow, resizing, shortcuts and persisted state |
-| [03 — SSH restoration and retry](phase03_ssh-restoration-and-retry.md) | pending | Eager tile restore, per-host queue/stagger, bounded retries, visible failures |
-| [04 — Shared active-runtime chrome](phase04_shared-active-project-chrome.md) | pending | Real active sidebar/top menu, all views/webviews, compact inactive tiles |
-| [05 — Nested editor utility tabs](phase05_nested-editor-utility-tabs.md) | pending | Files child tabs and Terminal/Output/Ports/Problems hosts with persistence |
-| [06 — Lifecycle and cross-project files](phase06_lifecycle-and-cross-project-files.md) | pending | Per-tile dirty-close vetoes and explicit streamed Copy/Move |
-| [07 — Integration and verification](phase07_integration-and-verification.md) | pending | Entry points, focused suites, packaged smoke, security/docs and completion validation |
+| [01 — Embedded workbench foundation]([COMPLETED]_phase01_embedded-workbench-foundation.md) | done | Independent real workbench views, exact native sender identity, storage/terminal/CWD isolation and targeted-input composition proof |
+| [02 — Dynamic layout and persistence]([COMPLETED]_phase02_dynamic-layout-persistence.md) | done | Universal spanning/reflow grid, adjacent sashes, navigation and actual process-restart persistence |
+| [03 — SSH restoration and retry]([COMPLETED]_phase03_ssh-restoration-and-retry.md) | done | Eager scheduler, canonical identity, real same-host SSH runtimes/PTYs/extensions/transfers; unrelated physical-host concurrency is unit-covered only |
+| [04 — Shared active-runtime chrome]([COMPLETED]_phase04_shared-active-project-chrome.md) | done | Real active sidebar/menu and sandboxed extension webview behavior/geometry; hidden-host compositor pixels remain a verification limit |
+| [05 — Nested editor utility tabs]([COMPLETED]_phase05_nested-editor-utility-tabs.md) | done | Native nested files/save/close/utility ownership and actual terminal revival across three fresh processes |
+| [06 — Lifecycle and cross-project files]([COMPLETED]_phase06_lifecycle-and-cross-project-files.md) | done | Transactional dirty/unknown-state vetoes, explicit local↔SSH Copy/Move, durable recoveries and profile/backup UI |
+| [07 — Integration and verification]([IN-PROGRESS]_phase07_integration-and-verification.md) | in progress | Final source patch, production Windows package/install, documentation and completion validation |
 
 ## Dependency order
 
@@ -77,8 +77,29 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 
 - [Project multiplexer shell — five-project ultrawide comparison](https://pages.itcups-forge.ru/p/BCt8Z9mOwF0lLSdU8Yj5RA/project-multiplexer-shell/) · `_review/project-multiplexer-shell/` · expires 2026-12-28. This validates navigation alternatives only. The universal spanning/reflow layout approved afterward requires a new mockup before visual implementation.
 - [Nested editor and terminal tabs — early hierarchy comparison](https://pages.itcups-forge.ru/p/1OB0fagTMSJliEz-hOdhvA/nested-editor-and-terminal-tabs/) · `_review/nested-editor-tabs/` · expires 2026-12-28. The later interview superseded these alternatives with outer utility tabs + nested files.
+- [Universal tiles — five-project ultrawide, round 2](https://pages.itcups-forge.ru/p/SIjJRXE5eV7X4q2ExPx_6Q/project-multiplexer-shell-round-2/) · `_review/project-multiplexer-shell-2/` · v1, expires 2026-12-29, shared with nobody. Interactive file/view/terminal splits, minimum spans, neighbor growth/reflow, adjacent sash controls, and both shared-sidebar/global-rail variants were exercised in Chromium. Published as a new private review; round 1 remains unchanged. Undo: owner can remove the new review in its UI; the agent will not issue destructive remote deletion. Additional sharing can be revoked with `publish_page.py share _review/project-multiplexer-shell-2/index.html --clear`.
 
 ## Related investigations
 
 - `docs/investigations/2026-11-28_cross-project-split-layout--per-window-remote-authority.md`
 - `docs/investigations/2026-11-28_nested-editor-terminal-tabs--workbench-composition.md`
+
+## Current verification
+
+- Final full source/extensions compile passed with zero errors (tracker 3554), after all ownership and IPC reconnect/disposal repairs.
+- Native five-project ultrawide smoke passed. Host reload exercised project/file/view/terminal/utility tiles, profile separation and recovery of unsaved bytes from a deliberately crashed tile.
+- Three fresh processes passed with actual persistent terminal process revival, preserved geometry/active identities/profiles/unsaved bytes (tracker 3541): `_review/multiplexer-native-proof/reload-restart-1795983245853-c730633d-a913-473e-a897-f5b99b7576dd/controller-result.json`.
+- Browser suites: 43 passed; compiled consumer suites: 58 passed plus the terminal backend harness. Expanded native suites: 154 passed, including shared IPC and real native contents destruction.
+- Mixed local/SSH smoke passed (3542): two remote projects, 1014 ms same-host stagger, real Linux extension/PTY CWD, exact Copy and recoverable Move, permanent failure and explicit fresh manual retry.
+- Recovery UI/reload smoke passed with clean process exit (3549), including deleted-profile replacement and real legacy-backup discovery/authority confirmation. Deliberate renderer crashes still emit generic disposed-frame diagnostics.
+- Hidden native targeted input and live extension-webview geometry are exercised. Physical OS hit testing, full hidden-host OOPIF compositor pixels and a second physical SSH host are not claimed.
+- Production minified Windows package passed (3550), including ten product checksums and 503 generated Node-cache entries. Unmodified shipping-code smoke passed (3561), then the installed copy passed the same nine-tile smoke (3562). Installed executable CLI reports `1.143.17954-insider`, source base `e646868227c3e3a9e3f24277c8c7220be42c0be7`, x64.
+
+## Local installation
+
+- Installed at `C:/Users/IT_Cups/AppData/Local/Programs/VSCodium Insiders - Multiplexer`.
+- Existing **VSCodium Insiders** Start Menu entry directly targets the new executable; its previous shortcut is backed up in the ignored evidence directory.
+- The original installation is retained unchanged because its directory could not be renamed (EPERM despite full-control ACL and no installed VSCodium process). No processes were stopped, permissions changed or user settings/extensions replaced. Existing CLI PATH is unchanged; use the Start Menu entry and **Open Project Multiplexer**.
+- Homeserver smoke used only its task-owned scratch/server root. After confirming no task process remained, that root was renamed with `-retained`; no shared services or existing project data were changed.
+- Native completion validation returned **partial acceptance**: no demonstrated implementation defect; the approved second-physical-host check remains unperformed/unwaived. A subsequent nonactivating native window capture now shows the composed nine-tile installed UI; physical OS input remains untested. Final closeout must preserve those limits or obtain the missing evidence/explicit owner disposition.
+

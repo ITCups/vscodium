@@ -43,6 +43,10 @@ Download latest release here:
 :tada: :tada:
 
 [More info / helpful tips are here.](https://github.com/VSCodium/vscodium/blob/master/docs/index.md)
+### Custom desktop project layout
+
+This checkout adds an opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): independent local/SSH project, file, extension-view, terminal and utility tiles with spanning/resizable layouts and nested file tabs. Ordinary windows keep their existing behavior. This feature is specific to builds from this checkout, not the upstream download links above.
+
 
 
 #### <a id="install-with-brew"></a>Install with Brew (Mac)

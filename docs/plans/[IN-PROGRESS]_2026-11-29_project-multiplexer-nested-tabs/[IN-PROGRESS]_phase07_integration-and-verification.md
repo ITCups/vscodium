@@ -6,23 +6,15 @@ Integrate the completed phases without changing normal single-project windows. V
 
 **Done when:** the multiplexer has discoverable entry points and current documentation; focused regressions pass; a packaged build exercises five local/SSH-capable project tiles plus regular file/extension/terminal/utility tiles, shared chrome, nested tabs, spanning/reflow, persisted layouts, restoration, dirty close and file transfer; all known implementation gaps are fixed or the plan remains incomplete.
 
-## Files
+## Implemented files and release path
 
-### Modify
-- `vscode/src/vs/code/electron-main/app.ts` and `main.ts` — final service/entry-point wiring only where already required by earlier phases.
-- `vscode/src/vs/platform/windows/electron-main/windowsMainService.ts` — explicit multiplexer open path using existing window configuration/profile policy.
-- `vscode/src/vs/workbench/browser/actions/layoutActions.ts` or the existing command registration owner — `Open Project Multiplexer` and layout commands.
-- `vscode/src/vs/platform/environment/common/argv.ts` and the CLI help/localization owner — explicit `--multiplexer` entry without changing default launch behavior.
-- `vscode/src/vs/workbench/contrib/multiplexer/common/multiplexerTelemetry.ts` — final allowlisted non-secret events only.
-- `docs/usage.md` — opening projects, active-project UI, layout editing/persistence, nested tabs, shortcuts, close and file transfer.
-- `docs/troubleshooting.md` — SSH queue/retry behavior, final connection errors, manual retry and state recovery.
-- `docs/howto-build.md` — any new build/test prerequisite actually introduced; do not repeat existing instructions.
-- `docs/investigations/2026-11-28_cross-project-split-layout--per-window-remote-authority.md` and `2026-11-28_nested-editor-terminal-tabs--workbench-composition.md` — implementation evidence and final disposition.
-- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/README.md` — final phase links/statuses and verification evidence.
-
-### Add
-- `vscode/test/smoke/src/areas/multiplexer/multiplexer.test.ts` — packaged end-to-end path.
-- `vscode/src/vs/platform/multiplexer/test/common/multiplexerFixtures.ts` — deterministic isolated fixtures shared by tests, if duplication exists.
+- `vscode/src/vs/code/electron-main/app.ts`, `platform/windows/electron-main/windowsMainService.ts`, `platform/launch/electron-main/launchMainService.ts` and `platform/environment/{common,node}/argv.ts` — explicit `--project-multiplexer` launch/restore without default opt-in.
+- `vscode/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts` — discoverable open/layout/transfer/recovery actions.
+- `patches/90-project-multiplexer.patch` — complete feature and consumer regressions exported relative to preserved session baselines, not the nested repository's pre-existing changes.
+- `README.md`, `docs/usage.md`, `docs/troubleshooting.md`, `release_notes.md`, related investigations and this plan — actual commands, behavior, evidence and limits.
+- Existing focused suite conventions provide permanent regression coverage; isolated actual-app scripts under `_review/multiplexer-native-proof/` provide native/remote/shipping acceptance rather than a second permanent smoke harness.
+- Production build: native Node + `gulp --cwd <vscode-root> --gulpfile build/gulpfile.vscode.ts vscode-win32-x64-min`; subsequent source-only rebuild uses `vscode-win32-x64-min-packing`. This explicit gulpfile selects the registered packaging tasks on this checkout.
+- No new production telemetry, runtime source hooks or build dependencies were introduced. Hidden/no-focus launch wrappers exist only in ignored proof tooling; installed source/preloads are the unmodified shipping bundles.
 
 ## Implementation
 

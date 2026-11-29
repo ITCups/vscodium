@@ -4,7 +4,7 @@
 - **Status:** open
 - **Symptom:** The workbench cannot switch between files and terminals as nested tabs in the main editor working area.
 - **Affected targets:** Local VSCodium Insiders source and build (`1.143.17954-insider`).
-- **Invasiveness agreed:** read-only source investigation and design discussion; no feature implementation yet.
+- **Invasiveness agreed:** owner authorized all seven implementation phases on 2026-11-29; verified custom Windows build installed side-by-side without replacing the locked previous installation.
 - **Changes made on live systems:** Published private interactive look page v1 at https://pages.itcups-forge.ru/p/1OB0fagTMSJliEz-hOdhvA/nested-editor-and-terminal-tabs/ (expires 2026-12-28; shared with nobody). Undo: owner removes the hosted page through the look-page-host dashboard; local `_review/nested-editor-tabs/` remains.
 
 ## Look pages
@@ -35,5 +35,5 @@ Inspect the current editor and terminal implementations and identify whether a t
 - Per project, restore file order, active file, active outer utility, and persistent terminal sessions. Output, Problems, and Ports repopulate from live providers rather than persisted snapshots.
 
 ## Open questions / follow-ups
-- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan approved 2026-11-29; implementation pending owner request.
-- Phase 05 determines the composite-editor input/pane contract and child activation, close/dirty, keyboard, and drag/drop integration.
+- `docs/plans/[IN-PROGRESS]_2026-11-29_project-multiplexer-nested-tabs/` — composite model/pane, native consumers and utilities implemented; final completion validation is pending.
+- Actual nested desktop proof covers shared untitled Save As, independent selection, terminal migration/close cancellation, Close Others and scoped Output ownership. Three fresh native processes prove persistent terminal process revival. See the companion [implementation ledger](2026-11-28_cross-project-split-layout--per-window-remote-authority.md) for exact receipts and verification limits.

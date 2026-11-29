@@ -6,20 +6,14 @@ Saved layouts restore every local/SSH tile runtime eagerly, including several ti
 
 **Done when:** a mixed local/SSH tile layout restores automatically; same-host tile runtimes start serially with a 1 s stagger; unrelated hosts are not serialized; transient failures receive three total attempts with 1 s/2 s retry delays; permanent failures are visible without retries or remote-state changes.
 
-## Files
+## Implemented files
 
-### Add
-- `vscode/src/vs/platform/multiplexer/common/projectRestore.ts` — host key, failure category and scheduler types.
-- `vscode/src/vs/platform/multiplexer/electron-main/projectRestoreScheduler.ts` — per-host queues, delay/backoff, cancellation and attempt accounting.
-- `vscode/src/vs/platform/multiplexer/test/electron-main/projectRestoreScheduler.test.ts`.
-- `vscode/test/smoke/src/areas/multiplexer/multiplexer.remote.test.ts` — real remote restoration coverage using the smoke fixture’s isolated target.
-
-### Modify
-- `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts` — eager saved-tile restoration and per-tile runtime events.
-- `vscode/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts` — connecting/retrying/ready/failed rendering state and disposal cancellation.
-- `vscode/src/vs/platform/remote/common/remoteAuthorityResolver.ts` and the existing resolver path — expose a stable non-secret error classification if current errors are insufficient; do not classify by localized message text.
-- `vscode/src/vs/code/electron-browser/multiplexer/multiplexer.ts` — retry progress and actionable error state.
-- `vscode/test/smoke/src/main.ts` and the smoke area index — register only the new suite.
+- `vscode/src/vs/platform/multiplexer/common/projectRestore.ts` — typed failure categories and canonical scheduling contract.
+- `vscode/src/vs/platform/multiplexer/electron-main/{projectRestoreScheduler,sshRestoreHostIdentity,multiplexerMainService,tileRetry,tileWorkbenchView}.ts` — eager FIFO restoration, bounded retries, safe identity discovery, retained-runtime retry and actual ready generations.
+- `vscode/src/vs/platform/multiplexer/test/electron-main/{projectRestoreScheduler,sshRestoreHostIdentity,tileRetry}.test.ts` — focused behavioral coverage.
+- `vscode/src/vs/workbench/electron-browser/multiplexer/{multiplexer.contribution,tileBackupActions}.ts` — per-tile status and explicit retry/profile recovery.
+- Existing resolver error categories were sufficient; no localized-message classifier or alternate remote resolver API was introduced.
+- Real desktop SSH acceptance uses the isolated `_review/multiplexer-native-proof/integration-ssh-probe.cjs` fixture, not a new permanent smoke harness. Evidence and exact limits are in the plan README and investigation ledger.
 
 ## Implementation
 

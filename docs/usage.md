@@ -5,6 +5,7 @@
 ## Table of Contents
 
 - [Sign in with GitHub](#signin-github)
+- [Project Multiplexer](#project-multiplexer)
 - [Accounts authentication](https://github.com/VSCodium/vscodium/blob/master/docs/accounts-authentication.md)
 - [How do I run VSCodium in portable mode?](#portable)
 - [How do I fix the default file manager?](#file-manager)
@@ -74,3 +75,26 @@ On Linux, when installed with a package manager, `codium` has been installed in 
 ### <a id="from-linux-targz"></a>From Linux .tar.gz
 
 When the archive `VSCodium-linux-<arch>-<version>.tar.gz` is extracted, the main entry point for VSCodium is `./bin/codium`.
+
+## <a id="project-multiplexer"></a>Project Multiplexer
+
+In desktop builds from this checkout, run **Open Project Multiplexer** from the Command Palette and select project folders. Alternatively:
+
+```sh
+codium --project-multiplexer /path/to/project-a /path/to/project-b
+codium --project-multiplexer
+```
+
+The second command restores the saved layout. Normal project windows do not enable this layout automatically.
+
+- Use a tile header to add a project, file, native extension view, terminal or Output/Ports/Problems tile. Choose its runtime project; files require a full URI in that runtime. Extension views can be selected by name or identifier.
+- Drag headers to rearrange tiles. Placement controls accept one-based row, column, minimum row span and minimum column span, then ask which direction to move neighbors. Neighbors grow to fill gaps; larger minimum spans may add tracks. Drag sashes to redistribute adjacent track widths/heights.
+- The focused tile supplies the shared sidebar and top menu. Each tile has an independent renderer, extensions and settings/profile context—even when two tiles target the same workspace. Unsaved buffers are not shared between those runtimes.
+- Project tiles contain **Files**, **Terminal**, **Output**, **Ports** and **Problems**. Only Files has a second row of file tabs. Switching utilities retains terminal sessions; native channel/instance controls remain available.
+- Use **Ctrl+Alt+Arrow** for spatial navigation and **Ctrl+Alt+1…9** for visual-order selection.
+- Geometry, content, active tile, profiles and editor state persist. Saved runtimes start eagerly. Same-host SSH starts are serialized with a one-second interval after settlement. Declared transient startup failures retry after one and two seconds; permanent failures require manual Retry. SSH resolver extensions can perform additional internal connection attempts.
+- Closing a tile or shell checks every affected runtime's unsaved state. An unavailable/crashed renderer requires explicit native approval; it is never treated as clean.
+- **Copy Files to Another Tile** and **Move Files to Another Tile** require explicit source, destination and replacement confirmation. Move retains the original under a reported recovery path; replacement retains the prior destination. These operations do not merge directories or silently delete uncertain data. Use **File Transfer Recoveries** to inspect receipts and retained paths.
+- **Recover Retained Tile Backup** reopens retained unsaved data. Legacy backups without known authority require the original runtime and explicit confirmation. A deleted profile requires an existing replacement; **Select Profile and Retry Failed Tile** changes the profile without changing the tile/workspace identity.
+
+SSH requires a compatible remote resolver extension and its working SSH configuration/trust. The multiplexer does not install credentials, bypass host verification or change remote services. Each tile consumes its own workbench/extension-host resources.

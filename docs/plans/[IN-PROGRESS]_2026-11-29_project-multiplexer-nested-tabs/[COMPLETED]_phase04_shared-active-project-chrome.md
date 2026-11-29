@@ -6,21 +6,14 @@ The owner selected one shared active-project sidebar/top menu with every built-i
 
 **Done when:** focusing a project, file, extension, terminal or utility tile moves the shared sidebar/top menu to its runtime; arbitrary built-in/extension sidebar views and sandboxed webviews retain normal behavior; shell-only tiles retain the previous runtime; inactive tiles remain independently interactive.
 
-## Files
+## Implemented files
 
-### Add
-- `vscode/src/vs/workbench/services/multiplexer/common/multiplexerView.ts` — renderer mode, runtime identity and tile/chrome bounds contracts.
-- `vscode/src/vs/workbench/services/multiplexer/browser/multiplexerViewService.ts` — active/compact transitions and layout coordination.
-- `vscode/src/vs/workbench/browser/multiplexer/multiplexerWorkbenchLayout.ts` — native active-view geometry and compact-part rules.
-- `vscode/src/vs/workbench/test/browser/multiplexer/multiplexerWorkbenchLayout.test.ts`.
-
-### Modify
-- `vscode/src/vs/workbench/browser/layout.ts` — explicit multiplexer presentation state; do not overload Zen Mode or auxiliary-window state.
-- `vscode/src/vs/workbench/browser/workbench.ts` — register the tile-local service only for embedded project windows.
-- `vscode/src/vs/workbench/browser/parts/sidebar/sidebarPart.ts`, `parts/titlebar/titlebarPart.ts`, and `parts/editor/editorPart.ts` — consume explicit geometry/mode without changing normal windows.
-- `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts` — active-expanded bounds and z-order updates.
-- `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts` — tile activation, runtime selection, focus and shell command routing.
-- `vscode/src/vs/code/electron-main/app.ts` — preserve normal webview/navigation/permission boundaries for tile views.
+- `vscode/src/vs/workbench/services/layout/browser/layoutService.ts` — explicit tile-layout capability; ordinary workbench consumers do not receive a no-op multiplexer service.
+- `vscode/src/vs/workbench/browser/layout.ts` — tile-local editor/view geometry and compact presentation.
+- `vscode/src/vs/workbench/electron-browser/multiplexer/{tileWorkbenchLayout,multiplexerClient,multiplexer.contribution}.ts` — active/compact geometry, native IPC and actual controls.
+- `vscode/src/vs/platform/multiplexer/electron-main/{multiplexerWindow,multiplexerMainService,tileWorkbenchView}.ts` — native expanded/compact stacking, focus/sender identity and independent runtime state.
+- `vscode/src/vs/code/electron-main/app.ts` and native window/browser-view adapters — preserve sandbox/navigation/permission and exact sender boundaries.
+- Actual extension-view/webview and targeted-input fixtures live under `_review/multiplexer-native-proof/`; verified behavior, geometry and compositor limits are recorded in the README/ledger. No copied extension HTML or unrestricted bridge was added.
 
 ## Implementation
 

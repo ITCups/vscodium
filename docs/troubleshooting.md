@@ -152,3 +152,13 @@ Some users report Windows Defender detecting the VSCodium installer as `Cinjo` o
 - Verify the SHA256/SHA512 checksum of the downloaded file against the `.sha256` or `.sha512` file published alongside each release.
 - If Defender blocks the installer, add an exclusion for the downloaded file, run the install, then remove the exclusion.
 - You can also report the false positive directly to Microsoft via the [Windows Defender Security Intelligence submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission).
+
+## Project Multiplexer
+
+- **Tile stays connecting or fails:** inspect its original error and resolver output. Manual **Retry** starts a fresh operation; restarting VSCodium does not repair authentication, trust or missing resolver/server prerequisites. Remote resolver extensions may perform internal retries in addition to the multiplexer’s three-attempt transient budget.
+- **SSH aliases use the same machine:** scheduling reads literal SSH configuration without executing `Match exec` or making discovery connections. Keep canonical `HostName` values consistent. Dynamic identity or DNS canonicalization is rejected rather than guessed.
+- **Custom SSH client/home:** identity discovery uses the native user SSH home and `remote.SSH.configFile`. For MSYS or another client with different home/Include syntax, select an explicit matching configuration with literal `HostName` entries; those alternate path semantics are not inferred. Use the same scheduling configuration for participating tile profiles.
+- **Deleted profile:** use **Select Profile and Retry Failed Tile**, or select an existing replacement during **Recover Retained Tile Backup**. Workspace/tile/backup ownership is retained.
+- **Crashed tile or missing layout:** keep the retained backup and use **Recover Retained Tile Backup**. Unknown legacy authority requires the original project URI/host and explicit confirmation. Do not rename backup directories to force another runtime.
+- **Copy/Move interrupted:** use **File Transfer Recoveries**. Preserve reported staging/source/prior-destination paths until their contents are checked; do not treat a recovery receipt as permission to delete data.
+- **Resource usage:** each tile owns a renderer and extension runtime. A hidden 3440×1440 smoke on this workstation reached five local project tiles in about 8 s with about 3.0 GiB aggregate private bytes; nine mixed tiles used about 5.0 GiB. These are one-run observations, not a memory limit or performance guarantee.
