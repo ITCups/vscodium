@@ -1,6 +1,6 @@
 # Investigation: dynamic split-screen projects across local and SSH-remote machines
 
-- **Started:** 2026-11-28 · **Last updated:** 2026-11-28
+- **Started:** 2026-11-28 · **Last updated:** 2026-11-29
 - **Status:** open
 - **Symptom:** One VSCodium window cannot multiplex independent projects with a dynamic split-screen layout when projects belong to different local/SSH-remote authorities.
 - **Affected targets:** Local VSCodium Insiders source and build (`1.143.17954-insider`); no remote machines contacted.
@@ -47,7 +47,8 @@ Trace the ownership and cardinality of workspace context, remote-agent connectio
 - The five-project ultrawide review confirmed the shared-sidebar model over a global project rail with local sidebars.
 
 ## Open questions / follow-ups
-- Implementation planning is not yet authorized. Define the native WebContents/view shell, generic view/webview projection protocol, persistence schema, and failure telemetry before coding.
+- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan written at owner request; pending user review before coding.
+- Phase 01 must prove independent per-view native IPC and active-view composition before shared chrome implementation.
 
 ## Related records
 - `2026-11-28_nested-editor-terminal-tabs--workbench-composition.md` — prior editor/terminal nesting feasibility and interactive layout review.

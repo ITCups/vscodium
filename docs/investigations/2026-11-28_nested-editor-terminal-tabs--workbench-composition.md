@@ -1,6 +1,6 @@
 # Investigation: nested editor and terminal tabs feasibility
 
-- **Started:** 2026-11-28 · **Last updated:** 2026-11-28
+- **Started:** 2026-11-28 · **Last updated:** 2026-11-29
 - **Status:** open
 - **Symptom:** The workbench cannot switch between files and terminals as nested tabs in the main editor working area.
 - **Affected targets:** Local VSCodium Insiders source and build (`1.143.17954-insider`).
@@ -35,4 +35,5 @@ Inspect the current editor and terminal implementations and identify whether a t
 - Per project, restore file order, active file, active outer utility, and persistent terminal sessions. Output, Problems, and Ports repopulate from live providers rather than persisted snapshots.
 
 ## Open questions / follow-ups
-- Implementation planning is not yet authorized. Determine the composite-editor input/pane contract and child activation, close/dirty, keyboard, and drag/drop integration before coding.
+- `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan written at owner request; pending user review before coding.
+- Phase 05 determines the composite-editor input/pane contract and child activation, close/dirty, keyboard, and drag/drop integration.
