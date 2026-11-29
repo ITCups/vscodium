@@ -4,7 +4,7 @@
 
 Integrate the completed phases without changing normal single-project windows. Verification covers the requested behavior and failure boundaries, not every VSCodium feature or platform. Finish with a packaged desktop smoke and the native completion-validation gate.
 
-**Done when:** the multiplexer has discoverable entry points and current documentation; focused regressions pass; a packaged build exercises five local/SSH-capable projects, shared chrome, nested tabs, persisted layouts, restoration, dirty close and file transfer; all known implementation gaps are fixed or the plan remains incomplete.
+**Done when:** the multiplexer has discoverable entry points and current documentation; focused regressions pass; a packaged build exercises five local/SSH-capable project tiles plus regular file/extension/terminal/utility tiles, shared chrome, nested tabs, spanning/reflow, persisted layouts, restoration, dirty close and file transfer; all known implementation gaps are fixed or the plan remains incomplete.
 
 ## Files
 
@@ -31,7 +31,7 @@ Integrate the completed phases without changing normal single-project windows. V
 3. Review security boundaries: sandboxed project/shell preloads, sender validation, navigation denial, webview CSP/message scope, destination overwrite confirmation and non-secret logs. Fix findings before completion.
 4. Document actual commands, shortcuts, persistence/retry semantics and recovery. Update the investigations and link the plan/look pages; do not claim unexecuted remote or packaged checks.
 5. Run focused unit suites and `npm run compile` from `vscode/`, followed by the actual multiplexer desktop path. Run existing focused editor, terminal, remote and lifecycle suites affected by the changes.
-6. Build/package the Windows desktop target through the established tracker-wrapped build. Exercise the packaged smoke with five projects at ultrawide size, custom proportional layout and restart.
+6. Build/package the Windows desktop target through the established tracker-wrapped build. Exercise the packaged smoke at ultrawide size with five project tiles plus regular file, extension-view, terminal and utility tiles; verify splitting, multi-track spans, push/reflow, adjacent-track resizing, proportional persistence and restart.
 7. Verify two same-host SSH projects and a second-host project, including transient retry and permanent failure. Check shared extension webview, nested Files/dirty close, persistent terminal revival and local↔SSH transfer.
 8. Run OMP completion validation with the original requirements and approved interview decisions. Returned gaps go back to the owning phase. Rename completed phase files and the plan directory only after all acceptance checks pass.
 

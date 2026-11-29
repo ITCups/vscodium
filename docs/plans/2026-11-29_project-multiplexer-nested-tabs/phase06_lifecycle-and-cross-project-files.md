@@ -17,19 +17,19 @@ Independent projects need independent close vetoes. Closing the shell must not b
 - `vscode/src/vs/platform/multiplexer/test/electron-main/projectLifecycleCoordinator.test.ts` and `projectFileTransferService.test.ts`.
 
 ### Modify
-- `vscode/src/vs/platform/multiplexer/electron-main/projectWorkbenchView.ts` — project unload adapter and renderer file-operation channel.
+- `vscode/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts` — project unload adapter and renderer file-operation channel.
 - `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts` — host close interception without bypassing renderer hot exit.
 - `vscode/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts` — reuse the existing unload/veto protocol for project adapters; do not register fake top-level BrowserWindows.
 - `vscode/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts` — expose Copy/Move to Project actions; no cross-project tab-drop handler.
 
 ## Implementation
 
-1. Closing a tile invokes that project’s normal renderer unload/dirty protocol. Closing the multiplexer asks each ready project, collects/identifies the first veto and keeps the shell plus all projects open. Never destroy all views before the checks complete.
-2. Handle disconnected/crashed projects explicitly. A project with unknown dirty state blocks force-free close and offers a deliberate recovery path; do not mark it clean merely because the renderer is unavailable.
+1. Closing a tile invokes that tile renderer’s normal unload/dirty protocol. Closing the multiplexer asks every ready tile, collects/identifies the first veto by tile and runtime label, and keeps the shell plus all tiles open. Never destroy all views before the checks complete.
+2. Handle disconnected/crashed tiles explicitly. A tile with unknown dirty state blocks force-free close and offers a deliberate recovery path; do not mark it clean merely because the renderer is unavailable.
 3. Copy/Move starts with source file/directory, destination project and destination URI pickers. Show overwrite confirmation with both project labels. Dirty source files require Save or Cancel before transfer so disk content and editor content cannot diverge silently.
 4. Stream bytes between the source and destination projects through a bounded main-process relay using their own file providers. Apply cancellation/backpressure and clean partial destination data on failure where safely possible; never buffer an entire directory in memory.
 5. Copy completes after destination close/write verification. Move deletes the source only after the complete destination operation succeeds. Overwrite and directory merge behavior must be explicit; no silent recursive deletion.
-6. Report progress by project ID and transfer ID. Cancelled/failed transfers leave the source intact and provide a concrete destination cleanup/error result.
+6. Report progress by source/destination tile ID, runtime ID and transfer ID. Cancelled/failed transfers leave the source intact and provide a concrete destination cleanup/error result.
 7. Refresh/reveal the destination through its workbench after success. Preserve the source editor when Move vetoes or fails.
 
 ## Checks

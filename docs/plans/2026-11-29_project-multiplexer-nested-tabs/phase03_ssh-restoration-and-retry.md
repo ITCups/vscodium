@@ -2,9 +2,9 @@
 
 ## Context and outcome
 
-Saved layouts restore every local/SSH project eagerly. Same-machine parallel SSH starts can fail, so same-host startup is queued and staggered while unrelated hosts remain parallel. Retry is deliberately bounded and error-aware.
+Saved layouts restore every local/SSH tile runtime eagerly, including several tiles targeting one project. Same-machine parallel SSH starts can fail, so same-host startup is queued and staggered while unrelated hosts remain parallel. Retry is deliberately bounded and error-aware.
 
-**Done when:** a mixed local/SSH layout restores automatically; same-host projects start serially with a 1 s stagger; unrelated hosts are not serialized; transient failures receive three total attempts with 1 s/2 s retry delays; permanent failures are visible without retries or remote-state changes.
+**Done when:** a mixed local/SSH tile layout restores automatically; same-host tile runtimes start serially with a 1 s stagger; unrelated hosts are not serialized; transient failures receive three total attempts with 1 s/2 s retry delays; permanent failures are visible without retries or remote-state changes.
 
 ## Files
 
@@ -15,8 +15,8 @@ Saved layouts restore every local/SSH project eagerly. Same-machine parallel SSH
 - `vscode/test/smoke/src/areas/multiplexer/multiplexer.remote.test.ts` — real remote restoration coverage using the smoke fixture’s isolated target.
 
 ### Modify
-- `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts` — eager saved-project restoration and per-project runtime events.
-- `vscode/src/vs/platform/multiplexer/electron-main/projectWorkbenchView.ts` — connecting/retrying/ready/failed rendering state and disposal cancellation.
+- `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts` — eager saved-tile restoration and per-tile runtime events.
+- `vscode/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts` — connecting/retrying/ready/failed rendering state and disposal cancellation.
 - `vscode/src/vs/platform/remote/common/remoteAuthorityResolver.ts` and the existing resolver path — expose a stable non-secret error classification if current errors are insufficient; do not classify by localized message text.
 - `vscode/src/vs/code/electron-browser/multiplexer/multiplexer.ts` — retry progress and actionable error state.
 - `vscode/test/smoke/src/main.ts` and the smoke area index — register only the new suite.
@@ -24,7 +24,7 @@ Saved layouts restore every local/SSH project eagerly. Same-machine parallel SSH
 ## Implementation
 
 1. Derive a canonical host key from the parsed remote authority/resolver identity. Local projects use the local scheduler path and are not put on remote-host queues.
-2. Restore all saved descriptors immediately. Each host has an independent FIFO queue; a project starts only after the previous same-host initial attempt settles and a 1 s start gap elapses. Different host queues run concurrently.
+2. Restore all saved tile descriptors immediately. Each host has an independent FIFO queue; a tile runtime starts only after the previous same-host initial attempt settles and a 1 s start gap elapses. Different host queues run concurrently.
 3. Attempt at most three times total. After transient failures on attempts 1 and 2, wait 1 s and 2 s respectively before the next attempt. Keep the per-host ordering and do not let a retry overlap another attempt to that host.
 4. Retry only transient connection/setup failures established by the resolver. Authentication, permission, unknown-host configuration, invalid authority and cancelled shutdown are final. Preserve the original error and attempt number for diagnostics.
 5. Publish `connecting`, `waiting`, `retrying`, `ready`, `reconnecting`, and `failed` to the owning tile. Show an explicit manual Retry after final failure; manual retry starts a fresh three-attempt operation only on user action.

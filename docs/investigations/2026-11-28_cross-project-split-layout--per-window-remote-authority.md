@@ -46,6 +46,12 @@ Trace the ownership and cardinality of workspace context, remote-agent connectio
 - **Navigation:** click/focus activates a tile. Ctrl+Alt+Arrow provides spatial navigation and Ctrl+Alt+1…9 direct selection; the shell owns these shortcuts before the active workbench.
 - The five-project ultrawide review confirmed the shared-sidebar model over a global project rail with local sidebars.
 
+## Design amendments — 2026-11-29
+- The layout is a heterogeneous grid of globally independent project, file, extension-view, terminal and utility tiles. Regular tiles choose a runtime target when opened; focusing any runtime-backed tile selects that target for shared chrome.
+- Tiles use explicit row/column tracks, proportional track weights and row/column spans. Span growth pushes overlapping tiles into nearest suitable free cells in relative order, adding/rebalancing implicit tracks when no placement remains.
+- Sashes adjust only adjacent track weights. Projects append equally to the initial row; regular tiles split the active tile. All tile content/runtime targets, tracks, placements, spans and active runtime persist.
+- Native architecture refined to one `WebContentsView` and renderer per tile. Multiple tiles may target one workspace/authority with independent renderer/extension-host state; no transparent multi-region views or shared renderer globals.
+
 ## Open questions / follow-ups
 - `docs/plans/2026-11-29_project-multiplexer-nested-tabs/` — seven-phase implementation plan written at owner request; pending user review before coding.
 - Phase 01 must prove independent per-view native IPC and active-view composition before shared chrome implementation.
