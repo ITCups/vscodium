@@ -47,6 +47,8 @@ Download latest release here:
 
 This checkout adds an opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): independent local/SSH project, file, extension-view, terminal and utility tiles with spanning/resizable layouts and nested file tabs. Ordinary windows keep their existing behavior. This feature is specific to builds from this checkout, not the upstream download links above.
 
+Custom builds also need a matching remote server; upstream release URLs may not contain it. See [custom-build Remote SSH installation](docs/troubleshooting.md#custom-build-remote-ssh) for the Linux x64 distribution and installation checks.
+
 
 
 #### <a id="install-with-brew"></a>Install with Brew (Mac)

@@ -76,6 +76,21 @@ On the server, in the `sshd` config, `AllowTcpForwarding` need to be set to `yes
 
 It might requires additional dependencies due to the OS/distro (alpine).
 
+#### <a id="custom-build-remote-ssh"></a>Custom-build server downloads return HTTP 404
+
+Successful public-key authentication followed by an archive download 404 is a distribution problem, not an SSH-agent problem. A custom desktop build needs a server built from the same patched source for the remote operating system/architecture, including its native dependencies. Do not skip commit validation or rewrite another release's commit.
+
+For this checkout's `1.143.17954-insider` desktop, the Linux x64 distribution was built with the normal REH bundler/packaging tasks and installed on `homeserver` at:
+
+```text
+~/.vscodium-server-insiders/bin/e646868227c3e3a9e3f24277c8c7220be42c0be7/
+```
+
+Open Remote - SSH can reuse this matching installation without downloading the missing upstream archive. Reconnect normally; no client settings change is needed. Other hosts and future desktop commits require their own matching installation.
+
+The local archive is `assets/vscodium-reh-linux-x64-1.143.17954-insider-custom-e6468682.tar.gz` (generated artifact, not committed). Its SHA-256, source identity, startup/native-runtime checks and recovery directory are recorded in the [deployment investigation](investigations/[RESOLVED]_2026-11-30_remote-ssh-install-404--unpublished-custom-build.md). Interactive desktop reconnect was not exercised by those command-line checks.
+
+
 ### <a id="linux-no-window"></a>_The window doesn't show up_
 
 If you are under Wayland:
