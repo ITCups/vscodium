@@ -1,6 +1,6 @@
 # Phase 07 — Cross-project integration and installed smoke
 
-- **Status:** pending; owner main session.
+- **Status:** done; final owned patch, packaged/installed native workflows, current Hub VSIX and independent completion audit verified. Companion deployment not performed.
 - **Parent:** [Working-area integration](README.md).
 - **Depends on:** all implementation phases; active workers must finish before final build/check pass.
 
@@ -25,4 +25,10 @@ Perform proportionate independent code/security/lifecycle review before commits.
 
 Retain concise receipts, commands/results and native UI evidence in the existing review/evidence conventions. Distinguish source fixtures, installed shipping runtime, OS handoff, remote connection and human visual judgment. No blanket matrix of every device/platform is a default completion gate. Known required behavior failures are fixed, not waived by narrowing tests. Any material unavailable prerequisite is reported precisely; do not label partial implementation complete.
 
-Use native completion validation against original task/interview decisions and these phases. Main alone integrates/stages explicit files, commits verified changes, and reports actual installation/publication/deployment state. Do not automatically publish releases or push because a worker finished. Update phase/plan status and prefixes only when implemented and checked; this new plan is pending while awaiting review.
+Use native completion validation against original task/interview decisions and these phases. Main alone integrates/stages explicit files, commits verified changes, and reports actual installation/publication/deployment state. Do not automatically publish releases or push because a worker finished. Update phase/plan status and prefixes only when implemented and checked.
+
+## Final evidence and limits
+
+The final installed receipt is `_review/working-area-integration-smoke/packaged-runs/e0cf062e-5822-4511-bcbe-0558971ff5f3/{result,cleanup}.json`: five actual project runtimes, active current Hub VSIX, dirty Unicode file promotion and original live terminal PID 51652 through promotion; normal quit exits 0. Package build and independent same-PID dirty-diff combine/detach pass separately. Exact installation/shortcut/protocol recovery state is in `_review/working-area-integration-smoke/side-by-side-install.json`. Old owner install/profile/windows remain untouched.
+
+Independent completion audit supports implemented/installed local scope, not full production/physical acceptance. Installed Hub Ctrl-click was not exercised; production-web modifier and native public-launch proofs are compositional. AGY was unavailable on the inspected target, actual providers/remote connection/phone UI/OS URL dispatch/physical pointer/IME are not claimed. Notifier/tracker source adapters and authentic local network receiver path are complete but undeployed. Earlier isolation incidents, conservative signature veto and raw forced-exit failures remain in the parent ledger.

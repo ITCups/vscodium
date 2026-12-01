@@ -87,9 +87,9 @@ codium --project-multiplexer
 
 The second command restores the saved layout. Normal project windows do not enable this layout automatically.
 
-- Use a tile header to add a project, file, native extension view, terminal or Output/Ports/Problems tile. Choose its runtime project; files require a full URI in that runtime. Extension views can be selected by name or identifier.
+- Append projects with **+ Project** or **Add Projects to Working Area**. Select recent folders or Browse for multiple folders. Opening an existing workspace reuses its runtime when URI, remote authority and profile match; **Open another instance** is explicit.
 - Drag headers to rearrange tiles. Placement controls accept one-based row, column, minimum row span and minimum column span, then ask which direction to move neighbors. Neighbors grow to fill gaps; larger minimum spans may add tracks. Drag sashes to redistribute adjacent track widths/heights.
-- The focused tile supplies the shared sidebar and top menu. Each tile has an independent renderer, extensions and settings/profile context—even when two tiles target the same workspace. Unsaved buffers are not shared between those runtimes.
+- The focused tile supplies the shared sidebar and top menu. Each project has an independent workbench, extension host and settings/profile context. File, terminal and view surfaces retain their owning project's runtime; they do not start another project or shell merely to display existing content elsewhere. Separate project instances do not share unsaved buffers.
 - Project tiles contain **Files**, **Terminal**, **Output**, **Ports** and **Problems**. Only Files has a second row of file tabs. Switching utilities retains terminal sessions; native channel/instance controls remain available.
 - Use **Ctrl+Alt+Arrow** for spatial navigation and **Ctrl+Alt+1…9** for visual-order selection.
 - Geometry, content, active tile, profiles and editor state persist. Saved runtimes start eagerly. Same-host SSH starts are serialized with a one-second interval after settlement. Declared transient startup failures retry after one and two seconds; permanent failures require manual Retry. SSH resolver extensions can perform additional internal connection attempts.
@@ -97,4 +97,36 @@ The second command restores the saved layout. Normal project windows do not enab
 - **Copy Files to Another Tile** and **Move Files to Another Tile** require explicit source, destination and replacement confirmation. Move retains the original under a reported recovery path; replacement retains the prior destination. These operations do not merge directories or silently delete uncertain data. Use **File Transfer Recoveries** to inspect receipts and retained paths.
 - **Recover Retained Tile Backup** reopens retained unsaved data. Legacy backups without known authority require the original runtime and explicit confirmation. A deleted profile requires an existing replacement; **Select Profile and Retry Failed Tile** changes the profile without changing the tile/workspace identity.
 
-SSH requires a compatible remote resolver extension and its working SSH configuration/trust. The multiplexer does not install credentials, bypass host verification or change remote services. Each tile consumes its own workbench/extension-host resources.
+SSH requires a compatible remote resolver extension and its working SSH configuration/trust. The multiplexer does not install credentials, bypass host verification or change remote services. Each project runtime consumes its own workbench/extension-host resources; its surfaces share those services.
+
+### Terminals, files and extension views
+
+Inside a working-area project:
+
+- Drag an existing terminal tab into the project's editor center to nest it, or to a working-area edge for an independent source-owned tile. Cross-project center drops are rejected rather than moving a session into the wrong runtime.
+- **Move Terminal to Working Area** appears in terminal context menus and the Command Palette. It promotes the existing session; **New Terminal Tile in Working Area** creates a new one.
+- The project's **Terminal** tab uses the same native terminal service. Agent launch menus offer **Default terminal location** or **Project Terminal**; the latter is a nested tab, not a global tile.
+- **Open Active Editor as Working Tile** promotes the existing file input and dirty model. **Return to Project** returns its contents before removing the surface.
+- **Move View to Working Area** selects a native or extension-contributed view. When the interface must be recreated, the warning explains the state risk; Cancel leaves it in place. The owning extension host is retained.
+
+Project Hub in a capable build appends/reuses on ordinary Open. Ctrl-click appends without taking focus, allowing repeated project opens; Shift-click repeats the complete last menu action; Alt-click opens a standalone window. OMP/AGY actions require the selected executable on the target machine and never fall back to another provider. Hub Notifier exposes equivalent explicit launch choices; phone relays require a connected desktop advertising version 1 launch capabilities. Acceptance acknowledges dispatch, not completed remote connection or agent startup.
+
+External working-area links disclose the registered project and any different exact requested file/directory before opening. If that path is a directory it becomes the project folder; agent approval names both targets. Standalone opening creates a distinct window rather than reusing a matching existing project window.
+
+### Combine and detach
+
+Use **Combine Project Window into Working Area**, or drag the project's **Project** handle into the host. **Detach Project into Separate Window** reverses the destination. Only windows in the same supported running VSCodium installation/process participate; dragging an OS title bar or another installation is not a lossless transfer.
+
+Existing BrowserWindow contents cannot move live through Electron's current hosting API. The feature therefore asks before recreation: editor groups, dirty text and selections are verified at the destination before source close; supported native terminals retain their original processes, but terminal displays and extension interfaces are recreated. Undo/debugging/transient UI state is not promised. Duplicate live projects and unsupported custom terminals/editors abort instead of silently merging or starting replacement shells. Ordinary dirty-close Cancel keeps the source open.
+
+Group topology and split weights are restored; a smaller destination viewport enforces the editor's minimum group sizes. The resulting layout is sealed during handoff rather than requiring impossible pixel proportions.
+
+Both sides of text-diff and side-by-side editors are checked, including unsaved text. A changed editor, newly loaded model or selection during handoff can veto source close; the source and protected copy remain available rather than accepting stale data. Detach reserves terminal startup until handoff settles, so restoring the window does not create a replacement default shell.
+
+An interrupted operation retains native terminal ownership and protected editor checkpoints. Use **Recover Project Handoff and Unsaved Editors** for coordinated recovery; generation-loss recovery opens protected dirty text as distinct untitled editors rather than attaching a replacement process to an old identity.
+
+### Local Windows build
+
+The side-by-side installation uses the **VSCodium - Working Area** Start Menu shortcut and `%LOCALAPPDATA%/Programs/VSCodium Insiders - Working Area`. Its portable `data` directory keeps settings, shared storage and extensions separate from existing VSCodium windows; existing profiles/windows are not migrated or restarted. Project Hub and Open Remote SSH are included. Automatic product, extension and Hub updates are disabled in this custom profile so an upstream update does not replace the unpublished feature build.
+
+The `vscodium-insiders` URL command points to this installation for external project launches. The old **VSCodium Insiders** shortcut and Multiplexer installation remain available; use the new shortcut for these features. No Notifier/tracker server deployment is implied by installing the editor.

@@ -1,6 +1,6 @@
 # Phase 01 — Launch contract and VSCodium entry points
 
-- **Status:** pending; main session owns this prerequisite.
+- **Status:** done; frozen public contract, focused boundaries, native launch/disclosure and installed protocol binding verified.
 - **Parent:** [Working-area integration](README.md).
 
 ## Goal
@@ -33,3 +33,5 @@ Modifier semantics: plain activates append/reuse; Ctrl preserves launcher focus;
 ## Checks and exit
 
 Focused boundary checks for invalid version/authority/provider, exact paths, duplicate reuse vs additional instance and overlapping opens. Exercise actual native commands/installed protocol dispatch for append, reuse and background focus; record ready vs handoff evidence separately. Final wire contract/examples must be complete enough that 04–06 do not guess fields or implementation internals. This phase is not complete with a command that only forwards or logs requests.
+
+Native standalone duplicate/preserve-focus regression passes, as do the versioned launch boundary checks and five-project launch against the actual installed executable. Actual native URL handler consent/cancellation was exercised separately; those raw fixtures retain their forced-exit failure and are not whole-run passes. The installed vscodium-insiders command points to the verified new portable binary with exact prior command/type retained for undo. OS URL dispatch was deliberately not performed into owner apps; installed registry binding and handler/runtime checks are separate evidence. See the parent ledger for receipt paths and acceptance-versus-readiness limits.

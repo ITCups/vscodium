@@ -1,6 +1,6 @@
 # Phase 06 — Agent Tracker relay worker contract
 
-- **Status:** pending; no worker dispatched.
+- **Status:** done; implemented, independently reviewed, parent verified and committed locally as `ac22bb7`; not deployed.
 - **Mode:** implement after parent review and launch/relay schema freeze.
 - **Repository:** agent-tracker; resolve current checkout at dispatch.
 - **Parent:** [Working-area integration](README.md).
@@ -26,3 +26,11 @@ Do not close, terminate, restart, reload or disrupt existing VSCodium instances:
 Skip repeated builds/lint/tests/formatters mid-flight; run one focused final check pass. Exercise actual route validation plus bus forwarding, target authorization/eligibility/offline behavior, exact metadata retention and rejected malformed/unsupported intents without side effects. No source-text/wiring-only tests. No server deployment/restart, database mutation, worker spawning, commits or cross-repo writes. Any proposed eventual live change needs target notes, source/runtime reconciliation and recovery/undo recorded by main before rollout.
 
 Return changed paths/source identity, exact schema/version, examples, check commands/results, docs and compatibility/rollout requirements. Parent owns integration and authorized release; server acceptance alone does not prove receiving app launch.
+
+## Completion evidence
+
+Parent ran 126 focused launch/open/socket tests successfully (tracker run 3629), including actual socket termination before supervisor cleanup. Independent final review confirmed that disconnect-gap repair; no residual findings in repaired paths.
+
+Real loopback Uvicorn HTTP/WebSocket smoke with temporary database passed authenticated negotiation, exact Unicode/path forwarding, provider rejection, one compatible receiver, disconnect withdrawal/offline rejection and unchanged legacy plain delivery. No real desktop/editor/agent launched. Receipt: `_review/working-area-integration-smoke/relay-network-result.json` in the parent project.
+
+Phase 07 still owns Notifier/native installed integration and any authorized rollout. Relay acceptance is not runtime readiness or agent startup.

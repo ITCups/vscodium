@@ -4,9 +4,12 @@ update vscode to [@@MS_TAG@@](@@MS_URL@@)
 
 ## Custom desktop layout
 
-- Add the opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): independently hosted project, file, extension-view, terminal and utility tiles; minimum row/column spans, neighbor reflow, adjacent sashes and persisted layouts.
+- Add the opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): project runtimes with independently placed, source-owned file, extension-view, terminal and utility surfaces; minimum row/column spans, neighbor reflow, adjacent sashes and persisted layouts.
 - Add shared active-runtime chrome and project-area Files/Terminal/Output/Ports/Problems tabs, with nested file tabs and native save/close behavior.
 - Add eager per-host SSH restoration, bounded transient retries, retained tile-backup recovery and explicit streamed cross-runtime Copy/Move with recoverable source/replacement paths.
+- Add terminal drag-and-drop and promotion/return commands retaining the native session, dirty-file promotion retaining the original text model, and explicit confirmation before extension-view recreation.
+- Add version 1 capability-gated project launches for Project Hub and Hub Notifier, exact checkout/profile reuse, preserve-focus append, standalone/duplicate actions and OMP/AGY terminal placement choices.
+- Add explicitly confirmed project combine/detach with verified editor groups, dirty text/diff buffers and selections, original native terminal-process handoff, native Cancel and protected recovery. Reserve destination terminal startup until settlement rather than creating replacement shells.
 
 ## x86 64bits
 

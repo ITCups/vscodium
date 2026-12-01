@@ -1,12 +1,14 @@
 # Phase 02 — Shared-runtime surfaces and docking
 
-- **Status:** pending; owner main session.
+- **Status:** done; shared-runtime implementation, boundary review repairs and real isolated native/DOM docking smoke passed. Final installed rollout remains phase 07.
 - **Parent:** [Working-area integration](README.md).
 - **Depends on:** Phase 01 identity/launch semantics.
 
 ## Goal and architecture constraint
 
 Several independently placed surfaces belong to one live project runtime. Docking an existing terminal/file/view preserves process, buffer and extension ownership instead of allocating a new runtime. The current WebContentsView-per-tile model must be cleanly migrated; do not implement a false move by reopening content in a different renderer.
+
+Owner amendment permits explicitly confirmed recreation of existing views when live hosting is unsupported; cancel must leave content unchanged. It does not permit restarting the extension host or silently discarding transient UI.
 
 ## Read/change scope
 
@@ -27,3 +29,11 @@ Review drop zones and live-surface owner labels on the planned five-project ultr
 ## Acceptance
 
 Move a running terminal between nested and global placement without changing its process; resize it while files and siblings remain usable. Preserve unsaved editor bytes and selections. Move a real extension view without restarting its extension host or cloning HTML. Cancel drag with no ownership change. Cross-project center is rejected; edge retains source authority. Reload/restart preserves ownership/geometry and recoverable state. Actual native composition/input smoke is required; model tests alone do not prove multi-surface hosting.
+
+## Parent verification
+
+Compile-client passed with zero errors (tracker 3688); 69 focused terminal/request/layout/journal/model/checkpoint regressions passed. Native hidden, unswitched-private-desktop run `0c0d55a1-ca82-47ce-8439-a84b5815a521` (tracker 3705) passed 23 assertions: original dirty EditorInput/TextModel/Unicode bytes/selections on promotion and return, adopted auxiliary WebContents sharing renderer PID with positive independent native bounds, same terminal instance/PID 51076 and buffer on move/return, real extension view recreation Cancel/confirm/return with unchanged extension-host PID/token. Native Node replaced the fixture's Electron GUI-subsystem executable; production terminal code was unchanged.
+
+Real DOM dragstart/drop run `4d545714-8ef6-4b63-8d12-ab35d8c42135` (tracker 3708) passed source-owner stamping, native docking IPC and return with unchanged terminal PID 40504. This is actual event-consumer/native-host execution, not physical pointer/OS hit-testing, IME or final on-screen compositor proof. All observed fixture windows remained hidden and unfocused. New run logs confirm run-owned shared storage in addition to private profile/extensions. Earlier default shared-storage access is disclosed in the parent evidence ledger.
+
+Five-project 3440×1440 interaction comparison, including Global project rail + local sidebars, is linked in the parent's Look pages section. Its mockup feedback is separate from native acceptance.

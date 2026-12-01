@@ -1,6 +1,6 @@
 # Phase 04 — Project Hub worker contract
 
-- **Status:** pending; no worker dispatched.
+- **Status:** done; implementation and repaired-consumer review complete; current VSIX included and activated in the new side-by-side portable editor. Hub server not deployed.
 - **Mode:** implement, after parent review and Phase 01 wire-contract freeze.
 - **Repository:** project-hub; resolve current checkout at dispatch.
 - **Parent:** [Working-area integration](README.md).
@@ -30,3 +30,9 @@ Use the actual frozen contract; request parent clarification if insufficient, ne
 ## Handoff
 
 Return source identity, paths, exact contract version/examples, final check commands/results, documentation changes, limits and required integration actions. Parent owns final cross-project smoke, independent review, staging/commit and authorized rollout. Stop with a complete implementation or exact inaccessible prerequisite, not a fake fallback.
+
+## Parent verification
+
+Production web build and extension typecheck/build passed. Real Chromium at 3440×1440 exercised five immediate Ctrl appends, full Shift-repeat and Alt standalone override against a recording host bridge; no OS dispatch occurred. Receipt: `_review/working-area-integration-smoke/hub-ui-result.json` in the parent project. Focused checks passed: 16 web, one extension capability boundary, 22 CLI and 43 server tests (one upstream deprecation warning). Local VSIX packaging succeeded with existing wildcard-activation and missing-license warnings; no owner extension installation or reload, publication or deployment. Phase 07 owns installed runtime/receiver integration.
+
+Final integration rebuilt/typechecked clean source HEAD `17986a3` after the peer released shared build ownership, preserving launch commit `354b85f`. The resulting VSIX activates in all five actual installed VSCodium project runtimes in the final phase 07 receipt. Existing owner's extension directory/windows were not updated or reloaded. This does not upgrade the earlier recording-bridge Ctrl-click check into an installed modifier-click proof.

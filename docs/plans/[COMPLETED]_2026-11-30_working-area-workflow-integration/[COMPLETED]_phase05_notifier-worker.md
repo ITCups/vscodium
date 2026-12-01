@@ -1,6 +1,6 @@
 # Phase 05 — Hub Notifier worker contract
 
-- **Status:** pending; no worker dispatched.
+- **Status:** done; worker implementation/review repairs and parent authentic receiver/relay smoke complete. Native editor/provider and installed rollout checks remain phase 07.
 - **Mode:** implement after parent review and frozen Phase 01 contract.
 - **Repository:** hub-notifier; resolve current checkout at dispatch.
 - **Parent:** [Working-area integration](README.md).
@@ -26,3 +26,7 @@ Do not close, terminate, restart, reload or disrupt existing VSCodium instances:
 No workers, commits, publication, builds of unrelated platforms, installer execution, remote deployment or cross-repo writes. Respect applicable Windows headless launch safety at every child process. Skip mid-flight repeated build/lint/test/format loops; run focused final checks once edits settle. Exercise actual popup and thread dispatch, preferences, exact local/remote paths, modifier/menu equivalence and forwarded request handling. Parent performs final installed end-to-end proof with real VSCodium/relay; fixture echo is not that proof.
 
 Return changed paths/source identity, frozen contract version, check commands/results, UI evidence, documentation updates and precise integration dependencies. Do not claim OS URL handoff proves remote runtime or agent readiness. Report inaccessible launch setup rather than substituting another executable/provider.
+
+## Parent verification
+
+Worker final focused run reported 48 passing tests and no analysis issues after menu, chooser and preserve-focus repairs. Parent ran the authentic Dart TrackerApi/LiveBackend/OpenRequest/runOpen/DesktopOpener against the real isolated Uvicorn relay (tracker 3694): project checkout, exact session folder, remote unregistered worktree, unchanged AGY project intent and standard VS Code behavior passed; conflicting session launch rejected and disconnect withdrew capability. Final OS handoff used the existing URI recording seam, never an installed receiver. Receipt: `_review/notifier-working-area-smoke/runs/f564660f-45d3-44a9-ba50-8d740b90c279/result.json` in the parent project. No GUI singleton, owner window, provider process, physical phone or deployed service was contacted; missing AGY executable remains a native-editor integration limit.
