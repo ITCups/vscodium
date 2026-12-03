@@ -1,0 +1,249 @@
+{
+  "status": "passed",
+  "proof": [
+    {
+      "label": "shipping workbench exposes working-area launch capability",
+      "evidence": {
+        "appName": "VSCodium - Insiders",
+        "capabilities": {
+          "version": 1,
+          "destinations": [
+            "workingArea",
+            "newWindow",
+            "newInstance"
+          ],
+          "agents": [
+            "omp",
+            "agy"
+          ],
+          "terminalLocations": [
+            "default",
+            "project"
+          ]
+        }
+      }
+    },
+    {
+      "label": "reconciled Hub VSIX activates against shipping workbench",
+      "evidence": {
+        "version": "0.12.0"
+      }
+    },
+    {
+      "label": "shipping launcher accepts five owned projects",
+      "evidence": {
+        "result": {
+          "version": 1,
+          "requestId": "332e210c-739a-443f-91bc-3b19ab60750c",
+          "status": "accepted",
+          "targets": [
+            {
+              "workspaceUri": "file:///r%3A/Dev/Personal/vscodium/_review/working-area-integration-smoke/packaged-runs/521afa6c-a779-49f2-9777-e6f209443971/workspaces/project-1",
+              "tileId": "09f8edff-71ea-416e-940c-7427da61454a"
+            },
+            {
+              "workspaceUri": "file:///r%3A/Dev/Personal/vscodium/_review/working-area-integration-smoke/packaged-runs/521afa6c-a779-49f2-9777-e6f209443971/workspaces/project-2",
+              "tileId": "540f0bfd-88f8-46b7-b7af-66e711edd8a1"
+            },
+            {
+              "workspaceUri": "file:///r%3A/Dev/Personal/vscodium/_review/working-area-integration-smoke/packaged-runs/521afa6c-a779-49f2-9777-e6f209443971/workspaces/project-3",
+              "tileId": "837b6c96-e519-4817-a9b4-595406a22679"
+            },
+            {
+              "workspaceUri": "file:///r%3A/Dev/Personal/vscodium/_review/working-area-integration-smoke/packaged-runs/521afa6c-a779-49f2-9777-e6f209443971/workspaces/project-4",
+              "tileId": "9efe0f20-a893-4ed1-89c4-0b1c50ce77c2"
+            },
+            {
+              "workspaceUri": "file:///r%3A/Dev/Personal/vscodium/_review/working-area-integration-smoke/packaged-runs/521afa6c-a779-49f2-9777-e6f209443971/workspaces/project-5",
+              "tileId": "377b9d98-e3f1-47fc-810c-cfaf228a6c9e"
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "projects": [
+    {
+      "status": "passed",
+      "proof": [
+        {
+          "label": "shipping workbench exposes working-area launch capability",
+          "evidence": {
+            "appName": "VSCodium - Insiders",
+            "capabilities": {
+              "version": 1,
+              "destinations": [
+                "workingArea",
+                "newWindow",
+                "newInstance"
+              ],
+              "agents": [
+                "omp",
+                "agy"
+              ],
+              "terminalLocations": [
+                "default",
+                "project"
+              ]
+            }
+          }
+        },
+        {
+          "label": "reconciled Hub VSIX activates against shipping workbench",
+          "evidence": {
+            "version": "0.12.0"
+          }
+        },
+        {
+          "label": "shipping file promotion preserves original unsaved Unicode document",
+          "evidence": {}
+        },
+        {
+          "label": "shipping terminal promotion retains live original process",
+          "evidence": {
+            "pid": 48676,
+            "before": 1,
+            "after": 2
+          }
+        }
+      ]
+    },
+    {
+      "status": "passed",
+      "proof": [
+        {
+          "label": "shipping workbench exposes working-area launch capability",
+          "evidence": {
+            "appName": "VSCodium - Insiders",
+            "capabilities": {
+              "version": 1,
+              "destinations": [
+                "workingArea",
+                "newWindow",
+                "newInstance"
+              ],
+              "agents": [
+                "omp",
+                "agy"
+              ],
+              "terminalLocations": [
+                "default",
+                "project"
+              ]
+            }
+          }
+        },
+        {
+          "label": "reconciled Hub VSIX activates against shipping workbench",
+          "evidence": {
+            "version": "0.12.0"
+          }
+        }
+      ]
+    },
+    {
+      "status": "passed",
+      "proof": [
+        {
+          "label": "shipping workbench exposes working-area launch capability",
+          "evidence": {
+            "appName": "VSCodium - Insiders",
+            "capabilities": {
+              "version": 1,
+              "destinations": [
+                "workingArea",
+                "newWindow",
+                "newInstance"
+              ],
+              "agents": [
+                "omp",
+                "agy"
+              ],
+              "terminalLocations": [
+                "default",
+                "project"
+              ]
+            }
+          }
+        },
+        {
+          "label": "reconciled Hub VSIX activates against shipping workbench",
+          "evidence": {
+            "version": "0.12.0"
+          }
+        }
+      ]
+    },
+    {
+      "status": "passed",
+      "proof": [
+        {
+          "label": "shipping workbench exposes working-area launch capability",
+          "evidence": {
+            "appName": "VSCodium - Insiders",
+            "capabilities": {
+              "version": 1,
+              "destinations": [
+                "workingArea",
+                "newWindow",
+                "newInstance"
+              ],
+              "agents": [
+                "omp",
+                "agy"
+              ],
+              "terminalLocations": [
+                "default",
+                "project"
+              ]
+            }
+          }
+        },
+        {
+          "label": "reconciled Hub VSIX activates against shipping workbench",
+          "evidence": {
+            "version": "0.12.0"
+          }
+        }
+      ]
+    },
+    {
+      "status": "passed",
+      "proof": [
+        {
+          "label": "shipping workbench exposes working-area launch capability",
+          "evidence": {
+            "appName": "VSCodium - Insiders",
+            "capabilities": {
+              "version": 1,
+              "destinations": [
+                "workingArea",
+                "newWindow",
+                "newInstance"
+              ],
+              "agents": [
+                "omp",
+                "agy"
+              ],
+              "terminalLocations": [
+                "default",
+                "project"
+              ]
+            }
+          }
+        },
+        {
+          "label": "reconciled Hub VSIX activates against shipping workbench",
+          "evidence": {
+            "version": "0.12.0"
+          }
+        }
+      ]
+    }
+  ],
+  "limits": [
+    "Private unswitched Windows desktop; no owner window/profile/protocol dispatch",
+    "Actual packaged workbench, extension host, current Hub VSIX and native terminal; no physical pointer/IME or Hub Ctrl-click claim",
+    "Synthetic files saved and exact task terminal disposed before normal application quit"
+  ]
+}

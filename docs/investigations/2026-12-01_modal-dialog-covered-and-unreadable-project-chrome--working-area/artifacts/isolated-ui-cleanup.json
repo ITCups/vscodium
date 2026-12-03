@@ -1,0 +1,10 @@
+{
+  "desktopSwitched": false,
+  "cleanup": "task-owned kill-on-close Job; no process-name termination",
+  "desktop": "WorkingAreaSmoke_24f93749c16b45df9c26f7186c07edae",
+  "rootPid": 62572,
+  "timedOut": false,
+  "exitCode": 0,
+  "jobClosed": true,
+  "protocolCommandUnchanged": true
+}

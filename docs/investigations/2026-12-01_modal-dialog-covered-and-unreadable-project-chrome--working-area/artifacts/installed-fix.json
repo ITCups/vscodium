@@ -1,0 +1,14 @@
+{
+  "status": "installed",
+  "source": "R:\\Dev\\Personal\\vscodium\\VSCode-win32-x64",
+  "destination": "C:\\Users\\IT_Cups\\AppData\\Local\\Programs\\VSCodium Insiders - Working Area",
+  "backup": "C:\\Users\\IT_Cups\\AppData\\Local\\Programs\\VSCodium Insiders - Working Area.backup-e12314484c1c45cf96edf78312f95b9d",
+  "criticalHashes": {
+    "VSCodium - Insiders.exe": "ef4bab8a1a964068a383d1454c2346ceaf56a30d3786fbdbfb37e4e1192857b4",
+    "resources/app/out/vs/workbench/workbench.desktop.main.js": "7b12332a696c92d2783ca3c929f9861f1ff2920ee063442dd46271a6cbc6cd99"
+  },
+  "ownerWindowsClosed": false,
+  "protocolChanged": false,
+  "profilePreserved": true,
+  "rollback": "With Working Area inactive, rename updated destination aside and restore backup to original destination; keep existing data changes as appropriate"
+}

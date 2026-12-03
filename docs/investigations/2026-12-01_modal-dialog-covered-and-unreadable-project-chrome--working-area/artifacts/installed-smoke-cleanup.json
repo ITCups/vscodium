@@ -1,0 +1,33 @@
+{
+  "desktopSwitched": false,
+  "installed": true,
+  "executable": "C:\\Users\\IT_Cups\\AppData\\Local\\Programs\\VSCodium Insiders - Working Area\\VSCodium - Insiders.exe",
+  "executableSha256": "ef4bab8a1a964068a383d1454c2346ceaf56a30d3786fbdbfb37e4e1192857b4",
+  "fixtureSha256": "789ecab41859b22f5f0c1b505c30c6f7a1745a1c8b5e7f8604e328912ab3aefe",
+  "hubVsixSha256": "138f27f013c18998ba9366d52420eb20c5fde40412b4ff2c8624ce855db59fee",
+  "argv": [
+    "C:\\Users\\IT_Cups\\AppData\\Local\\Programs\\VSCodium Insiders - Working Area\\VSCodium - Insiders.exe",
+    "--user-data-dir",
+    "R:\\Dev\\Personal\\vscodium\\_review\\working-area-integration-smoke\\packaged-runs\\521afa6c-a779-49f2-9777-e6f209443971\\portable\\user-data",
+    "--shared-data-dir",
+    "R:\\Dev\\Personal\\vscodium\\_review\\working-area-integration-smoke\\packaged-runs\\521afa6c-a779-49f2-9777-e6f209443971\\shared-data",
+    "--extensions-dir",
+    "R:\\Dev\\Personal\\vscodium\\_review\\working-area-integration-smoke\\packaged-runs\\521afa6c-a779-49f2-9777-e6f209443971\\extensions",
+    "--new-window",
+    "--skip-welcome",
+    "--skip-release-notes",
+    "--disable-updates",
+    "--disable-telemetry",
+    "--disable-workspace-trust",
+    "--disable-crash-reporter",
+    "--enable-logging=file",
+    "--log-file=R:\\Dev\\Personal\\vscodium\\_review\\working-area-integration-smoke\\packaged-runs\\521afa6c-a779-49f2-9777-e6f209443971\\electron.log",
+    "R:\\Dev\\Personal\\vscodium\\_review\\working-area-integration-smoke\\packaged-runs\\521afa6c-a779-49f2-9777-e6f209443971\\workspaces\\launcher"
+  ],
+  "removedEnvironmentKeys": [],
+  "pid": 19360,
+  "timedOut": false,
+  "exitCode": 0,
+  "jobClosed": true,
+  "protocolCommandUnchanged": true
+}

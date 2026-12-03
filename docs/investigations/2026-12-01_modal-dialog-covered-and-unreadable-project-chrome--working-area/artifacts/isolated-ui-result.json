@@ -1,0 +1,425 @@
+{
+  "version": 1,
+  "status": "passed",
+  "pid": 62572,
+  "run": "R:\\Dev\\Personal\\vscodium\\_review\\working-area-visible-regressions\\runs\\e5b88d7d-fd94-4649-bf7e-76b0200d13fd",
+  "startedAt": "2026-12-01T17:06:19.098Z",
+  "assertions": [
+    {
+      "label": "native overlay lifecycle regression tests pass",
+      "status": "passed",
+      "evidence": {
+        "failures": 0
+      }
+    },
+    {
+      "label": "two real project runtimes accepted",
+      "status": "passed",
+      "evidence": {
+        "launch": {
+          "version": 1,
+          "requestId": "be10a9b5-5255-421f-91eb-c2a6c5f4cd00",
+          "status": "accepted",
+          "targets": [
+            {
+              "workspaceUri": "file:///R:/Dev/Personal/vscodium/_review/working-area-visible-regressions/runs/e5b88d7d-fd94-4649-bf7e-76b0200d13fd/workspace",
+              "tileId": "a6dcd1bb-192f-49ba-9584-73ffc3fd7714"
+            },
+            {
+              "workspaceUri": "file:///R:/Dev/Personal/vscodium/_review/working-area-visible-regressions/runs/e5b88d7d-fd94-4649-bf7e-76b0200d13fd/combination-source",
+              "tileId": "00514671-e059-4766-94d2-7ab9266c3cdb"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "both project tiles initially visible",
+      "status": "passed",
+      "evidence": {
+        "before": [
+          {
+            "id": 4,
+            "bounds": {
+              "x": 624,
+              "y": 35,
+              "width": 276,
+              "height": 743
+            },
+            "visible": true
+          },
+          {
+            "id": 3,
+            "bounds": {
+              "x": 0,
+              "y": 0,
+              "width": 1200,
+              "height": 800
+            },
+            "visible": true
+          }
+        ]
+      }
+    },
+    {
+      "label": "tile chrome inherits workbench theme, retains label and stays below overlays",
+      "status": "passed",
+      "evidence": {
+        "geometry": {
+          "foreground": "rgb(191, 191, 191)",
+          "background": "rgb(25, 26, 27)",
+          "font": "\"Segoe WPC\", \"Segoe UI\", sans-serif",
+          "labelWidth": 96,
+          "insideWorkbench": true,
+          "rawHandles": 0,
+          "z": "2530"
+        }
+      }
+    },
+    {
+      "label": "modal hides background tile controls",
+      "status": "passed",
+      "evidence": {}
+    },
+    {
+      "label": "real trust dialog owns full native viewport above hidden siblings",
+      "status": "passed",
+      "evidence": {
+        "during": [
+          {
+            "id": 4,
+            "bounds": {
+              "x": 0,
+              "y": 0,
+              "width": 1200,
+              "height": 800
+            },
+            "visible": true
+          },
+          {
+            "id": 3,
+            "bounds": {
+              "x": 0,
+              "y": 0,
+              "width": 1200,
+              "height": 800
+            },
+            "visible": false
+          }
+        ],
+        "width": 1200,
+        "height": 800
+      }
+    },
+    {
+      "label": "capturing hidden renderer flushes native resize",
+      "status": "passed",
+      "evidence": {
+        "rendererViewport": {
+          "width": 1200,
+          "height": 800,
+          "clientWidth": 1200,
+          "clientHeight": 800,
+          "dpr": 1
+        },
+        "width": 1200,
+        "height": 800
+      }
+    },
+    {
+      "label": "real trust Cancel button is fully visible and DOM-hittable",
+      "status": "passed",
+      "evidence": {
+        "dialog": {
+          "text": "Trust Folder & ContinueManageCancelDo you trust the authors of the files in this folder?Creating a terminal process requires executing codeIf you don't trust the authors of these files, we do not recommend continuing as the files may be malicious. See our docs to learn more.",
+          "button": {
+            "x": 782.9375,
+            "y": 468.796875,
+            "width": 53.0625,
+            "height": 26,
+            "top": 468.796875,
+            "right": 836,
+            "bottom": 494.796875,
+            "left": 782.9375
+          },
+          "width": 1200,
+          "height": 800,
+          "hittable": true
+        }
+      }
+    },
+    {
+      "label": "Cancel restores both original native rectangles",
+      "status": "passed",
+      "evidence": {
+        "after": [
+          {
+            "id": 4,
+            "bounds": {
+              "x": 624,
+              "y": 35,
+              "width": 276,
+              "height": 743
+            },
+            "visible": true
+          },
+          {
+            "id": 3,
+            "bounds": {
+              "x": 0,
+              "y": 0,
+              "width": 1200,
+              "height": 800
+            },
+            "visible": true
+          }
+        ]
+      }
+    },
+    {
+      "label": "real Quick Pick shares modal reservation and hides chrome",
+      "status": "passed",
+      "evidence": {}
+    },
+    {
+      "label": "tile chrome follows light theme",
+      "status": "passed",
+      "evidence": {
+        "themed": {
+          "type": "light",
+          "color": "rgb(51, 51, 51)",
+          "background": "rgb(243, 243, 243)"
+        }
+      }
+    },
+    {
+      "label": "tile chrome follows hcDark theme",
+      "status": "passed",
+      "evidence": {
+        "themed": {
+          "type": "hcDark",
+          "color": "rgb(255, 255, 255)",
+          "background": "rgba(0, 0, 0, 0)"
+        }
+      }
+    }
+  ],
+  "limits": [
+    "Hidden fixture: no physical pointer, OS hit-test, visual, IME or real foreground focus proof",
+    "Automated dialog answers exercise real transfer implementation, not human interaction",
+    "Copied output must be refreshed after final main compilation"
+  ],
+  "workbenches": [
+    {
+      "id": 1,
+      "type": "window",
+      "url": "vscode-file://vscode-app/r:/Dev/Personal/vscodium/_review/working-area-visible-regressions/runs/e5b88d7d-fd94-4649-bf7e-76b0200d13fd/app/out/vs/code/electron-browser/workbench/workbench-dev.html",
+      "state": {
+        "launch": true,
+        "manager": false,
+        "ready": "complete",
+        "marks": [
+          "code/didWaitForWindowConfig",
+          "code/willShowPartsSplash",
+          "code/didShowPartsSplash",
+          "code/willLoadWorkbenchMain",
+          "code/willAddCssLoader",
+          "code/didAddCssLoader",
+          "code/didLoadWorkbenchMain",
+          "code/registerFilesystem/file",
+          "code/registerFilesystem/vscode-userdata",
+          "code/willInitWorkspaceService",
+          "code/willInitStorage",
+          "code/willInitUserConfiguration"
+        ]
+      }
+    }
+  ],
+  "visualDialog": {
+    "launch": {
+      "version": 1,
+      "requestId": "be10a9b5-5255-421f-91eb-c2a6c5f4cd00",
+      "status": "accepted",
+      "targets": [
+        {
+          "workspaceUri": "file:///R:/Dev/Personal/vscodium/_review/working-area-visible-regressions/runs/e5b88d7d-fd94-4649-bf7e-76b0200d13fd/workspace",
+          "tileId": "a6dcd1bb-192f-49ba-9584-73ffc3fd7714"
+        },
+        {
+          "workspaceUri": "file:///R:/Dev/Personal/vscodium/_review/working-area-visible-regressions/runs/e5b88d7d-fd94-4649-bf7e-76b0200d13fd/combination-source",
+          "tileId": "00514671-e059-4766-94d2-7ab9266c3cdb"
+        }
+      ]
+    },
+    "geometry": {
+      "foreground": "rgb(191, 191, 191)",
+      "background": "rgb(25, 26, 27)",
+      "font": "\"Segoe WPC\", \"Segoe UI\", sans-serif",
+      "labelWidth": 96,
+      "insideWorkbench": true,
+      "rawHandles": 0,
+      "z": "2530"
+    },
+    "dialog": {
+      "text": "Trust Folder & ContinueManageCancelDo you trust the authors of the files in this folder?Creating a terminal process requires executing codeIf you don't trust the authors of these files, we do not recommend continuing as the files may be malicious. See our docs to learn more.",
+      "button": {
+        "x": 782.9375,
+        "y": 468.796875,
+        "width": 53.0625,
+        "height": 26,
+        "top": 468.796875,
+        "right": 836,
+        "bottom": 494.796875,
+        "left": 782.9375
+      },
+      "width": 1200,
+      "height": 800,
+      "hittable": true
+    },
+    "during": [
+      {
+        "id": 4,
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 1200,
+          "height": 800
+        },
+        "visible": true
+      },
+      {
+        "id": 3,
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 1200,
+          "height": 800
+        },
+        "visible": false
+      }
+    ],
+    "after": [
+      {
+        "id": 4,
+        "bounds": {
+          "x": 624,
+          "y": 35,
+          "width": 276,
+          "height": 743
+        },
+        "visible": true
+      },
+      {
+        "id": 3,
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 1200,
+          "height": 800
+        },
+        "visible": true
+      }
+    ],
+    "captureLimit": "Actual renderer pixels plus native view bounds/visibility/order; not a physical-desktop compositor or pointer test"
+  },
+  "finishedAt": "2026-12-01T17:07:05.230Z",
+  "windows": [
+    {
+      "id": 1,
+      "visible": false,
+      "focused": false
+    },
+    {
+      "id": 2,
+      "visible": true,
+      "focused": false
+    }
+  ],
+  "safetyEvents": [
+    {
+      "time": 1796144779095,
+      "kind": "guard-installed",
+      "pid": 62572
+    },
+    {
+      "time": 1796144784743,
+      "kind": "blocked.setAsDefaultProtocolClient",
+      "protocol": "vscodium-insiders"
+    },
+    {
+      "time": 1796144785061,
+      "kind": "window-created",
+      "id": 1
+    },
+    {
+      "time": 1796144795103,
+      "kind": "BrowserWindow.show",
+      "id": 1,
+      "args": []
+    },
+    {
+      "time": 1796144795103,
+      "kind": "BrowserWindow.focus",
+      "id": 1,
+      "args": []
+    },
+    {
+      "time": 1796144795103,
+      "kind": "webContents.focus",
+      "id": 1,
+      "args": []
+    },
+    {
+      "time": 1796144795103,
+      "kind": "blocked.webContents.openDevTools",
+      "id": 1,
+      "args": []
+    },
+    {
+      "time": 1796144795341,
+      "kind": "window-created",
+      "id": 2
+    },
+    {
+      "time": 1796144795342,
+      "kind": "BrowserWindow.showInactive",
+      "id": 2,
+      "args": []
+    },
+    {
+      "time": 1796144819829,
+      "kind": "renderer-console-error",
+      "id": 3,
+      "message": "Failed to query fonts: SecurityError: Page needs to be visible."
+    },
+    {
+      "time": 1796144820275,
+      "kind": "renderer-console-error",
+      "id": 3,
+      "message": "Failed to query fonts: SecurityError: Page needs to be visible."
+    },
+    {
+      "time": 1796144822484,
+      "kind": "renderer-console-error",
+      "id": 4,
+      "message": "Failed to query fonts: SecurityError: Page needs to be visible."
+    },
+    {
+      "time": 1796144822877,
+      "kind": "renderer-console-error",
+      "id": 4,
+      "message": "Failed to query fonts: SecurityError: Page needs to be visible."
+    },
+    {
+      "time": 1796144823692,
+      "kind": "private-desktop-window-shown",
+      "id": 2
+    },
+    {
+      "time": 1796144824838,
+      "kind": "renderer-console-error",
+      "id": 4,
+      "message": "The terminal process failed to launch: Cannot launch a terminal process in an untrusted workspace."
+    }
+  ]
+}

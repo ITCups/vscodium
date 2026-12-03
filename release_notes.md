@@ -10,6 +10,7 @@ update vscode to [@@MS_TAG@@](@@MS_URL@@)
 - Add terminal drag-and-drop and promotion/return commands retaining the native session, dirty-file promotion retaining the original text model, and explicit confirmation before extension-view recreation.
 - Add version 1 capability-gated project launches for Project Hub and Hub Notifier, exact checkout/profile reuse, preserve-focus append, standalone/duplicate actions and OMP/AGY terminal placement choices.
 - Add explicitly confirmed project combine/detach with verified editor groups, dirty text/diff buffers and selections, original native terminal-process handoff, native Cancel and protected recovery. Reserve destination terminal startup until settlement rather than creating replacement shells.
+- Fix neighboring native tiles covering workspace-trust dialogs and Quick Pick; restore tiling after dismissal. Scope tile chrome to the workbench theme, retain narrow project labels, hide controls during modals, and replace clipped duplicate Project buttons with ordinary-window status-bar handles.
 
 ## x86 64bits
 

@@ -3408,7 +3408,7 @@ diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/sr
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,287 @@
+@@ -0,0 +1,331 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -3443,6 +3443,8 @@ new file mode 100644
 +	private readonly unloadGuards = new Set<(tileId: string | undefined) => Promise<MultiplexerUnloadGuardResult>>();
 +	private readonly unloadTransactions = new Map<string | undefined, RuntimeUnloadTransaction>();
 +	private readonly committedUnloads = new Set<RuntimeUnloadTransaction>();
++	// Insertion order keeps an existing modal owner visible until it releases.
++	private readonly overlayOwners = new Set<TileWorkbenchView>();
 +
 +	get isUnloading(): boolean { return this.unloadTransactions.size > 0 || this.committedUnloads.size > 0; }
 +	get isPreparingUnload(): boolean { return this.unloadTransactions.size > 0; }
@@ -3461,7 +3463,7 @@ new file mode 100644
 +		};
 +		const chrome = (event: { sender: WebContents }, bounds: Rectangle) => {
 +			const tile = this.fromSender(event.sender);
-+			if (!tile || tile !== this.activeTile || !bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) { return; }
++			if (this.overlayOwners.size || !tile || tile !== this.activeTile || !bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) { return; }
 +			const [width, height] = native.getContentSize();
 +			if (bounds.x < 0 || bounds.y < 0 || bounds.width <= 0 || bounds.height <= 0 || bounds.x + bounds.width > width + 1 || bounds.y + bounds.height > height + 1) { return; }
 +			const old = this.contentArea;
@@ -3481,6 +3483,17 @@ new file mode 100644
 +			this.layout();
 +			this.changeEmitter.fire(this.state);
 +		};
++		const overlay = (event: { sender: WebContents }, visible: unknown) => {
++			if (typeof visible !== 'boolean' || event.sender.isDestroyed() || event.sender.isCrashed()) { return; }
++			// Hosted surfaces must not reserve their owner's workbench on its behalf.
++			const tile = this.fromSender(event.sender);
++			if (!tile || !tile.matches(event.sender) || !this.state?.tiles.some(item => item.id === tile.descriptor.id)) { return; }
++			const changed = visible ? !this.overlayOwners.has(tile) : this.overlayOwners.has(tile);
++			if (!changed) { return; }
++			if (visible) { this.overlayOwners.add(tile); } else { this.overlayOwners.delete(tile); }
++			this.layout();
++		};
++		validatedIpcMain.on('vscode:multiplexerOverlay', overlay);
 +		validatedIpcMain.on('vscode:workingAreaSurfaceState', surfaceState);
 +		validatedIpcMain.on('vscode:multiplexerActivate', activate);
 +		validatedIpcMain.on('vscode:multiplexerChrome', chrome);
@@ -3488,6 +3501,7 @@ new file mode 100644
 +			validatedIpcMain.removeListener('vscode:multiplexerActivate', activate);
 +			validatedIpcMain.removeListener('vscode:multiplexerChrome', chrome);
 +			validatedIpcMain.removeListener('vscode:workingAreaSurfaceState', surfaceState);
++			validatedIpcMain.removeListener('vscode:multiplexerOverlay', overlay);
 +		}));
 +	}
 +
@@ -3582,6 +3596,7 @@ new file mode 100644
 +			const direction = directions[input.key];
 +			const numbered = /^[1-9]$/.test(input.key);
 +			if (!direction && !numbered) { return; }
++			if (this.overlayOwners.size) { event.preventDefault(); return; }
 +			event.preventDefault();
 +			const id = direction ? navigateTile(this.state, this.state.activeTileId, direction) : getVisualOrder(this.state)[Number(input.key) - 1]?.id;
 +			if (id) { this.activate(id); (this.surfaces.get(id)?.contents ?? this.tiles.get(id)?.getWebContents())?.focus(); }
@@ -3617,7 +3632,17 @@ new file mode 100644
 +		this.tiles.set(tile.descriptor.id, tile);
 +		const subscriptions = new DisposableStore();
 +		this.registerNavigation(tile.getWebContents(), subscriptions);
-+		subscriptions.add(tile.onDidClose(() => { this.tiles.delete(tile.descriptor.id); subscriptions.dispose(); }));
++		const releaseOverlay = () => {
++			if (this.overlayOwners.delete(tile)) { this.layout(); }
++		};
++		subscriptions.add(tile.onDidClose(() => { this.tiles.delete(tile.descriptor.id); releaseOverlay(); subscriptions.dispose(); }));
++		subscriptions.add(tile.onDidDestroy(releaseOverlay));
++		subscriptions.add(tile.onWillLoad(releaseOverlay));
++		const navigation = (_event: ElectronEvent, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
++			if (isMainFrame && !isInPlace) { releaseOverlay(); }
++		};
++		tile.getWebContents().on('did-start-navigation', navigation);
++		subscriptions.add(toDisposable(() => tile.getWebContents().removeListener('did-start-navigation', navigation)));
 +		const syncProfile = () => {
 +			if (!this.state || !tile.profile) { return; }
 +			const profileId = tile.profile.id;
@@ -3633,6 +3658,12 @@ new file mode 100644
 +
 +	setLayout(state: MultiplexerLayout | undefined): void {
 +		this.state = state;
++		for (const tile of this.overlayOwners) {
++			if (!state?.tiles.some(item => item.id === tile.descriptor.id)) {
++				this.overlayOwners.delete(tile);
++				tile.view.setVisible(false);
++			}
++		}
 +		for (const id of this.surfaceStates.keys()) { if (!state?.tiles.some(tile => tile.id === id)) { this.surfaceStates.delete(id); } }
 +		for (const [id, surface] of this.surfaces) {
 +			if (!state?.tiles.some(tile => tile.id === id)) { this.host.win?.contentView.removeChildView(surface.view); this.surfaces.delete(id); surface.dispose(); }
@@ -3642,6 +3673,7 @@ new file mode 100644
 +	}
 +
 +	activate(tileId: string): void {
++		if (this.overlayOwners.size) { return; }
 +		const tile = this.state?.tiles.find(tile => tile.id === tileId);
 +		if (!tile || !this.state || tileId === this.state.activeTileId) { return; }
 +		this.setLayout({ ...this.state, activeTileId: tileId, activeRuntimeId: tile.runtimeTarget.id });
@@ -3657,6 +3689,17 @@ new file mode 100644
 +		const boundsChanged = !previous || previous.x !== content.x || previous.y !== content.y || previous.width !== content.width || previous.height !== content.height;
 +		this.currentContentBounds = content;
 +		const bounds = getTileBounds(this.state, content);
++		const overlayOwner = this.overlayOwners.values().next().value;
++		if (overlayOwner) {
++			for (const tile of this.tiles.values()) { tile.view.setVisible(tile === overlayOwner); }
++			for (const surface of this.surfaces.values()) { surface.view.setVisible(false); }
++			overlayOwner.view.setBounds({ x: 0, y: 0, width, height });
++			native.contentView.addChildView(overlayOwner.view);
++			const ownerBounds = bounds.find(rect => rect.id === overlayOwner.descriptor.id)!;
++			overlayOwner.setPresentation({ active: true, viewport: { width, height }, bounds: ownerBounds });
++			if (boundsChanged) { this.changeEmitter.fire(this.state); }
++			return;
++		}
 +		const active = this.activeTile;
 +		if (active) {
 +			active.view.setBounds({ x: 0, y: 0, width, height });
@@ -3686,6 +3729,7 @@ new file mode 100644
 +	override dispose(): void {
 +		if (this.closed) { return; }
 +		this.closed = true;
++		this.overlayOwners.clear();
 +		for (const surface of this.surfaces.values()) { surface.dispose(); }
 +		this.surfaces.clear();
 +		this.surfaceStates.clear();
@@ -11852,7 +11896,7 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribut
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
-@@ -0,0 +1,412 @@
+@@ -0,0 +1,414 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12146,15 +12190,16 @@ new file mode 100644
 +		this.rendered.clear(); this.root.replaceChildren();
 +		const snapshot = this.client.snapshot;
 +		if (!snapshot?.enabled) { this.root.remove(); return; }
-+		if (!this.root.isConnected) { mainWindow.document.body.appendChild(this.root); }
++		if (!this.root.isConnected) { this.layoutService.getContainer(mainWindow).appendChild(this.root); }
 +		const layout = snapshot.layout;
 +		if (!layout || !layout.tiles.length) {
 +			const toolbar = mainWindow.document.createElement('div');
 +			toolbar.className = 'multiplexer-tile-header';
 +			toolbar.style.cssText = 'left:24px;top:64px;width:420px';
 +			this.root.appendChild(toolbar);
-+			this.button(toolbar, 'Add Tile', () => { void this.addTile().catch(error => this.notifications.error(error)); });
-+			this.button(toolbar, 'Recover Retained Tile', () => { void this.instantiation.invokeFunction(recoverRetainedTileBackup); });
++			const controls = mainWindow.document.createElement('div'); controls.className = 'multiplexer-header-controls'; toolbar.appendChild(controls);
++			this.button(controls, 'Add Tile', () => { void this.addTile().catch(error => this.notifications.error(error)); });
++			this.button(controls, 'Recover Retained Tile', () => { void this.instantiation.invokeFunction(recoverRetainedTileBackup); });
 +			return;
 +		}
 +		const ownTile = layout.tiles.find(tile => tile.id === snapshot.tileId);
@@ -12187,19 +12232,20 @@ new file mode 100644
 +		const header = mainWindow.document.createElement('div'); header.className = 'multiplexer-tile-header';
 +		header.classList.toggle('active', snapshot.layout?.activeTileId === tile.id);
 +		Object.assign(header.style, { left: `${bounds.x}px`, top: `${bounds.y}px`, width: `${bounds.width}px` });
++		const controls = mainWindow.document.createElement('div'); controls.className = 'multiplexer-header-controls'; header.appendChild(controls);
 +		const content = tile.content;
 +		const label = `${content.kind === 'file' ? basename(content.resource) : content.kind === 'view' ? content.viewId : content.kind === 'utility' ? content.utility : content.kind} — ${tile.runtimeTarget.label}${tile.runtimeTarget.remoteAuthority ? ` (${tile.runtimeTarget.remoteAuthority})` : ' (local)'}`;
-+		this.button(header, label, () => { void this.send({ type: 'activate', tileId: tile.id }); });
-+		this.button(header, 'Add', () => { void this.addTile().catch(error => this.notifications.error(error)); });
-+		this.button(header, '+ Project', () => { void this.commands.executeCommand('workbench.action.workingArea.addProjects').catch(error => this.notifications.error(error)); });
-+		this.button(header, 'Layout', () => { void this.placeTile(tile).catch(error => this.notifications.error(error)); });
-+		this.button(header, 'Transfer', () => {
++		this.button(controls, label, () => { void this.send({ type: 'activate', tileId: tile.id }); });
++		this.button(controls, 'Add', () => { void this.addTile().catch(error => this.notifications.error(error)); });
++		this.button(controls, '+ Project', () => { void this.commands.executeCommand('workbench.action.workingArea.addProjects').catch(error => this.notifications.error(error)); });
++		this.button(controls, 'Layout', () => { void this.placeTile(tile).catch(error => this.notifications.error(error)); });
++		this.button(controls, 'Transfer', () => {
 +			void this.pickValue(['Copy', 'Move', 'Recoveries'] as const, 'Explicit file transfer').then(async choice => {
 +				if (choice === 'Copy' || choice === 'Move') { await this.instantiation.invokeFunction(runCrossRuntimeFileAction, choice); }
 +				if (choice === 'Recoveries') { await this.instantiation.invokeFunction(showCrossRuntimeFileRecoveries); }
 +			}).catch(error => this.notifications.error(error));
 +		});
-+		this.button(header, 'Close', () => { void this.send({ type: 'close', tileId: tile.id }); });
++		this.button(controls, 'Close', () => { void this.send({ type: 'close', tileId: tile.id }); });
 +		header.draggable = true;
 +		this.rendered.add(addDisposableListener(header, 'dragstart', event => { this.dragging = true; event.dataTransfer?.setData(TILE_MIME, tile.id); if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; } }));
 +		this.rendered.add(addDisposableListener(header, 'dragend', () => { this.dragging = false; if (this.deferredRender) { this.deferredRender = false; this.render(); } }));
@@ -12269,13 +12315,15 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
-@@ -0,0 +1,15 @@
+@@ -0,0 +1,21 @@
 +/* Native tile chrome stays above editor content without replacing shared workbench parts. */
-+.native-multiplexer { position: fixed; inset: 0; z-index: 2600; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
-+.native-multiplexer .multiplexer-tile-header { position: absolute; box-sizing: border-box; height: var(--tile-header-height); display: flex; align-items: center; gap: 2px; padding: 2px 4px; background: var(--vscode-editorGroupHeader-tabsBackground); border: 1px solid var(--vscode-editorGroup-border); pointer-events: auto; }
++.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
++.multiplexer-overlay .native-multiplexer { visibility: hidden; }
++.native-multiplexer .multiplexer-tile-header { position: absolute; box-sizing: border-box; height: var(--tile-header-height); padding: 2px 4px; background: var(--vscode-editorGroupHeader-tabsBackground); color: var(--vscode-tab-activeForeground); border: 1px solid var(--vscode-editorGroup-border); pointer-events: auto; }
 +.native-multiplexer .multiplexer-tile-header.active { border-top-color: var(--vscode-focusBorder); }
-+.native-multiplexer button { font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 2px; padding: 3px 6px; cursor: pointer; white-space: nowrap; }
-+.native-multiplexer .multiplexer-tile-header > button:first-child { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; }
++.native-multiplexer .multiplexer-header-controls { display: flex; align-items: center; gap: 2px; width: 100%; height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
++.native-multiplexer button { flex-shrink: 0; font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 2px; padding: 3px 6px; cursor: pointer; white-space: nowrap; }
++.native-multiplexer .multiplexer-header-controls > button:first-child { flex: 1; min-width: 96px; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 +.native-multiplexer button:hover { background: var(--vscode-toolbar-hoverBackground); }
 +.native-multiplexer button:focus-visible, .native-multiplexer .multiplexer-sash:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 +.native-multiplexer .multiplexer-pending { position: absolute; box-sizing: border-box; padding: 16px; overflow: auto; pointer-events: auto; background: var(--vscode-editor-background); border: 1px solid var(--vscode-editorGroup-border); }
@@ -12285,6 +12333,10 @@ new file mode 100644
 +.native-multiplexer .multiplexer-sash.columns { right: 0; top: 0; width: 4px; cursor: col-resize; }
 +.native-multiplexer .multiplexer-sash.rows { left: 0; width: 100%; height: 4px; cursor: row-resize; }
 +.native-multiplexer .multiplexer-sash:hover, .native-multiplexer .multiplexer-sash:focus-visible { background: var(--vscode-sash-hoverBorder); }
++
++.monaco-workbench .part.statusbar > .working-area-project-handle { flex: 0 0 auto; font: inherit; color: inherit; background: transparent; border: 0; padding: 0 6px; cursor: grab; }
++.monaco-workbench .part.statusbar > .working-area-project-handle:hover { background: var(--vscode-statusBarItem-hoverBackground); }
++.monaco-workbench .part.statusbar > .working-area-project-handle:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts
 new file mode 100644
 --- /dev/null
@@ -12357,7 +12409,7 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/projectCombination.co
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,462 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12368,7 +12420,7 @@ new file mode 100644
 +import { Disposable, IDisposable, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
 +import { parse, stringify } from '../../../base/common/marshalling.js';
 +import { ipcRenderer } from '../../../base/parts/sandbox/electron-browser/globals.js';
-+import { localize2 } from '../../../nls.js';
++import { localize, localize2 } from '../../../nls.js';
 +import { Action2, registerAction2 } from '../../../platform/actions/common/actions.js';
 +import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { IInstantiationService, ServicesAccessor } from '../../../platform/instantiation/common/instantiation.js';
@@ -12398,6 +12450,7 @@ new file mode 100644
 +import { lockProjectDestination } from './projectDestinationBarrier.js';
 +import { IWorkingAreaSurfaces, WorkingAreaSurfaces, ProjectSurfaceState } from './workingAreaSurfaces.js';
 +import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
++import { IWorkbenchLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
 +import { PROJECT_AREA_ENABLED_STORAGE_KEY } from '../../contrib/projectArea/common/projectArea.js';
 +
 +export const PROJECT_HANDLE_MIME = 'application/vnd.vscodium.working-area-project';
@@ -12463,7 +12516,8 @@ new file mode 100644
 +		@ITextEditorService private readonly textEditors: ITextEditorService,
 +		@ITerminalEditorService private readonly terminalEditors: ITerminalEditorService,
 +		@IWorkingAreaSurfaces private readonly surfaces: WorkingAreaSurfaces,
-+		@IStorageService private readonly storage: IStorageService
++		@IStorageService private readonly storage: IStorageService,
++		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService
 +	) {
 +		super();
 +		this.handoff = this._register(instantiation.createInstance(ProjectTerminalHandoff));
@@ -12493,15 +12547,19 @@ new file mode 100644
 +		// A project handle carries only native-issued identity, never a folder path to reopen.
 +		void sendMultiplexerCommand({ type: 'projectWindows' }).then(snapshot => {
 +			const source = snapshot.projectWindows?.find(window => window.windowId === environment.window.id);
-+			if (!source || this._store.isDisposed) { return; }
++			if (!source || source.tileId || this._store.isDisposed) { return; }
++			const statusbar = layoutService.getContainer(mainWindow, Parts.STATUSBAR_PART);
++			if (!statusbar) { return; }
 +			const handle = mainWindow.document.createElement('button');
-+			handle.textContent = 'Project';
-+			handle.title = 'Drag this whole project into a working area (asks before recreation)';
++			handle.type = 'button';
++			handle.className = 'working-area-project-handle';
++			handle.textContent = localize('projectDragHandle', "Project");
++			handle.title = localize('projectDragHandleTitle', "Drag this project into a working area, or use Combine Project Window into Working Area in the destination window.");
 +			handle.draggable = true;
-+			handle.style.cssText = 'position:fixed;right:120px;top:4px;z-index:10000;cursor:grab;-webkit-app-region:no-drag';
-+			mainWindow.document.body.append(handle);
++			statusbar.appendChild(handle);
 +			this._register(toDisposable(() => handle.remove()));
-+			this._register(addDisposableListener(handle, 'dragstart', event => { event.dataTransfer?.setData(source.tileId ? 'application/vnd.vscodium.multiplexer-tile' : PROJECT_HANDLE_MIME, source.tileId ?? JSON.stringify(source)); }));
++			this._register(addDisposableListener(handle, 'click', () => notifications.info(localize('projectDragHandleHelp', "Drag Project into a working area, or run Combine Project Window into Working Area from the destination window."))));
++			this._register(addDisposableListener(handle, 'dragstart', event => { event.dataTransfer?.setData(PROJECT_HANDLE_MIME, JSON.stringify(source)); if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; } }));
 +		}).catch(error => notifications.error(error));
 +		this._register(addDisposableListener(mainWindow.document, 'dragover', event => { if (event.dataTransfer?.types.includes(PROJECT_HANDLE_MIME)) { event.preventDefault(); } }));
 +		this._register(addDisposableListener(mainWindow.document, 'drop', event => {
@@ -13454,7 +13512,7 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.t
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,104 @@
+@@ -0,0 +1,129 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13470,6 +13528,9 @@ new file mode 100644
 +import { MultiplexerClient } from './multiplexerClient.js';
 +import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 +import { IWorkbenchLayoutService, IWorkbenchTileLayoutService, asTileLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
++import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
++import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
++import { DialogService } from '../../services/dialogs/common/dialogService.js';
 +
 +/** Geometry is owned by the native shell, never by another renderer's workbench services. */
 +export class TileWorkbenchLayout extends Disposable {
@@ -13477,13 +13538,34 @@ new file mode 100644
 +	private viewId: string | undefined;
 +	private lastChrome = '';
 +	private readonly layoutService: IWorkbenchTileLayoutService;
++	private overlayVisible = false;
 +
 +	constructor(
 +		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
-+		@IEditorGroupsService editorGroupsService: IEditorGroupsService
++		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
++		@IDialogService dialogService: IDialogService,
++		@IQuickInputService quickInputService: IQuickInputService
 +	) {
 +		super();
 +		this.layoutService = asTileLayoutService(layoutService);
++		// Read the queue itself: events describe additions/removals, not a single
++		// boolean dialog, and startup may have already enqueued a trust prompt.
++		const dialogs = (dialogService as DialogService).model;
++		let quickInputVisible = !!quickInputService.currentQuickInput;
++		const updateOverlay = () => {
++			const visible = dialogs.dialogs.length > 0 || quickInputVisible;
++			if (visible === this.overlayVisible) { return; }
++			this.overlayVisible = visible;
++			mainWindow.document.body.classList.toggle('multiplexer-overlay', visible);
++			ipcRenderer.send('vscode:multiplexerOverlay', visible);
++			if (!visible) { this.lastChrome = ''; }
++		};
++		this._register(dialogs.onWillShowDialog(updateOverlay));
++		this._register(dialogs.onDidShowDialog(updateOverlay));
++		this._register(quickInputService.onShow(() => { quickInputVisible = true; updateOverlay(); }));
++		this._register(quickInputService.onHide(() => { quickInputVisible = false; updateOverlay(); }));
++		this._register(toDisposable(() => ipcRenderer.send('vscode:multiplexerOverlay', false)));
++		updateOverlay();
 +		const style = mainWindow.document.createElement('style');
 +		style.textContent = '.multiplexer-compact .monaco-workbench .part:not(.editor) { visibility: hidden !important; } .multiplexer-compact .monaco-workbench.multiplexer-view-tile .part.auxiliarybar { visibility: visible !important; }';
 +		mainWindow.document.head.appendChild(style);
@@ -13539,7 +13621,7 @@ new file mode 100644
 +		const viewport = this.presentation.viewport;
 +		const dimension = this.layoutService.mainContainerDimension;
 +		// Ignore stale compact-grid measurements during native expansion; they otherwise shrink the shell repeatedly.
-+		if (this.presentation.active && Math.abs(dimension.width * zoom - viewport.width) <= 1 && Math.abs(dimension.height * zoom - viewport.height) <= 1) {
++		if (!this.overlayVisible && this.presentation.active && Math.abs(dimension.width * zoom - viewport.width) <= 1 && Math.abs(dimension.height * zoom - viewport.height) <= 1) {
 +			const naturalBounds = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART)?.parentElement?.getBoundingClientRect();
 +			if (naturalBounds) {
 +				const chrome = { x: Math.round(naturalBounds.x * zoom), y: Math.round(naturalBounds.y * zoom), width: Math.round(naturalBounds.width * zoom), height: Math.round(naturalBounds.height * zoom) };
@@ -13554,6 +13636,7 @@ new file mode 100644
 +
 +	override dispose(): void {
 +		super.dispose();
++		mainWindow.document.body.classList.remove('multiplexer-overlay');
 +		mainWindow.document.body.classList.remove('multiplexer-compact');
 +		this.layoutService.setEditorTileBounds(undefined);
 +		if (this.viewId) { void this.layoutService.setViewTileBounds(this.viewId, undefined); }
@@ -14953,3 +15036,108 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalView.ts b/src/vs/
  		if (this.isBodyVisible() && this._terminalService.isProcessSupportRegistered && this._terminalService.connectionState === TerminalConnectionState.Connected) {
  			const wasInitialized = this._isInitialized;
  			this._isInitialized = true;
+diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
+@@ -0,0 +1,100 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { EventEmitter } from 'events';
++import { ipcMain, type Rectangle, type WebContents } from 'electron';
++import { Emitter, Event } from '../../../../base/common/event.js';
++import { URI } from '../../../../base/common/uri.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
++import type { IDialogMainService } from '../../../dialogs/electron-main/dialogMainService.js';
++import type { ICodeWindow, ILoadEvent } from '../../../window/electron-main/window.js';
++import type { TilePresentation } from '../../common/multiplexer.js';
++import { MultiplexerWindow } from '../../electron-main/multiplexerWindow.js';
++import type { TileWorkbenchView } from '../../electron-main/tileWorkbenchView.js';
++
++suite('Multiplexer workbench overlays', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	function fixture() {
++		const order: object[] = [];
++		const native = Object.assign(new EventEmitter(), {
++			isDestroyed: () => false,
++			getContentSize: () => [1000, 700],
++			contentView: { addChildView: (view: object) => { const index = order.indexOf(view); if (index >= 0) { order.splice(index, 1); } order.push(view); } }
++		});
++		const host = { win: native, onDidClose: Event.None, getWebContents: () => undefined } as unknown as ICodeWindow;
++		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService));
++		const tile = (id: string) => {
++			const close = store.add(new Emitter<void>());
++			const destroy = store.add(new Emitter<void>());
++			const load = store.add(new Emitter<ILoadEvent>());
++			const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, isCrashed: () => false }) as unknown as WebContents;
++			const state = { visible: false, bounds: {} as Rectangle, presentation: undefined as TilePresentation | undefined };
++			const view = { setBounds: (bounds: Rectangle) => { state.bounds = bounds; }, setVisible: (visible: boolean) => { state.visible = visible; } };
++			const runtime = {
++				descriptor: { id, content: { kind: 'project' }, runtimeTarget: { id, label: id, workspace: URI.file('/' + id) } },
++				view, getWebContents: () => contents, matches: (sender: WebContents) => sender === contents,
++				onDidClose: close.event, onDidDestroy: destroy.event, onWillLoad: load.event, onDidChangeProfile: Event.None,
++				setPresentation: (presentation: TilePresentation) => { state.presentation = presentation; }, dispose: () => close.fire()
++			} as unknown as TileWorkbenchView;
++			window.addTile(runtime);
++			return { runtime, contents, state, view, close, destroy, load };
++		};
++		const first = tile('first');
++		const second = tile('second');
++		window.activate('first');
++		const overlay = (sender: WebContents, visible: unknown) => ipcMain.emit('vscode:multiplexerOverlay', { sender }, visible);
++		return { window, first, second, order, overlay };
++	}
++
++	test('background sender owns the full native viewport without changing active selection, then restores tiling', () => {
++		const { window, first, second, order, overlay } = fixture();
++		const before = { ...second.state.bounds };
++		const content = { ...window.contentBounds! };
++		overlay(second.contents, true);
++		assert.deepStrictEqual({ visible: [first.state.visible, second.state.visible], bounds: second.state.bounds, active: window.layoutState?.activeTileId }, {
++			visible: [false, true], bounds: { x: 0, y: 0, width: 1000, height: 700 }, active: 'first'
++		});
++		assert.strictEqual(order.at(-1), second.view);
++		ipcMain.emit('vscode:multiplexerChrome', { sender: first.contents }, { x: 0, y: 0, width: 100, height: 100 });
++		window.activate('second');
++		assert.deepStrictEqual(window.contentBounds, content);
++		assert.strictEqual(window.layoutState?.activeTileId, 'first');
++		overlay(second.contents, false);
++		assert.deepStrictEqual({ visible: [first.state.visible, second.state.visible], bounds: second.state.bounds, compact: second.state.presentation?.active }, {
++			visible: [true, true], bounds: before, compact: false
++		});
++	});
++
++	test('duplicate and unrelated messages cannot release another owner; pending owners are served in order', () => {
++		const { first, second, overlay } = fixture();
++		overlay(first.contents, true);
++		overlay(first.contents, true);
++		overlay(second.contents, true);
++		overlay({ isDestroyed: () => false, isCrashed: () => false } as WebContents, false);
++		overlay(first.contents, 'false');
++		assert.deepStrictEqual([first.state.visible, second.state.visible], [true, false]);
++		overlay(first.contents, false);
++		assert.deepStrictEqual([first.state.visible, second.state.visible], [false, true]);
++		overlay(second.contents, false);
++		assert.deepStrictEqual([first.state.visible, second.state.visible], [true, true]);
++	});
++
++	for (const reason of ['crash', 'reload', 'navigation', 'close', 'remove'] as const) {
++		test(`owner ${reason} releases native visibility without a renderer hide message`, () => {
++			const { window, first, second, overlay } = fixture();
++			overlay(second.contents, true);
++			switch (reason) {
++				case 'crash': second.destroy.fire(); break;
++				case 'reload': second.load.fire({} as ILoadEvent); break;
++				case 'navigation': second.contents.emit('did-start-navigation', {}, 'vscode-file://vscode-app/workbench.html', false, true); break;
++				case 'close': second.close.fire(); break;
++				case 'remove': window.removeTile('second'); break;
++			}
++			assert.strictEqual(first.state.visible, true);
++		});
++	}
++});
