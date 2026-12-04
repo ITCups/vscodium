@@ -50,6 +50,25 @@ Trust dialogs and Quick Pick temporarily cover the working window without neighb
 
 Custom builds need a matching remote server; upstream URLs may not contain it. The **VSCodium Working Area Server** companion packages the Linux x64 server for local transfer whenever a remote host lacks it. Its VSIX uses Project Hub's private release store; remote binaries, extensions and data live separately under `~/.vscodium-working-area-server`. See [offline Remote SSH setup and supported targets](docs/troubleshooting.md#custom-build-remote-ssh).
 
+#### Publishing Insiders client and server builds to Project Hub
+
+Use [`scripts/publish_hub_release.py`](scripts/publish_hub_release.py) (stdlib Python 3.10+) to stage and publish VSCodium Insiders desktop and remote-server artifacts to Project Hub (`phub release publish vscodium ...`):
+
+```bash
+# Dry-run: auto-discover assets/ outputs, normalize version to X.Y.Z, verify <= 512 MiB cap
+# and server/client product.json commit parity without uploading
+python scripts/publish_hub_release.py --dry-run
+
+# Publish explicitly selected artifacts (multi-machine cadence supported per artifact key)
+python scripts/publish_hub_release.py \
+  --win32-setup assets/VSCodiumUserSetup-x64-1.143.17954.exe \
+  --win32-zip assets/VSCodium-win32-x64-1.143.17954.zip \
+  --server-linux-tar assets/vscodium-reh-linux-x64-1.143.17954-insider-custom-e6468682.tar.gz
+```
+
+The script normalizes upstream `-insider` / 4-part versions into monotonic `X.Y.Z` names (`vscodium-<X.Y.Z>-win32-x64-setup.exe`, `-win32-x64.zip`, `-linux-x64.tar.gz`, `-server-linux-x64.tar.gz`), passes the embedded VS Code `commit` SHA from `product.json` as `--git-commit`, enforces Git upstream and `phub release info vscodium --json` monotonic version guards, and verifies server tarball `product.json` commit parity before upload. On target machines, `ai-agents`'s `skills/hub-sync/scripts/vscodium_sync.py` verifies client/server `commit` parity against the Project Hub manifest before installing remote-server updates.
+
+
 
 
 #### <a id="install-with-brew"></a>Install with Brew (Mac)
