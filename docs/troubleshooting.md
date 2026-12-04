@@ -80,15 +80,30 @@ It might requires additional dependencies due to the OS/distro (alpine).
 
 Successful public-key authentication followed by an archive download 404 is a distribution problem, not an SSH-agent problem. A custom desktop build needs a server built from the same patched source for the remote operating system/architecture, including its native dependencies. Do not skip commit validation or rewrite another release's commit.
 
-For this checkout's `1.143.17954-insider` desktop, the Linux x64 distribution was built with the normal REH bundler/packaging tasks and installed on `homeserver` at:
+The **VSCodium Working Area Server** companion (`itcups.vscodium-custom-server`) packages this checkout's matching Linux x64/glibc server in `assets/vscodium-1.143.17954.vsix`. It is a normal VSIX, distributable through Project Hub's authenticated release store; no Hub credentials or internet access are needed on the remote host.
+
+On another matching custom desktop, install the VSIX and Open Remote SSH **0.6.2**, then run **Working Area Server: Configure Offline Remote SSH** from the Command Palette before connecting. The command verifies exact desktop product version/commit and the archive checksum before changing settings. It refuses to overwrite existing host-specific server-path overrides.
+
+The native backend must use the SSH client/configuration containing your hosts and keys. If those belong to MSYS or another non-default SSH home, set `remote.SSH.path` and `remote.SSH.configFile` explicitly; configuring the server archive does not migrate SSH identities or trust. This workstation uses its existing MSYS SSH executable and config, without copying private keys.
+
+Configured behavior:
+
+- Native SSH backend, `localServerDownload=always`, strict validation and matching server version.
+- A `file:` download template keyed by `${commit}`, `${os}` and `${arch}`. The workbench copies the local archive to a temporary file; native SCP transfers it only when the remote server is missing.
+- Dedicated `~/.vscodium-working-area-server/bin/<commit>` binaries and separate `data`/`extensions`. Stock `.vscodium-server` and `.vscodium-server-insiders` installations are retained, not reused or overwritten.
+- **Linux x64 with glibc only** for this package. Windows, macOS, ARM and Alpine require separately built matching artifacts. A missing architecture fails rather than falling back to x64.
+
+Build the companion from the retained archive with Python:
 
 ```text
-~/.vscodium-server-insiders/bin/e646868227c3e3a9e3f24277c8c7220be42c0be7/
+python dev/custom-server-support/distribute.py
 ```
 
-Open Remote - SSH can reuse this matching installation without downloading the missing upstream archive. Reconnect normally; no client settings change is needed. Other hosts and future desktop commits require their own matching installation.
+The script also accepts `--install <portable-editor-directory>` to install and configure an existing Windows portable editor without launching/reloading a window, or `--publish` to upload the VSIX to Project Hub and verify its downloaded SHA-256. Publishing refuses known release pruning or replacement of a different current package. Existing SSH settings are preserved for **Working Area Server: Restore Previous SSH Settings**, which leaves later user edits and remote installations intact. Restore settings before uninstalling the companion.
 
-The local archive is `assets/vscodium-reh-linux-x64-1.143.17954-insider-custom-e6468682.tar.gz` (generated artifact, not committed). Its SHA-256, source identity, startup/native-runtime checks and recovery directory are recorded in the [deployment investigation](investigations/[RESOLVED]_2026-11-30_remote-ssh-install-404--unpublished-custom-build.md). Interactive desktop reconnect was not exercised by those command-line checks.
+Before using `--install` for a replacement companion version, restore the previous server settings first; it is a setup tool, not an automatic updater. SSH executable/config-file selections are independent environment settings and are not changed by the companion.
+
+The source archive is `assets/vscodium-reh-linux-x64-1.143.17954-insider-custom-e6468682.tar.gz` (generated, not committed). Its original build/native-runtime proof is in the [distribution investigation](investigations/[RESOLVED]_2026-11-30_remote-ssh-install-404--unpublished-custom-build.md). The [automatic-bootstrap investigation](investigations/[RESOLVED]_2026-12-03_remote-ssh-bootstrap--custom-server-distribution.md) records actual editor first-install/connection verification on `homeserver`, with the stock server product checksum unchanged. Future custom desktop builds need a newly built matching server package; never relabel another release's commit.
 
 
 ### <a id="linux-no-window"></a>_The window doesn't show up_

@@ -1,0 +1,38 @@
+{
+  "name": "vscodium-custom-server",
+  "displayName": "VSCodium Working Area Server",
+  "description": "Matching offline Linux x64 server for the custom Working Area desktop; isolated Remote SSH installation.",
+  "version": "1.143.17954",
+  "publisher": "itcups",
+  "license": "MIT",
+  "engines": { "vscode": "^1.143.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "extensionDependencies": ["jeanp413.open-remote-ssh"],
+  "main": "./extension.cjs",
+  "activationEvents": ["onStartupFinished"],
+  "contributes": {
+    "commands": [
+      { "command": "workingAreaServer.configure", "title": "Working Area Server: Configure Offline Remote SSH" },
+      { "command": "workingAreaServer.disable", "title": "Working Area Server: Restore Previous SSH Settings" }
+    ]
+  },
+  "serverDistribution": {
+    "desktopVersion": "1.143.17954-insider",
+    "commit": "e646868227c3e3a9e3f24277c8c7220be42c0be7",
+    "serverRoot": "~/.vscodium-working-area-server",
+    "archives": {
+      "linux-x64": {
+        "source": "assets/vscodium-reh-linux-x64-1.143.17954-insider-custom-e6468682.tar.gz",
+        "sha256": "5a3ccabeaced1d736a042e07b3f9e164e355dc601d815781df9c50b4ebd29003"
+      }
+    },
+    "sshSettings": {
+      "connectionBackend": "native",
+      "localServerDownload": "always",
+      "serverVersion": "match",
+      "serverValidation": "strict",
+      "serverInstallPath": { "*": "~/.vscodium-working-area-server" }
+    }
+  }
+}
