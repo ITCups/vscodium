@@ -8,6 +8,8 @@
 - **Owner safety instruction:** do not close, terminate, restart, reload or disrupt existing VSCodium instances; the owner is actively working in them. Ask first if any step requires them closed. Only explicitly task-created isolated fixture instances may be closed autonomously. This restriction also applies to installers/updaters and worker subprocesses.
 
 ## Paused checkpoint — 2026-12-01
+This is a historical recovery checkpoint, superseded by the completed phase table and Outcome below. Its unverified/uncommitted statements describe the pause on2026-12-01, not current implementation status. Later evidence records compilation, native/installed checks and integration commit38d3d53; do not resume or rebuild from this checkpoint merely because it remains preserved here.
+
 
 - **Resume source:** actual nested `vscode/` working tree plus explicit 140-file baseline-relative `_review/working-area-integration-smoke/checkpoint-2026-12-01.patch`, SHA256 `4b00b01e7e5d90932468756eab8709ec8d307fe2097511d52cc9a26cb333afd5`. The tracked `patches/90-project-multiplexer.patch` is still the older feature patch; do not treat it as current or stage the entire nested repository. Unrelated user changes remain in place.
 - **Verified:** shared-runtime file/terminal/view promotion and return, actual DOM terminal docking, versioned launch boundary tests, companion source/receiver/relay checks and five-project ultrawide mockups. Last full compile passed before the latest review repairs. Companion local commits: Hub `354b85f`, Notifier `070c475`, Tracker `ac22bb7`; no deployment or new owner installation.

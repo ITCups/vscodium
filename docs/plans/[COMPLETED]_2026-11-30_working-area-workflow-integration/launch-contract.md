@@ -2,7 +2,7 @@
 
 - **Status:** frozen for implementation 2026-11-30; main owns amendments.
 - **Parent:** [Implementation plan](README.md).
-- **Implementation state:** source implementations in progress; native parser and targeted relay lifecycle checks exercised; installed end-to-end verification pending.
+- **Implementation state:** local source adapters and packaged/installed VSCodium integration complete; phase07 records native and installed evidence and explicit verification limits. Notifier/tracker deployment was not performed. Historical implementation checkpoints do not supersede the completed parent plan.
 
 ## Native extension interface
 
