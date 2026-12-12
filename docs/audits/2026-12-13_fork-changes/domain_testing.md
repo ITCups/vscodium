@@ -17,7 +17,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `dev/custom-server-support/distribute.py:42-185`
 - **Promoted-to:** *(none)*
 - **Evidence:** No automated test file exists anywhere in the repository for `distribute.py`, leaving untested: `verify_archives()` SHA-256 and tarball `product.json` commit parity (`:42-54`), `build()` XML escaping and deterministic VSIX zip packaging (`:57-88`), `install()` portable `data/` guard, Open Remote SSH `0.6.2` check, JSONC refusal, `serverInstallPath` conflict guard, `settings-backup.json` atomic seed, `ELECTRON_RUN_AS_NODE` env sanitization, and TOCTOU settings-change guard (`:91-129`), plus `hub_client()`/`publish()` HTTPS enforcement, `NoRedirect` credential-leak guard, `len(versions) >= 3` destructive-retention refusal, overwrite refusal, and round-trip download SHA-256 verification (`:132-185`).
@@ -41,7 +41,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `dev/custom-server-support/proof.cjs:12-13,25,42-45`; `dev/custom-server-support/extension.cjs:18-30,51-60,63-74,76-100`
 - **Promoted-to:** *(none)*
 - **Evidence:** (1) `proof.cjs:13` throws `'Use proof.py; never run against an owner profile'`, but `dev/custom-server-support/proof.py` does not exist in the repo. (2) `proof.cjs` never invokes `support.activate(context)` (`extension.cjs:76-100`), leaving `settings-backup.json` seed import/unlink and command registration untested. (3) `proof.cjs:25` sets `connectionBackend='ssh2'`, calls `configure()`, then at `:42` sets `connectionBackend='ssh2'` again before `restore()`, so `restore()` (`extension.cjs:69`) treats it as a subsequent user edit and skips it—meaning `old.present === true` restoration (`:70`) is never exercised. (4) `validate()` error paths (missing/wrong Open Remote SSH `0.6.2`, desktop version/commit mismatch) and `configure()` upgrade-preservation/partial-write rollback are untested.

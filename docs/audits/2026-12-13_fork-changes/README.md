@@ -4,7 +4,7 @@
 - **Scope:** Fork-only changes in `R:\Dev\Personal\vscodium` after merging `upstream/master` (`822731d`) into `master` (`1f7f7c5`): `patches/90-project-multiplexer.patch` (15,143 lines) and its applied files in `vscode/src/`, `dev/custom-server-support/`, `scripts/publish_hub_release.py`, `scripts/test_publish_hub_release.py`, and fork documentation (`AGENTS.md`, `README.md`, `docs/usage.md`, `docs/troubleshooting.md`, `release_notes.md`, `docs/plans/`, `docs/investigations/`). Unmodified upstream VSCodium/VS Code files were excluded.
 - **Commit:** `1f7f7c5` (`master`)
 - **Domains:** docs-tracking, architecture, code-health, security, testing, reliability, docs-ops
-- **Status:** open
+- **Status:** partial
 - **Assessment:** completed
 - **Assessment-scope:** scoped
 - **Started:** 2026-12-12T19:13:00Z
@@ -30,25 +30,25 @@ The highest-urgency risks cluster around five concrete runtime/security defects 
 
 | ID | Domain | Severity | Confidence | Urgency | Status | Summary | Promoted-to |
 |---|---|---|---|---|---|---|---|
-| F-001 | security | high | confirmed | high | open | `workbench.action.workingArea.open` exposes unconfirmed cross-workspace opening and `omp`/`agy` execution to any extension | — |
-| F-002 | reliability | high | confirmed | high | open | `CrossRuntimeFileTransfer` permanently deadlocks tile/window close when pickers exceed 60 s or `release()` fails | — |
-| F-003 | reliability | high | confirmed | high | open | `LifecycleMainService.closeForTransfer` permanently locks window close/quit on `prepareUnload()` throw or renderer failure | — |
-| F-004 | reliability | high | confirmed | high | open | Single truncated `.pending` or corrupt file in `ProjectCombinationJournal` bricks crash recovery for all operations | — |
-| F-005 | reliability | high | confirmed | high | open | Pre-capture/capture failure in `commitProject` always fails cleanup `'cancel'` and writes un-clearable `recoveryRequired` backup | — |
-| F-006 | reliability | high | confirmed | high | open | QuickInput and custom modal Dialogs opened from a `HostedSurface` are immediately hidden by `MultiplexerWindow` | — |
+| F-001 | security | high | confirmed | high | resolved | `workbench.action.workingArea.open` exposes unconfirmed cross-workspace opening and `omp`/`agy` execution to any extension | `c19feb0` |
+| F-002 | reliability | high | confirmed | high | resolved | `CrossRuntimeFileTransfer` permanently deadlocks tile/window close when pickers exceed 60 s or `release()` fails | `c19feb0` |
+| F-003 | reliability | high | confirmed | high | resolved | `LifecycleMainService.closeForTransfer` permanently locks window close/quit on `prepareUnload()` throw or renderer failure | `c19feb0` |
+| F-004 | reliability | high | confirmed | high | resolved | Single truncated `.pending` or corrupt file in `ProjectCombinationJournal` bricks crash recovery for all operations | `c19feb0` |
+| F-005 | reliability | high | confirmed | high | resolved | Pre-capture/capture failure in `commitProject` always fails cleanup `'cancel'` and writes un-clearable `recoveryRequired` backup | `c19feb0` |
+| F-006 | reliability | high | confirmed | high | resolved | QuickInput and custom modal Dialogs opened from a `HostedSurface` are immediately hidden by `MultiplexerWindow` | `c19feb0` |
 | F-007 | testing | high | confirmed | high | open | Electron-main unit tests (`ipc.electron.test.ts`, `multiplexerOverlay.test.ts`) are silently skipped or unloadable in standard runners | — |
-| F-008 | testing | high | confirmed | high | open | Zero automated tests for `dev/custom-server-support/distribute.py` (201 LOC) | — |
+| F-008 | testing | high | confirmed | high | resolved | Zero automated tests for `dev/custom-server-support/distribute.py` (201 LOC) | `c19feb0` |
 | F-009 | testing | high | confirmed | high | open | Core multiplexer orchestrators and multi-phase state machines (~4,400+ LOC) have zero automated tests | — |
 | F-010 | architecture | medium | confirmed | high | open | Two competing, mutually incompatible Project Hub publishers target `vscodium` (`publish_hub_release.py` vs `distribute.py`) | — |
 | F-011 | architecture | high | confirmed | normal | open | Core workbench services/editor parts import feature-layer `contrib/projectArea`; `CommandService` inverts dependency on `IEditorService` | — |
-| F-012 | reliability | high | confirmed | normal | open | Combining into Working Area (`detach: false`) omits `projectTransferPending`, failing restore after source terminals detach | — |
-| F-013 | testing | high | confirmed | normal | open | `dev/custom-server-support/proof.cjs` references missing `proof.py`, never calls `activate()`, and skips pre-existing restore check | — |
-| F-014 | security | medium | confirmed | normal | open | Plaintext unsaved editor contents and live `TerminalTransferSnapshot.token` secrets persist indefinitely in `ProjectCombinationJournal` | — |
-| F-015 | security | medium | confirmed | normal | open | `scripts/publish_hub_release.py` guard gaps: `--verify-only` fails open on missing `sha256`, prefix SHA check, silent `git fetch` failure, missing `git_commit` parity & timeouts | — |
-| F-016 | reliability | medium | confirmed | normal | open | Hosted surface defects: closed `WebContentsView` leak, partial `mount()` leak, broken `activate` focus & overlay focus steal, bad transfer picker & duplicate header buttons | — |
+| F-012 | reliability | high | confirmed | normal | resolved | Combining into Working Area (`detach: false`) omits `projectTransferPending`, failing restore after source terminals detach | `c19feb0` |
+| F-013 | testing | high | confirmed | normal | resolved | `dev/custom-server-support/proof.cjs` references missing `proof.py`, never calls `activate()`, and skips pre-existing restore check | `c19feb0` |
+| F-014 | security | medium | confirmed | normal | open | Plaintext unsaved editor contents and live `TerminalTransferSnapshot.token` secrets persist indefinitely in `ProjectCombinationJournal` (token scrubbing resolved in `c19feb0`; plaintext retention open) | — |
+| F-015 | security | medium | confirmed | normal | resolved | `scripts/publish_hub_release.py` guard gaps: `--verify-only` fails open on missing `sha256`, prefix SHA check, silent `git fetch` failure, missing `git_commit` parity & timeouts | `c19feb0` |
+| F-016 | reliability | medium | confirmed | normal | open | Hosted surface defects: closed `WebContentsView` leak, partial `mount()` leak, broken `activate` focus & overlay focus steal, bad transfer picker fixed in `c19feb0`; duplicate header Return/Close buttons open | — |
 | F-017 | reliability | medium | confirmed | normal | open | Unbounded memory retention of closed windows, unsaved editor buffers (`projectOperations`, `transferCloses`), pending launches, and disposed `DisposableStore`s | — |
 | F-018 | reliability | medium | confirmed | normal | open | Cross-runtime transfer 5x–7x sequential I/O amplification, `openRead`/`close` leak, unbounded SSH `HostQueue` starvation, and sync SSH config I/O | — |
-| F-019 | reliability | medium | confirmed | normal | open | `distribute.py` & `extension.cjs` install/activation hazards: premature backup seed, missing timeout, fixed `.tmp`, seed error aborts command registration, upgrade rollback corruption | — |
+| F-019 | reliability | medium | confirmed | normal | resolved | `distribute.py` & `extension.cjs` install/activation hazards: premature backup seed, missing timeout, fixed `.tmp`, seed error aborts command registration, upgrade rollback corruption | `c19feb0` |
 | F-020 | code-health | medium | confirmed | normal | open | Half-finished migration leaves ~150+ LOC of dead non-project `TileWorkbenchView` plumbing and unhandled `kind: 'editors'` in `WorkingAreaSurfaces.mount()` | — |
 | F-021 | architecture | medium | confirmed | normal | open | God coordinators (`MultiplexerMainService` 786 LOC, `ProjectCombinationContribution` 462 LOC) and 4x redundant `MultiplexerClient` instances with double IPC round-trips | — |
 | F-022 | testing | medium | confirmed | normal | open | Coverage & assertion gaps in `scripts/test_publish_hub_release.py` and patched VS Code test suites (`ptyService`, `crossRuntimeFileTransfer`, `projectEditorState`, `commandService`, `windowsStateHandler`) | — |

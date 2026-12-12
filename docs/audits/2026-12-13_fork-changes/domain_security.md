@@ -5,7 +5,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `vscode/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts:91-96,195-225`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:104-127,144-211,230-233` (`patches/90-project-multiplexer.patch:11990-11995,12094-12124,2724-2747,2764-2831,2850-2853`)
 - **Promoted-to:** *(none)*
 - **Evidence:** `registerAction2` registers `workbench.action.workingArea.open` with no `precondition`, caller allowlist, workspace-trust check, or confirmation prompt, forwarding arbitrary `value` via `sendMultiplexerCommand({ type: 'launch', request: parseWorkingAreaLaunch(value) })`. `MultiplexerMainService.execute()` handles `'launch'` at `multiplexerMainService.ts:230-233` before the multiplexer-owner check (`:269`), bypassing the `shouldBlockOpenable` and `workingAreaExternalAgent` confirmation dialogs enforced for external protocol URLs in `vscode/src/vs/code/electron-main/app.ts:877-885`. `launch()` opens/reuses up to 128 local `file://` or `vscode-remote://ssh-remote+...` workspaces (optionally silently via `focus: 'preserve'`) and sends `vscode:workingAreaLaunchContent`, causing the target workbench (`multiplexer.contribution.ts:210-222`) to spawn a terminal and execute `await instance.sendText(value.agent.provider, true)` (`omp` or `agy`).
@@ -17,7 +17,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** open *(partial: settled `TerminalTransferSnapshot.token` scrubbing resolved in `c19feb0`; settled plaintext editor backup retention remains open)*
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts:20-35`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:478-527,579-583` (`patches/90-project-multiplexer.patch:3824-3839,3098-3147,3227-3230`)
 - **Promoted-to:** *(none)*
 - **Evidence:** `multiplexerMainService.ts:478-525,579-581` writes `operation.backup`—containing full plaintext unsaved editor text (`state`) and `TerminalTransferSnapshot.token` capability secrets—to `<userDataPath>/Backups/project-combinations/<operationId>.json` and re-persists the full payload on `phase: 'closed'` and `phase: 'rolledBack'` with no cleanup, TTL, or token scrubbing. `projectCombinationJournal.ts:23-25` sets POSIX `0o700`/`0o600` modes, which Windows NTFS ignores (inheriting parent directory ACLs, notably in portable `data/` installs).
@@ -29,7 +29,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `scripts/publish_hub_release.py:48,126-163,194-250,358-371,397-411,632`
 - **Promoted-to:** *(none)*
 - **Evidence:**

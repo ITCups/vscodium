@@ -5,7 +5,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts:130-152,177-202,205,210-222,247`; `vscode/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileClient.ts:43-53,63-69`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:632-649` (`patches/90-project-multiplexer.patch:2397-2419,2444-2514,11768-11794`)
 - **Promoted-to:** *(none)*
 - **Evidence:** `RuntimeEndpoint.call()` applies a hard 60,000 ms timeout (`:146`) to every RPC, including user-paced interactive dialogs (`pickSource`, `pickDestination`, `confirm`, `refresh` at `:180,186,192,197`). In `CrossRuntimeFileClient`, `release` sets `current.closed = true` but chains onto `current.queue` behind the open modal dialog (`crossRuntimeFileClient.ts:44`), so `release()` stalls behind the picker and also times out at 60 s. Furthermore, if a tile closes or crashes mid-transfer (`call()` does not listen to `destroyed`/`render-process-gone`), `this.contents.isDestroyed()` immediately rejects `release()` with `CancellationError` (`:132`). Any rejected `release()` adds the tile ID to `this.unsafeTiles` (`:222`), which is never cleared anywhere in the class. `cancelAndJoin()` (`:247`) throws whenever `unsafeTiles` is non-empty, causing `MultiplexerMainService`'s unload guard (`multiplexerMainService.ts:645-648`) to veto tile close, host close, and app quit.
@@ -17,7 +17,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `vscode/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts:532-646` (`patches/90-project-multiplexer.patch:938-1052`)
 - **Promoted-to:** *(none)*
 - **Evidence:** Line 576 inserts `this.transferCloseByWindow.set(window.id, operationId)`, and `unload()` (`:645`) unconditionally vetoes all close/quit attempts while `transferCloseByWindow.has(window.id)` is true. Three failure paths leak this lock:
@@ -32,7 +32,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts:21-47`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:428-430,553` (`patches/90-project-multiplexer.patch:3825-3851,3048-3050,3173`)
 - **Promoted-to:** *(none)*
 - **Evidence:** `persist()` writes `<opId>.<uuid>.pending` before renaming to `.json`, and interrupted `.pending` files are never deleted. Unlike `CrossRuntimeFileJournal.read()` (`crossRuntimeFileJournal.ts:43-50`), which sorts filenames and isolates per-file parse errors into `{ path, error }` records, `ProjectCombinationJournal.read()` (`:41-45`) runs unguarded `JSON.parse()` inside the loop without sorting or deduplicating. When both `.pending` and `.json` coexist, `read()` returns duplicate records in filesystem order, and `recoverProject` (`multiplexerMainService.ts:553`) uses `.find(...)` non-deterministically.
@@ -44,7 +44,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:465-479,530-542,582`; `vscode/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts:305-313,456-460`
 - **Promoted-to:** *(none)*
 - **Evidence:** On any error before `operation.backup.state` is populated (including pre-capture validation checks at `:469-476` or `capture` rejecting on an unsupported terminal/custom editor at `:478`), `catch` enters `if (!operation.backup.state)` (`:531`) and calls `await this.combinations.request(prepared.source, 'cancel')` (`:535`). In `ProjectCombinationContribution.handle` (`:305-312`), the `'cancel'` branch unconditionally returns `this.currentState()`, which throws `new Error('Project snapshot is unavailable')` whenever `this.state` is `undefined` (`:457`). Thus cleanup `'cancel'` always rejects, skipping `this.projectOperations.delete(command.operationId)` and persisting `operation.backup` with `phase: 'recoveryRequired'` and `state: ''`. Invoking `recoverProject` calls `request(source, 'cancel')` (`:582`), throwing the same error again.
@@ -56,7 +56,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `vscode/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts:38-53`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts:75-84,188,265,281-291`; `vscode/src/vs/workbench/browser/layout.ts:210-214`; `vscode/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts:324-334,413-416`
 - **Promoted-to:** *(none)*
 - **Evidence:** `QuickInputController` and `BrowserDialogHandler` mount into `layoutService.activeContainer`, which resolves to the `HostedSurface`'s document container when focus is inside a `HostedSurface` (`layout.ts:210-214`). Simultaneously, the owner tile's `TileWorkbenchLayout` (`:48-51`) reacts to `dialogs.onWillShowDialog` and `quickInputService.onShow` by sending `vscode:multiplexerOverlay(true)` from the owner tile's `WebContents`. `MultiplexerWindow.layout()` (`:282-290`) then hides every `HostedSurface` (`surface.view.setVisible(false)`) while expanding the owner tile.
@@ -68,7 +68,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:480-494,499-504`; `vscode/src/vs/platform/windows/electron-main/windowsMainService.ts:1582-1597`; `vscode/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts:380`; `vscode/src/vs/workbench/contrib/terminal/browser/terminalService.ts:291`; `vscode/src/vs/workbench/contrib/terminal/browser/terminalView.ts:145`
 - **Promoted-to:** *(none)*
 - **Evidence:** For `detach === true`, `multiplexerMainService.ts:482` passes `projectTransferPending: true` to `windowsService.open(...)`, suppressing automatic terminal reconnection (`terminalService.ts:291`) and default terminal auto-creation (`terminalView.ts:145`). For `detach === false` (combining into the Working Area), `multiplexerMainService.ts:489` calls `this.add(...)` -> `windowsMainService.openEmbeddedWindow(...)` (`:1582-1597`), which never sets `projectTransferPending: true` on `TileWindowConfiguration`. When `restore` runs (`projectCombination.contribution.ts:380`), it throws `'Destination already has terminals; refusing replacement'` if `this.terminals.instances.length > 0`—after source terminals have already been leased and detached (`:499-503`).
@@ -80,7 +80,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** open *(partial: `removeChildView`, `mount()` cleanup, `focusTile()` overlay/surface focus, and `!tile.ownerTileId` picker filter resolved in `c19feb0`; duplicate Return/Close header button UX polish remains open)*
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts:112-116,257-259,264-269,281-291`; `vscode/src/vs/platform/multiplexer/electron-main/hostedSurface.ts:33-42`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:351-354`; `vscode/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts:85-90,259-306,323,335,405-425`; `vscode/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileActions.ts:121`
 - **Promoted-to:** *(none)*
 - **Evidence:**
@@ -121,7 +121,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** resolved (`c19feb0`)
 - **Location:** `dev/custom-server-support/distribute.py:35-39,78-88,102,114-127,148,168-181`; `dev/custom-server-support/extension.cjs:20,25-29,34-61,63-74,76-100`
 - **Promoted-to:** *(none)*
 - **Evidence:**
