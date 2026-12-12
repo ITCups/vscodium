@@ -30,7 +30,7 @@ The highest-urgency risks cluster around five concrete runtime/security defects 
 
 | ID | Domain | Severity | Confidence | Urgency | Status | Summary | Promoted-to |
 |---|---|---|---|---|---|---|---|
-| F-001 | security | high | confirmed | high | resolved | `workbench.action.workingArea.open` exposes unconfirmed cross-workspace opening and `omp`/`agy` execution to any extension | `c19feb0` |
+| F-001 | security | high | confirmed | high | open | `workbench.action.workingArea.open` exposes unconfirmed cross-workspace opening and `omp`/`agy` execution to any extension (`agent` & `outsideResource` gated in `c19feb0`; cross-workspace open kept open for Project Hub UX decision) | — |
 | F-002 | reliability | high | confirmed | high | resolved | `CrossRuntimeFileTransfer` permanently deadlocks tile/window close when pickers exceed 60 s or `release()` fails | `c19feb0` |
 | F-003 | reliability | high | confirmed | high | resolved | `LifecycleMainService.closeForTransfer` permanently locks window close/quit on `prepareUnload()` throw or renderer failure | `c19feb0` |
 | F-004 | reliability | high | confirmed | high | resolved | Single truncated `.pending` or corrupt file in `ProjectCombinationJournal` bricks crash recovery for all operations | `c19feb0` |
@@ -43,7 +43,7 @@ The highest-urgency risks cluster around five concrete runtime/security defects 
 | F-011 | architecture | high | confirmed | normal | open | Core workbench services/editor parts import feature-layer `contrib/projectArea`; `CommandService` inverts dependency on `IEditorService` | — |
 | F-012 | reliability | high | confirmed | normal | resolved | Combining into Working Area (`detach: false`) omits `projectTransferPending`, failing restore after source terminals detach | `c19feb0` |
 | F-013 | testing | high | confirmed | normal | resolved | `dev/custom-server-support/proof.cjs` references missing `proof.py`, never calls `activate()`, and skips pre-existing restore check | `c19feb0` |
-| F-014 | security | medium | confirmed | normal | open | Plaintext unsaved editor contents and live `TerminalTransferSnapshot.token` secrets persist indefinitely in `ProjectCombinationJournal` (token scrubbing resolved in `c19feb0`; plaintext retention open) | — |
+| F-014 | security | medium | confirmed | normal | open | Plaintext unsaved editor contents and live `TerminalTransferSnapshot.token` secrets persist indefinitely in `ProjectCombinationJournal` (nested `transfer.token` scrubbing fixed; plaintext retention open) | — |
 | F-015 | security | medium | confirmed | normal | resolved | `scripts/publish_hub_release.py` guard gaps: `--verify-only` fails open on missing `sha256`, prefix SHA check, silent `git fetch` failure, missing `git_commit` parity & timeouts | `c19feb0` |
 | F-016 | reliability | medium | confirmed | normal | open | Hosted surface defects: closed `WebContentsView` leak, partial `mount()` leak, broken `activate` focus & overlay focus steal, bad transfer picker fixed in `c19feb0`; duplicate header Return/Close buttons open | — |
 | F-017 | reliability | medium | confirmed | normal | open | Unbounded memory retention of closed windows, unsaved editor buffers (`projectOperations`, `transferCloses`), pending launches, and disposed `DisposableStore`s | — |
@@ -51,7 +51,7 @@ The highest-urgency risks cluster around five concrete runtime/security defects 
 | F-019 | reliability | medium | confirmed | normal | resolved | `distribute.py` & `extension.cjs` install/activation hazards: premature backup seed, missing timeout, fixed `.tmp`, seed error aborts command registration, upgrade rollback corruption | `c19feb0` |
 | F-020 | code-health | medium | confirmed | normal | open | Half-finished migration leaves ~150+ LOC of dead non-project `TileWorkbenchView` plumbing and unhandled `kind: 'editors'` in `WorkingAreaSurfaces.mount()` | — |
 | F-021 | architecture | medium | confirmed | normal | open | God coordinators (`MultiplexerMainService` 786 LOC, `ProjectCombinationContribution` 462 LOC) and 4x redundant `MultiplexerClient` instances with double IPC round-trips | — |
-| F-022 | testing | medium | confirmed | normal | open | Coverage & assertion gaps in `scripts/test_publish_hub_release.py` and patched VS Code test suites (`ptyService`, `crossRuntimeFileTransfer`, `projectEditorState`, `commandService`, `windowsStateHandler`) | — |
+| F-022 | testing | medium | confirmed | normal | open | Coverage & assertion gaps in `scripts/test_publish_hub_release.py` (resolved in `c19feb0`, 12 tests) and patched VS Code test suites (`ptyService`, `crossRuntimeFileTransfer`, `projectEditorState`, `commandService`, `windowsStateHandler` remain open) | — |
 | F-023 | docs-tracking | medium | confirmed | normal | open | Open investigation `docs/investigations/2026-12-01_modal-dialog-covered-and-unreadable-project-chrome--working-area/` lacks `[FIX-PENDING]_` prefix despite merged/installed fix | — |
 | F-024 | security | low | confirmed | low | open | Private Project Hub hostname, tokenized `pages.itcups-forge.ru/p/...` review links, internal SSH alias, and personal paths committed in fork docs | — |
 | F-025 | docs-ops | low | confirmed | low | open | `docs/troubleshooting.md` TOC omits fork sections, `AGENTS.md` omits `vscode/` fork test commands, and plan README has minor spacing typos | — |

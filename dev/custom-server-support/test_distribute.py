@@ -10,12 +10,11 @@ import os
 import sys
 import tarfile
 import tempfile
-import threading
 import unittest
 import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 import zipfile
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest import mock
 
@@ -247,6 +246,26 @@ class DistributeTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"PHUB_CONFIG_DIR": str(cfg_dir), "PHUB_KEY_FILE": str(key_file)}):
                 with self.assertRaisesRegex(RuntimeError, "Publishing requires HTTPS"):
                     dist.hub_client()
+
+            # Valid HTTPS hub_client installs NoRedirect so 302 redirects never forward Bearer auth
+            (cfg_dir / "client.json").write_text(json.dumps({"url": "https://hub.invalid"}), encoding="utf-8")
+            captured_handlers = []
+            real_build_opener = urllib.request.build_opener
+            def _capture_opener(*handlers):
+                captured_handlers.extend(handlers)
+                return real_build_opener(*handlers)
+            with mock.patch.dict(os.environ, {"PHUB_CONFIG_DIR": str(cfg_dir), "PHUB_KEY_FILE": str(key_file)}), mock.patch.object(
+                urllib.request, "build_opener", side_effect=_capture_opener
+            ):
+                hub_url, _ = dist.hub_client()
+            self.assertEqual(hub_url, "https://hub.invalid")
+            redirect_handlers = [h for h in captured_handlers if isinstance(h, urllib.request.HTTPRedirectHandler)]
+            self.assertEqual(len(redirect_handlers), 1)
+            dummy_req = urllib.request.Request("https://hub.invalid/downloads/vscodium.json", headers={"Authorization": "Bearer secret"})
+            self.assertIsNone(
+                redirect_handlers[0].redirect_request(dummy_req, io.BytesIO(), 302, "Found", {}, "https://evil.invalid/steal"),
+                "NoRedirect must refuse redirects instead of forwarding Bearer auth",
+            )
 
             # Publish guard matrix with stubbed hub_client
             rel = "assets/server.tar.gz"

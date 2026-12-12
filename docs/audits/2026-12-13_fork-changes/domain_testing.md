@@ -53,7 +53,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** open *(partial: item 1 `scripts/test_publish_hub_release.py` expanded to 12 tests in `c19feb0`; items 2–6 in patched VS Code suites remain open)*
 - **Location:** `scripts/test_publish_hub_release.py:165,180-195,224-259`; `vscode/src/vs/platform/terminal/test/node/ptyService.test.ts:103-195`; `vscode/src/vs/platform/multiplexer/test/electron-main/crossRuntimeFileTransfer.test.ts:168-225`; `vscode/src/vs/workbench/electron-browser/multiplexer/test/projectEditorState.test.ts:1-81`; `vscode/src/vs/workbench/services/commands/test/common/commandService.test.ts:23-25`; `vscode/src/vs/platform/windows/test/electron-main/windowsStateHandler.test.ts:108-112`
 - **Promoted-to:** *(none)*
 - **Evidence:**

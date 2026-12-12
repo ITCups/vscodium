@@ -3899,10 +3899,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts b/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts
 new file mode 100644
-index 00000000000..c8658ce20f2
+index 00000000000..d74b7f7a282
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,94 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -3928,8 +3928,14 @@ index 00000000000..c8658ce20f2
 +		if (parsed && Array.isArray(parsed.terminals)) {
 +			let changed = false;
 +			for (const terminal of parsed.terminals) {
-+				if (terminal && typeof terminal === 'object' && 'token' in terminal) {
++				if (!terminal || typeof terminal !== 'object') { continue; }
++				if ('token' in terminal) {
 +					delete terminal.token;
++					changed = true;
++				}
++				const transfer = terminal.transfer;
++				if (transfer && typeof transfer === 'object' && 'token' in transfer) {
++					delete (transfer as Record<string, unknown>).token;
 +					changed = true;
 +				}
 +			}
@@ -5223,10 +5229,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
 new file mode 100644
-index 00000000000..4ef1a0b8dbe
+index 00000000000..0002e1cd8a9
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
-@@ -0,0 +1,64 @@
+@@ -0,0 +1,71 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -5278,17 +5284,24 @@ index 00000000000..4ef1a0b8dbe
 +		const journal = new ProjectCombinationJournal(directory);
 +		const payload = JSON.stringify({
 +			editors: [{ uri: 'file:///a.ts', text: 'dirty content' }],
-+			terminals: [{ id: 1, token: 'secret-lease-token', pid: 42 }]
++			terminals: [{
++				resource: 'vscode-terminal:/1',
++				persistentProcessId: 1,
++				pid: 42,
++				target: 'editor',
++				transfer: { id: 1, token: 'secret-lease-token', phase: 'committed', revision: 1 }
++			}]
 +		});
 +		await journal.persist({ operationId: 'op-settle', phase: 'leased', state: payload });
-+		let [readLeased] = await journal.read();
-+		assert.strictEqual(JSON.parse(readLeased.state).terminals[0].token, 'secret-lease-token');
++		const [readLeased] = await journal.read();
++		assert.strictEqual(JSON.parse(readLeased.state).terminals[0].transfer.token, 'secret-lease-token');
 +
 +		await journal.persist({ operationId: 'op-settle', phase: 'closed', state: payload });
 +		const [readClosed] = await journal.read();
 +		const closedParsed = JSON.parse(readClosed.state);
 +		assert.strictEqual(closedParsed.editors[0].text, 'dirty content');
-+		assert.strictEqual('token' in closedParsed.terminals[0], false);
++		assert.strictEqual('token' in closedParsed.terminals[0].transfer, false);
++		assert.strictEqual(closedParsed.terminals[0].transfer.phase, 'committed');
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectRestoreScheduler.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectRestoreScheduler.test.ts
