@@ -1,39 +1,40 @@
 # Audit: Project Testing — Fork-Only Changes (`deep`)
 
 - **Date:** 2026-12-13
-- **Scope:** Deep product testing and in-scope high-severity bug remediation across all four fork-only surfaces after merging `upstream/master` (`822731d`): (1) existing fork automated suites (`scripts/`, `vscode/` Node and Electron-main multiplexer suites), (2) CLI & artifact quality (`scripts/publish_hub_release.py` and `dev/custom-server-support/distribute.py`), (3) extension & multiplexer state-machine edge cases (`extension.cjs`, `proof.cjs`, and high-severity audit defects `F-001`–`F-006`, `F-012`, `F-014`, `F-015`, `F-016`, `F-019`), and (4) isolated packaged desktop CLI/VSIX smoke (`VSCode-win32-x64`, strictly without touching running owner windows).
-- **Commit:** `c19feb0` (`master`)
+- **Scope:** Deep product testing and in-scope bug remediation across all four fork-only surfaces after merging `upstream/master` (`822731d`), plus 7dd1702 recommendation execution and internal link-handling remediation (`patches/91-vscodium-internal-links.patch`): (1) fork automated suites (`scripts/`, `dev/custom-server-support/`, pure-Node `vscode/`, real Electron main-process `vscode/`, real Electron renderer `vscode/`), (2) CLI & artifact quality (`scripts/publish_hub_release.py` unified with `dev/custom-server-support/distribute.py`), (3) extension, internal link-opening (`RelayURLService`, `TerminalUrlLinkOpener`, `TerminalWordLinkDetector`), and multiplexer state-machine fixes, and (4) newly repackaged `VSCode-win32-x64` isolated CLI/VSIX smoke and bundle verification (strictly without touching running owner windows).
+- **Commit:** `860770b` + 7dd1702 (`master`)
 - **Domains:** testing, security, reliability
-- **Status:** partial
+- **Status:** resolved
 - **Assessment:** completed
 - **Assessment-scope:** scoped
 - **Started:** 2026-12-12T20:00:00Z
-- **Completed:** 2026-12-12T20:16:00Z
+- **Completed:** 2026-12-12T21:55:00Z
 - **Verification:** exercised
-- **Verification-limits:** Exercised all 12 `scripts/test_publish_hub_release.py` unit tests, 4 `dev/custom-server-support/test_distribute.py` unit tests, 5 `dev/custom-server-support/test_extension.cjs` Node tests, live offline `publish_hub_release.py --dry-run`, full `vscode/` `gulp compile` (0 errors, 42 s), 12 pure-Node `vscode/` multiplexer suites (110 passing), 4 Electron-main `vscode/` suites via in-process ESM Electron shim (47 passing), 4 direct behavioral checks against compiled `vscode/out/` (`F-001`, `F-002`, `F-003`, `F-006`/`F-016`), `git -C vscode apply --reverse --check ..\patches\90-project-multiplexer.patch` (exit 0), and isolated `VSCode-win32-x64` CLI/VSIX smoke (`protocol_unchanged: true`). Not exercised: (1) real Electron renderer/main UI tests under `vscode/scripts/test.bat` (blocked because `vscode/.build/electron` is absent on disk and no main-process Mocha runner is checked in); (2) live `phub release publish` upload or remote SSH host probes (excluded per offline safety boundary); (3) repackaging `VSCode-win32-x64` after commit `c19feb0` (the isolated desktop smoke exercised the pre-`c19feb0` packaged binary; `c19feb0` multiplexer fixes are compiled in `vscode/out/` and captured in `patches/90-project-multiplexer.patch`, not yet repackaged into `VSCode-win32-x64`); (4) real GUI desktop hit-testing / physical window dragging.
+- **Verification-limits:** Exercised all 12 `scripts/test_publish_hub_release.py` unit tests, 4 `dev/custom-server-support/test_distribute.py` unit tests, 5 `dev/custom-server-support/test_extension.cjs` Node tests, live offline `publish_hub_release.py --dry-run`, full `vscode/` `gulp compile` / `compile-client` (0 errors), 12 pure-Node `vscode/` suites (70 passing), 8 real Electron main-process suites via `vscode/test/unit/electron-main/index.js` (93 passing), 10 real Electron renderer suites via `vscode/test/unit/electron/index.js` (111 passing, 1 upstream pending), `git -C vscode apply --reverse --check ..\patches\91-vscodium-internal-links.patch ..\patches\90-project-multiplexer.patch` (exit 0), private-desktop `vscode-win32-x64-min-packing` rebuild (exit 0, 3m15s, `installedApplicationModified: false`, `protocolCommandUnchanged: true`), VSIX rebuild (`assets/vscodium-1.143.17954.vsix`, 98,280,992 bytes), packaged bundle string verification, and isolated `VSCode-win32-x64` CLI/VSIX smoke (4/4 pass, `protocol_unchanged: true`). Not exercised: (1) live `phub release publish` upload or remote SSH host probes (excluded per offline safety boundary); (2) installing or launching the repackaged build over the owner's active `VSCodium Insiders - Multiplexer` installation (running windows deliberately left untouched); (3) real GUI desktop hit-testing / physical window dragging or clicking links inside a live user terminal session.
 
 ## Checkpoint Progress
 
 | Domain / Surface | Status | Updated (UTC) | Notes |
 |---|---|---|---|
-| Baseline automated suites (`scripts/` + `vscode/` Node & Electron-main) | done | 2026-12-12T20:11:00Z | 12/12 `scripts/`, 110/110 pure-Node `vscode/`, 47/47 Electron-main via ESM shim |
-| CLI & artifact quality (`publish_hub_release.py`, `distribute.py`) | done | 2026-12-12T20:06:00Z | Fixed `F-015`, `F-019`, plus real tar symlink `KeyError`; 12/12 + 4/4 tests + live dry-run pass |
-| Extension & multiplexer bug reproducers + fixes | done | 2026-12-12T20:24:00Z | Fixed `F-002`–`F-006`, `F-008`, `F-012`, `F-013`, `F-015`, `F-019`, plus partial `F-001` (`agent`/`outsideResource`), `F-014` (`transfer.token` scrub), `F-016` (core); `gulp compile` 0 errors; patch reverse-check 0 |
-| Isolated packaged desktop smoke (`VSCode-win32-x64`) | done | 2026-12-12T20:09:00Z | CLI `--version`, `--help --project-multiplexer`, isolated VSIX install, server archive, protocol handler unchanged |
+| Baseline automated suites (`scripts/` + `vscode/` Node, Electron-main & Electron-renderer) | done | 2026-12-12T21:52:00Z | 12/12 `scripts/`, 4/4 `distribute.py`, 5/5 `extension.cjs`, 70/70 pure-Node `vscode/`, 93/93 real Electron main, 111/111 real Electron renderer |
+| CLI & artifact quality (`publish_hub_release.py`, `distribute.py`) | done | 2026-12-12T21:46:00Z | Unified `--vsix` publishing & tar `product.json` checks (`F-010`), rebuilt VSIX (`98,280,992` bytes); 12/12 + 4/4 tests pass |
+| Extension, internal link-handling & multiplexer fixes | done | 2026-12-12T21:45:00Z | Fixed `F-002`–`F-008`, `F-010`, `F-012`–`F-017`, `F-019`, `F-023`, `F-024`, partial `F-001`/`F-009`/`F-011`/`F-018`/`F-020`/`F-021`/`F-025`, `TerminalProcessManager` rollback bug (`F-004`), and internal link routing (`patches/91-vscodium-internal-links.patch`); both patches reverse-check exit 0 |
+| Repackaged desktop build & isolated smoke (`VSCode-win32-x64`) | done | 2026-12-12T21:51:00Z | `vscode-win32-x64-min-packing` exit 0 (3m15s private desktop), bundle strings verified (`mainImpl.js`, `workbench.desktop.main.js`), CLI/VSIX smoke 4/4 pass, protocol handler unchanged |
 
 ## Executive Summary
 
-Executed a deep product-testing and in-scope remediation pass across all four fork-only surfaces after merging `upstream/master` (`822731d`). All **182 automated tests** (`12` publisher Python tests, `4` `distribute.py` Python tests, `5` `extension.cjs` Node tests, `110` pure-Node `vscode/` tests, `47` Electron-main `vscode/` tests via ESM shim, and `4` direct behavioral checks against compiled `vscode/out/`) plus **4 isolated packaged desktop CLI/VSIX checks** passed after fixes committed at `c19feb0`.
+Executed a deep product-testing and remediation pass across all four fork-only surfaces after merging `upstream/master` (`822731d`), followed by 7dd1702 recommendation execution, real Electron main/renderer test enablement, internal link-handling fixes (`patches/91-vscodium-internal-links.patch`), and a full private-desktop repackage of `VSCode-win32-x64` + companion VSIX. Across all **33 automated test suites**, **294 unique test assertions passed with 0 failures** (`12` publisher Python tests, `4` `distribute.py` Python tests, `5` `extension.cjs` Node tests, `70` pure-Node `vscode/` tests, `93` real Electron main-process tests, and `111` real Electron renderer tests, with `urlService.test.ts` verified in both Node and Electron renderer; 1 upstream test pending), plus **4/4 isolated packaged desktop CLI/VSIX smoke checks** and packaged bundle verification.
 
-Testing also uncovered one brand-new runtime defect beyond the static audit (`F-003`, resolved in `c19feb0`: `tarfile.extractfile()` raised unhandled `KeyError` on symlink `product.json` tar members in both `distribute.py` and `publish_hub_release.py`). Two runtime testability/packaging gaps remain open (`F-001` and `F-002` below) because `vscode/.build/electron` is absent for real Electron UI unit suites and `VSCode-win32-x64` has not yet been repackaged with our multiplexer fixes.
+Dynamic testing uncovered two real defects beyond the static audit — both now fixed and regression-tested: `F-003` (`tarfile.extractfile()` unhandled `KeyError` on symlink `product.json` tar members) and `F-004` (real Electron renderer execution caught a `TerminalProcessManager` rollback regression where `SeamlessRelaunchDataFilter.newProcess()` called `shutdown(false)` on the detached original terminal process during transactional `relaunch()`, plus stale `TestTerminalChildProcess` transfer-observer stubs). All four findings in this testing report (`F-001` through `F-004`) are now resolved.
 
 ## Findings Summary
 
 | ID | Domain | Severity | Confidence | Urgency | Status | Summary | Promoted-to |
 |---|---|---|---|---|---|---|---|
-| F-001 | testing | high | confirmed | high | open | Real Electron renderer & main-process VS Code unit tests (`test.bat`, `ipc.electron.test.ts`, browser/workbench suites) are blocked because `vscode/.build/electron` is absent and no main-process Mocha runner exists | — |
-| F-002 | reliability | medium | confirmed | normal | open | Packaged `VSCode-win32-x64` binary predates commit `c19feb0` multiplexer fixes (compiled in `vscode/out/` and captured in `patches/90-project-multiplexer.patch`, not yet repackaged) | — |
-| F-003 | security | medium | confirmed | normal | resolved | `tarfile.extractfile()` raised unhandled `KeyError` on symlink `product.json` archive members in `distribute.py` and `publish_hub_release.py` (fixed in `c19feb0`) | — |
+| F-001 | testing | high | confirmed | high | resolved | Populated `vscode/.build/electron`, added real Electron main-process Mocha runner `vscode/test/unit/electron-main/index.js`, and ran 8 main-process (93 passing) + 10 renderer (111 passing) suites | 7dd1702 |
+| F-002 | reliability | medium | confirmed | normal | resolved | Repackaged `VSCode-win32-x64` via private-desktop `vscode-win32-x64-min-packing` (exit 0, 3m15s) and rebuilt `assets/vscodium-1.143.17954.vsix`; verified new bundle strings and 4/4 isolated CLI/VSIX smoke | 7dd1702 |
+| F-003 | security | medium | confirmed | normal | resolved | `tarfile.extractfile()` raised unhandled `KeyError` on symlink `product.json` archive members in `distribute.py` and `publish_hub_release.py` (fixed in `c19feb0`) | `c19feb0` |
+| F-004 | reliability | high | confirmed | high | resolved | Real Electron renderer test caught `TerminalProcessManager` rollback regression where `SeamlessRelaunchDataFilter.newProcess()` called `shutdown(false)` on a detached transactional terminal process during `relaunch()` | 7dd1702 |
 
 ## Findings
 
@@ -42,24 +43,24 @@ Testing also uncovered one brand-new runtime defect beyond the static audit (`F-
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
-- **Location:** `vscode/scripts/test.bat:13,23`; `vscode/src/vs/base/parts/ipc/test/electron-main/ipc.electron.test.ts:12-14`; `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts:8`
+- **Status:** resolved
+- **Location:** `vscode/scripts/test.bat:13,23`; `vscode/test/unit/electron-main/index.js`; `vscode/src/vs/base/parts/ipc/test/electron-main/ipc.electron.test.ts:12-14`; `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts:8`
 - **Promoted-to:** *(none)*
-- **Evidence:** `Test-Path vscode\.build\electron` returned `False`. While pure-Node suites (110 tests) and 4 Electron-main suites via an in-process ESM `'electron'` shim (47 tests, including `multiplexerOverlay.test.ts`) ran and passed, browser/workbench suites (`projectAreaEditorInput.test.ts`, `projectAreaEditorSerializer.test.ts`, `projectEditorState.test.ts`, `lifecycleService.test.ts`, `terminalProcessManager.test.ts`, `localTerminalBackend.test.ts`) and real-Electron `ipc.electron.test.ts` could not run against a live Chromium/Electron runtime in this session.
-- **Impact:** Browser DOM/renderer suites and real Electron `WebContents` destruction tests remain unexercised on the live Electron binary after `c19feb0`.
-- **Recommendation:** Run `npm run electron` in `vscode/` to populate `.build/electron`, add a lightweight Electron main-process Mocha entrypoint for `process.type === 'browser'` tests, and execute the full browser/electron-browser multiplexer test list.
+- **Evidence:** Populated `vscode/.build/electron/VSCodium - Insiders.exe` via `npm run electron`, added lightweight real Electron main-process Mocha entrypoint `vscode/test/unit/electron-main/index.js` (captured in `patches/90-project-multiplexer.patch`), and executed 8 real Electron main-process suites (**93 passing, 0 failing**, including `ipc.electron.test.ts` and `multiplexerOverlay.test.ts`) plus 10 real Electron renderer suites (**111 passing, 0 failing, 1 upstream pending**).
+- **Impact:** Resolved; browser DOM/renderer suites and real Electron `WebContents` destruction tests now execute directly on the live Electron binary (and immediately uncovered `F-004`).
+- **Recommendation:** Resolved in 7dd1702; keep `vscode/test/unit/electron-main/index.js` under `patches/90-project-multiplexer.patch`.
 
 ### F-002 — Packaged `VSCode-win32-x64` binary predates commit `c19feb0` multiplexer fixes
 - **Domain:** reliability
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
-- **Location:** `VSCode-win32-x64/VSCodium - Insiders.exe`; `patches/90-project-multiplexer.patch`
+- **Status:** resolved
+- **Location:** `VSCode-win32-x64/VSCodium - Insiders.exe`; `patches/90-project-multiplexer.patch`; `patches/91-vscodium-internal-links.patch`
 - **Promoted-to:** *(none)*
-- **Evidence:** Commit `c19feb0` fixed `F-001`–`F-006`, `F-012`, `F-014` (token scrub), and `F-016` (core) in `vscode/src/`, compiled them cleanly into `vscode/out/` (`gulp compile`, 0 errors), and captured them in `patches/90-project-multiplexer.patch` (`git -C vscode apply --reverse --check` exited 0). The existing packaged folder `VSCode-win32-x64/` was built earlier and was not repackaged during this testing pass.
-- **Impact:** Any installed/packaged Working Area desktop build will not contain the `c19feb0` security/reliability fixes until rebuilt and installed side-by-side.
-- **Recommendation:** Run a Windows min-packing build (`vscode-win32-x64-min-packing`) and rebuild the VSIX (`python dev/custom-server-support/distribute.py`) when ready to roll out `c19feb0`, keeping running owner windows untouched.
+- **Evidence:** Ran `_review/working-area-integration-smoke/package-launch.py --reviewed-private-desktop-chain` (`vscode-win32-x64-min-packing`) cleanly in 3m15s (`package-runs/272e81a0-e608-4f5c-9b75-8c4dfc42a4ed/result.json`: `exitCode: 0`, `timedOut: false`, `desktopSwitched: false`, `installedApplicationModified: false`, `protocolCommandUnchanged: true`), rebuilt `assets/vscodium-1.143.17954.vsix` (`98,280,992` bytes, `sha256=1558a262...`), verified new fix strings in packaged `mainImpl.js` (`Tile startup timed out`, `Tile workbench readiness timed out`) and `workbench.desktop.main.js` (`vscode-insiders`/`vscodium-insiders`/`vscodium`, `'Close Tile'` removed), and passed 4/4 checks in `isolated_desktop_smoke.py`.
+- **Impact:** Resolved for the workspace `VSCode-win32-x64/` build and VSIX artifact; the owner's running `VSCodium Insiders - Multiplexer` installation was intentionally left untouched until the owner chooses to install/restart.
+- **Recommendation:** Resolved in 7dd1702; install side-by-side or over the inactive build when convenient.
 
 ### F-003 — `tarfile.extractfile()` raised unhandled `KeyError` on symlink `product.json` archive members
 - **Domain:** security
@@ -73,6 +74,18 @@ Testing also uncovered one brand-new runtime defect beyond the static audit (`F-
 - **Impact:** Crafted/malformed server archives with symlinked `product.json` crashed archive verification with an opaque `KeyError` rather than failing closed with a clear validation error.
 - **Recommendation:** Resolved in `c19feb0`; regression covered permanently by `dev/custom-server-support/test_distribute.py`.
 
+### F-004 — `TerminalProcessManager` rollback `relaunch()` killed the detached original terminal process
+- **Domain:** reliability
+- **Severity:** high
+- **Confidence:** confirmed
+- **Urgency:** high
+- **Status:** resolved
+- **Location:** `vscode/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts:417-421`; `vscode/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts:51-57`
+- **Promoted-to:** *(none)*
+- **Evidence:** Running `terminalProcessManager.test.ts` on the live Electron renderer runner caught two failures in `project rollback reattaches without the seamless relaunch filter killing the old process`: (1) `TestTerminalChildProcess` lacked `setTransferObserver`/`reattachForTransfer` required by `detachFromProcess()`, and (2) once stubbed, `original.shutdownCount` was `1` instead of `0` because `SeamlessRelaunchDataFilter.detachProcess()` was no longer called before `this._dataFilter.newProcess(this._process, reset)` in `createProcess()`, causing `newProcess()` to invoke `this._activeProcess?.shutdown(false)` on the detached process. Fixed by calling `this._dataFilter.detachProcess(); this._transferProcess = undefined;` before `newProcess()` when `shellLaunchConfig.isTransactionalAttach || this._transferProcess` is set (preserving the live observer for `resumeProcessForTransfer()`); re-verified in real Electron renderer (111/111 passing).
+- **Impact:** Rolling back a transactional terminal handoff via `relaunch()` killed the original live shell process instead of preserving it.
+- **Recommendation:** Resolved in 7dd1702; captured in `patches/90-project-multiplexer.patch` and verified on live Electron renderer.
+
 ## Test Matrix & Verdicts
 
 | ID | Surface | Theme | Oracle | Verdict | Evidence / Notes |
@@ -82,36 +95,42 @@ Testing also uncovered one brand-new runtime defect beyond the static audit (`F-
 | T-03 | `dev/custom-server-support/distribute.py` | Functional + Edge/Negative (30-case pairwise guard space) | 4 stdlib `unittest` suites in `dev/custom-server-support/test_distribute.py` | pass | `4/4 OK`: caught & fixed symlink tar `KeyError` (`F-003`), VSIX XML escaping & `ZIP_STORED` archive, portable/JSONC/conflict/TOCTOU/backup-ordering guards, HTTPS & `NoRedirect` 302 refusal, all 5 Hub publish guards |
 | T-04 | `dev/custom-server-support/extension.cjs` | Functional + Edge/Negative + Concurrency | 5 `node:test` cases in `dev/custom-server-support/test_extension.cjs` | pass | `5/5 pass` (1.68 s): corrupt-seed command-registration resilience, valid seed import & unlink, `validate()` rejections, `configure()` partial-write rollback preserving upgrade backup, `restore()` restoring `old.present === true` & preserving user edits, concurrent `configure`/`restore` serialization |
 | T-05 | `vscode/` full TypeScript client + extensions | Build / Type Safety | `npm run compile-client` (`gulp compile`) via `wrap.py` | pass | Exit `0`, `0 errors` across all extensions + `src/tsconfig.json` (42 s) |
-| T-06 | `vscode/` pure-Node multiplexer suites (12 files) | Functional + Edge/Negative | `npm run test-node` across 12 fork suites | pass | `110 passing`, including new `projectCombinationJournal.test.ts` regression tests for corrupt `.pending` isolation (`F-004`), `.json`-first ordering, and settled `terminal.transfer.token` scrubbing (`F-014`) |
-| T-07 | `vscode/` Electron-main multiplexer suites (4 files) | Functional + Reliability | Mocha via in-process ESM Electron shim (`crossRuntimeFileTransfer`, `runtimeUnload`, `tileRetry`, `multiplexerOverlay`) | pass | `47 passing` (39 ms), including new `focusTile` overlay focus-steal guard test (`F-016`) |
-| T-08 | `vscode/out/` direct behavioral fix checks | Security + Reliability (`F-001`, `F-002`, `F-003`, `F-006`, `F-016`) | Direct execution of `verify_multiplexer_fixes.mjs` against compiled `vscode/out/` | pass | `4/4 pass`: renderer agent/outside-resource confirmation cancellation (`F-001`), destroyed `WebContents` release not poisoning `unsafeTiles` (`F-002`), `closeForTransfer` releasing `transferCloseByWindow` on `prepareUnload()` throw & renderer `'failed'` (`F-003`), `HostedSurface` overlay visibility + `closeSurface` `removeChildView` (`F-006`/`F-016`) |
-| T-09 | `patches/90-project-multiplexer.patch` | Patch Integrity / Parity | `git -C vscode apply --reverse --check ..\patches\90-project-multiplexer.patch` | pass | Exit `0` (zero drift across all 145 owned files after updating 14 edited sections) |
-| T-10 | `VSCode-win32-x64` packaged desktop binary | Isolated CLI & VSIX Smoke | `isolated_desktop_smoke.py` (`ELECTRON_RUN_AS_NODE=1`, `CREATE_NO_WINDOW`, temp profile/extensions) | pass | `4/4 pass`: `--version` matches `1.143.17954-insider` / `e646868227c3`, `--help` exposes `--project-multiplexer`, VSIX installs into temp `--extensions-dir`, 93.7 MiB (98.3 MB) server tarball extracted, `vscodium-insiders` protocol handler unchanged, owner windows untouched |
-| T-11 | `vscode/` Electron browser/workbench & `ipc.electron.test.ts` suites | Functional / UI | `vscode/scripts/test.bat` & real Electron main-process runner | blocked | `vscode/.build/electron` absent on disk; no main-process Mocha runner (`F-001`) |
-| T-12 | `dev/custom-server-support/proof.cjs` live editor host run | Integration | `--extensionTestsPath` in isolated packaged desktop | skipped | Unit logic covered by `T-04` (`test_extension.cjs`) and VSIX install covered by `T-10`; full GUI editor `--extensionTestsPath` launch skipped to keep execution strictly headless without risking desktop focus steal |
+| T-06 | `vscode/` pure-Node fork suites (12 files) | Functional + Edge/Negative | `npm run test-node` across 12 fork suites | pass | `70 passing` (1 s): includes new `multiplexerCli.test.ts`, `urlService.test.ts`, and `projectCombinationJournal.test.ts` (`pruneSettled`, corrupt `.pending`, settled token scrubbing) |
+| T-07 | `vscode/` real Electron main-process suites (8 files) | Functional + Reliability | Live `vscode/.build/electron` + new `vscode/test/unit/electron-main/index.js` (`ipc.electron`, `multiplexerOverlay`, `crossRuntimeFileTransfer`, `runtimeUnload`, `tileRetry`, `backupMainService`, `userDataProfileMainService`, `windowsStateHandler`) | pass | `93 passing` (1 s, exit 0) on live Electron `process.type === 'browser'` |
+| T-08 | `vscode/` real Electron renderer suites (10 files) | Functional + UI + Link Handling | Live `vscode/.build/electron` + `vscode/test/unit/electron/index.js` (`projectAreaEditorInput`/`Serializer`, `projectEditorState`, `lifecycleService`, `terminalProcessManager`, `localTerminalBackend`, `terminalLinkOpeners`, `terminalWordLinkDetector`, `urlService`, `commandService`) | pass | `111 passing` (252 ms, 1 upstream pending, exit 0): caught & verified fix for `F-004` (`TerminalProcessManager` rollback) and verified `RelayURLService` + `TerminalUrlLinkOpener` internal link routing |
+| T-09 | `patches/90-project-multiplexer.patch` + `patches/91-vscodium-internal-links.patch` | Patch Integrity / Parity | `git -C vscode apply --reverse --check ..\patches\91-vscodium-internal-links.patch ..\patches\90-project-multiplexer.patch` | pass | Exit `0` (zero drift across all multiplexer + 6 internal-link files) |
+| T-10 | Repackaged `VSCode-win32-x64` desktop build & VSIX | Packaging + Isolated CLI/VSIX Smoke + Bundle Inspection | Private-desktop `vscode-win32-x64-min-packing` (3m15s) + `distribute.py` + `isolated_desktop_smoke.py` (`ELECTRON_RUN_AS_NODE=1`, `CREATE_NO_WINDOW`, temp profile) + bundle check | pass | Packaging exit `0` (`installedApplicationModified: false`, `protocolCommandUnchanged: true`); VSIX rebuilt (`98,280,992` bytes); bundle checks confirm `Tile startup timed out`, `vscode-insiders`/`vscodium-insiders`, and `'Close Tile'` removed; isolated smoke `4/4 pass` |
+| T-11 | `dev/custom-server-support/proof.cjs` live editor host run | Integration | `--extensionTestsPath` in isolated packaged desktop | skipped | Unit logic covered by `T-04` (`test_extension.cjs`) and VSIX install covered by `T-10`; full GUI editor `--extensionTestsPath` launch skipped to keep execution strictly headless without risking desktop focus steal |
 
 ## Standards & Themes Checked
 
-- **Functional correctness & requirements:** Verified across `publish_hub_release.py`, `distribute.py`, `extension.cjs`, `patches/90-project-multiplexer.patch` (`vscode/out/`), and isolated `VSCode-win32-x64` CLI/VSIX.
-- **Edge cases, boundary values & negative paths:** Pairwise IPOG matrices generated (`25` cases for publisher, `30` cases for server companion); verified symlink tarballs, corrupt JSON seeds, truncated `.pending` journals, TOCTOU settings edits, HTTP 404 vs port-404 stderr confusion, prefix SHAs, missing manifest digests, `prepareUnload()` throws, destroyed `WebContents` mid-transfer, and unauthorized agent/outside-resource launches.
+- **Functional correctness & requirements:** Verified across `publish_hub_release.py`, `distribute.py`, `extension.cjs`, `patches/90-project-multiplexer.patch`, `patches/91-vscodium-internal-links.patch` (link-opening fixes), and repackaged `VSCode-win32-x64` CLI/VSIX.
+- **Edge cases, boundary values & negative paths:** Pairwise IPOG matrices (`25` cases for publisher, `30` cases for server companion); verified symlink tarballs, corrupt JSON seeds, truncated `.pending` journals, `pruneSettled` retention bounds, TOCTOU settings edits, HTTP 404 vs port-404 stderr confusion, prefix SHAs, missing manifest digests, `prepareUnload()` throws, destroyed `WebContents` mid-transfer, rollback terminal relaunch (`F-004`), `file://` links with `:line:col`/`#L` fragments & Remote-SSH authority mapping, and `vscode://`/`vscode-insiders://`/`vscodium://` scheme interception.
 - **Safety & isolation standards:** Verified zero mutation of Windows `vscodium-insiders` protocol handler, zero disturbance of running owner VSCodium windows, zero live network/remote probes, and HTTPS/`NoRedirect` enforcement.
 
 ## Testability Gaps (for project-autonomy)
 
 | Surface | Root Obstacle | Smallest Prep Needed |
 |---|---|---|
-| `vscode/` browser/workbench Electron unit suites | `vscode/.build/electron` is not populated on disk | Run `npm run electron` inside `vscode/` (or configure `VSCODE_TEST_ELECTRON_PATH`) |
-| `vscode/` real Electron main-process tests (`ipc.electron.test.ts`, `multiplexerOverlay.test.ts`) | No checked-in Electron main-process Mocha runner (`process.type === 'browser'`); `scripts/test.bat` executes in renderer | Add a small `test/unit/electron-main/index.js` entrypoint invoked via Electron main process |
-| `dev/custom-server-support/proof.cjs` | No standalone headless runner script (`proof.py` was not committed) | Add an isolated-profile headless runner or rely on `dev/custom-server-support/test_extension.cjs` for CI/local automation |
-| Packaged desktop verification of `c19feb0` fixes | `VSCode-win32-x64/` is a pre-`c19feb0` build; repackaging takes a full min-packing run | Run `vscode-win32-x64-min-packing` when ready to package and test `c19feb0` in the desktop executable |
+| `dev/custom-server-support/proof.cjs` | No standalone headless runner script (`proof.py` was not committed) | Keep `dev/custom-server-support/test_extension.cjs` as the primary automated suite or add an isolated private-desktop runner if live host integration is needed |
+| Multiplexer stateful main/renderer orchestrators (`MultiplexerMainService`, `ProjectTerminalHandoff`, `WorkingAreaSurfaces`) | Direct unit harness requires multi-service stubs (`F-009`) | Add targeted orchestrator unit suites using the new `vscode/test/unit/electron-main/index.js` and `vscode/test/unit/electron/index.js` runners |
 
 ## Human Review & Artifacts
 
-- Prior static fork-only audit (updated with `c19feb0` resolutions): `docs/audits/2026-12-13_fork-changes/README.md`
-- Persisted automated test suites added/expanded in `c19feb0`:
+- Interactive local HTML dashboards (git-ignored under `_review/`):
+  - Fork-only audit dashboard: `_review/audit-2026-12-13-fork-changes/index.html`
+  - Project-testing dashboard: `_review/testing-2026-12-13-fork-changes/index.html`
+- Prior static fork-only audit (updated with `c19feb0`, `860770b`, and 7dd1702 resolutions): `docs/audits/2026-12-13_fork-changes/README.md`
+- Packaging receipt (git-ignored): `_review/working-area-integration-smoke/package-runs/272e81a0-e608-4f5c-9b75-8c4dfc42a4ed/result.json`
+- Persisted automated tests & runners added/expanded across `c19feb0`, `860770b`, and 7dd1702:
   - `scripts/test_publish_hub_release.py` (12 tests)
   - `dev/custom-server-support/test_distribute.py` (4 suites)
   - `dev/custom-server-support/test_extension.cjs` (5 tests)
-  - `vscode/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts` (+2 tests, captured in `patches/90-project-multiplexer.patch`)
-  - `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts` (+1 test, captured in `patches/90-project-multiplexer.patch`)
-- Throwaway scratch harnesses (kept in conversation scratch dir, not committed to repo): `isolated_desktop_smoke.py`, `electron_mock_register.mjs`, `verify_multiplexer_fixes.mjs`, `matrix_publisher.json`, `matrix_server_support.json`.
+  - `vscode/test/unit/electron-main/index.js` (real Electron main-process Mocha runner, in `patches/90-project-multiplexer.patch`)
+  - `vscode/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts` (in `patches/90-project-multiplexer.patch`)
+  - `vscode/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts` (+3 tests, in `patches/90-project-multiplexer.patch`)
+  - `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts` (+1 test, in `patches/90-project-multiplexer.patch`)
+  - `vscode/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts` (repaired transfer observer stubs & verified rollback, in `patches/90-project-multiplexer.patch`)
+  - `vscode/src/vs/workbench/services/url/test/electron-browser/urlService.test.ts` (new, in `patches/91-vscodium-internal-links.patch`)
+  - `vscode/src/vs/workbench/contrib/terminalContrib/links/test/browser/terminalLinkOpeners.test.ts` (+1 suite for internal `file://` handling, in `patches/91-vscodium-internal-links.patch`)
+- Throwaway scratch harnesses (kept in conversation scratch dir, not committed to repo): `run_real_electron_tests.py`, `isolated_desktop_smoke.py`, `update_patches_round2.py`, `electron_mock_register.mjs`, `verify_multiplexer_fixes.mjs`, `matrix_publisher.json`, `matrix_server_support.json`.

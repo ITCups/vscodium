@@ -5,7 +5,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (7dd1702: unified `product.json` tar path matching, added `--vsix` / `.vsix` support to `scripts/publish_hub_release.py`, and delegated `distribute.py --publish` to `publish_hub_release.py --vsix ... --commit ...`, keeping `--publish-legacy-http` only as an explicit legacy fallback)
 - **Location:** `dev/custom-server-support/distribute.py:48-54,132-186`; `scripts/publish_hub_release.py:152-191,309-372`; `dev/custom-server-support/package.json:20-29`
 - **Promoted-to:** *(none)*
 - **Evidence:** Both scripts publish to Project Hub slug `vscodium`. `scripts/publish_hub_release.py` invokes `phub release publish vscodium ... --git-commit <sha>` and supports multi-machine same-version uploads for distinct artifact keys. `dev/custom-server-support/distribute.py` hand-rolls raw `urllib.request` `PUT /api/releases/vscodium/...` without `--git-commit`, enforces a hardcoded `len(versions) >= 3` refusal (`:164`), and unconditionally rejects `META["version"] in versions` (`:172`)—colliding whenever client/server artifacts for that version already exist. Tarball `product.json` inspection is also duplicated and divergent (`distribute.py:49` only accepts 2-segment paths and passes `tar.extractfile(...)` to `json.load()` without a `None` check, unlike `publish_hub_release.py:179-191`).
@@ -17,7 +17,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** open *(partial: 7dd1702 guarded `accessor.get(IEditorService)` with `try/catch` in `CommandService` for minimal DI resilience; extracting `ICompositeEditorInput` to decouple `services`/`browser` from `contrib/projectArea` remains open)*
 - **Location:** `vscode/src/vs/workbench/services/editor/browser/editorService.ts:39`; `vscode/src/vs/workbench/browser/parts/editor/editorGroupView.ts:64-65`; `vscode/src/vs/workbench/browser/parts/editor/editorCommands.ts:35`; `vscode/src/vs/workbench/services/commands/common/commandService.ts:17,138-141` (`patches/90-project-multiplexer.patch:7999-8011,8034-8267,14315-14341,14445-14561`)
 - **Promoted-to:** *(none)*
 - **Evidence:** `editorService.ts` (`services/`), `editorGroupView.ts`, and `editorCommands.ts` (`browser/parts/`) directly import `ProjectAreaEditorInput` from feature-layer `contrib/projectArea/` and scatter 20+ `instanceof ProjectAreaEditorInput` checks and direct `createInstance(ProjectAreaEditorInput)` calls. `CommandService` (`services/commands/common/`) imports `IEditorService` and unconditionally invokes `accessor.get(IEditorService)` on every command execution, forcing 7 stub registrations in `commandService.test.ts` (`patch:14355-14435`).
@@ -29,7 +29,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** open *(partial: 7dd1702 added `case 'editors'` handling in `WorkingAreaSurfaces.mount()`; removing ~150+ LOC of dead legacy non-project `TileWorkbenchView` plumbing remains open)*
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:315-330,704`; `vscode/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts:230-265,383`; `vscode/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts:292-304`; `vscode/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts:23,55,76,101-102,127` (`patches/90-project-multiplexer.patch:7908-7952,14596-14607`)
 - **Promoted-to:** *(none)*
 - **Evidence:** Every live creation path (`launch`, `open`, `add`, `prepareProject`) constructs `TileWorkbenchView` exclusively with `content: { kind: 'project' }`; non-project `add` commands delegate to `vscode:workingAreaCreateSurface` -> `WorkingAreaSurfaces` (`HostedSurface`). Consequently, `Layout.setViewTileBounds()`, `TileWorkbenchLayout.viewId`/`.multiplexer-view-tile`, and `MultiplexerContribution.openContent()`'s `editors`/`file`/`terminal`/`utility`/`view` cases are unreachable for newly created tiles. Conversely, `addTile()` (`multiplexer.contribution.ts:383`) still offers `'editors'`, which routes to `WorkingAreaSurfaces.mount()` where `switch (tile.content.kind)` (`:293-303`) has no `case 'editors'` (opening a blank auxiliary editor window instead of `ProjectAreaEditorInput`).
@@ -41,7 +41,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** open *(partial: 7dd1702 eliminated redundant `MultiplexerClient.command()` double-IPC `query()` and added `.catch(onUnexpectedError)` in `TileWorkbenchLayout`; decomposing `MultiplexerMainService`/`ProjectCombinationContribution` and sharing a singleton `IMultiplexerClientService` remain open)*
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:73-786`; `vscode/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts:83-461`; `vscode/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts:32-63`; `tileWorkbenchLayout.ts:73,87`; `crossRuntimeFileActions.ts:32,58`; `multiplexer.contribution.ts:147,194`; `workingAreaSurfaces.ts:54,114`
 - **Promoted-to:** *(none)*
 - **Evidence:** `MultiplexerMainService` combines 6 distinct responsibilities (25-command IPC router, shell lifecycle/reload, URI/CLI launch queue, file transfer orchestration, backup/profile recovery, and project combination transactions). `ProjectCombinationContribution.handle()` is a 189-line 16-phase `if/else if` chain. Every tile renderer constructs 4 separate `MultiplexerClient` instances, each subscribed to `vscode:multiplexerSnapshot` and invoking `reviveMultiplexerSnapshot()` -> `validateLayout()` on every broadcast (`tileWorkbenchLayout.ts:87` also invokes `void client.query()` without `.catch()`). `MultiplexerClient.command()` (`:58-62`) invokes `sendMultiplexerCommand` (which already returns and broadcasts the updated snapshot) and immediately follows it with a redundant `this.query()` IPC.

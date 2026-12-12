@@ -5,8 +5,8 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
-- **Location:** `docs/investigations/2026-12-01_modal-dialog-covered-and-unreadable-project-chrome--working-area/README.md:4` and `fix.md:5-10,22`
+- **Status:** resolved (7dd1702: `git mv` renamed to `docs/investigations/[FIX-PENDING]_2026-12-01_modal-dialog-covered-and-unreadable-project-chrome--working-area/` and aligned `- **Status:** fix-pending`)
+- **Location:** `docs/investigations/[FIX-PENDING]_2026-12-01_modal-dialog-covered-and-unreadable-project-chrome--working-area/README.md:4` and `fix.md:5-10,22`
 - **Promoted-to:** *(none)*
 - **Evidence:** Both `README.md:4` ("fix installed and isolated checks passed; owner acceptance in the corrected build is pending") and `fix.md:5-10` confirm the fix was merged (`a8e9575`) and installed side-by-side in the Working Area build, with only owner acceptance on the live workstation pending. However, the investigation directory remains unprefixed (`2026-12-01_...`) instead of `[FIX-PENDING]_2026-12-01_...` (or `[RESOLVED]_` if the owner has already verified it). Left unrenamed because this audit is report-only.
 - **Impact:** Tracking audits and `agent-tracker` classify the investigation as still actively debugging rather than fix-pending/resolved.
@@ -17,7 +17,7 @@
 - **Severity:** low
 - **Confidence:** confirmed
 - **Urgency:** low
-- **Status:** open
+- **Status:** open *(partial: 7dd1702 added fork TOC entries and `<a id="project-multiplexer"></a>` to `docs/troubleshooting.md` and fixed spacing typos in `docs/plans/[COMPLETED]_2026-11-30_.../README.md`; `AGENTS.md` test-command addition left pending owner confirmation per `AGENTS.md` rules)*
 - **Location:** `docs/troubleshooting.md:5-18,79,186`; `AGENTS.md:50-65`; `docs/plans/[COMPLETED]_2026-11-30_working-area-workflow-integration/README.md:11`
 - **Promoted-to:** *(none)*
 - **Evidence:**

@@ -5,7 +5,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** resolved (7dd1702: populated `vscode/.build/electron`, added real Electron main-process Mocha runner `vscode/test/unit/electron-main/index.js` in `patches/90-project-multiplexer.patch`, and executed 8 real Electron main-process suites — 93 passing including `ipc.electron.test.ts` and `multiplexerOverlay.test.ts` — plus 10 real Electron renderer suites — 111 passing)
 - **Location:** `vscode/src/vs/base/parts/ipc/test/electron-main/ipc.electron.test.ts:12-14`; `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts:8,49,62`; `vscode/test/unit/electron/renderer.html:89`; `vscode/test/unit/node/index.js:64`
 - **Promoted-to:** *(none)*
 - **Evidence:** `ipc.electron.test.ts:13` gates its suite on `process.type === 'browser' ? suite : suite.skip`, so it is unconditionally skipped under `scripts/test.bat` (which runs in an Electron renderer where `process.type === 'renderer'`). `multiplexerOverlay.test.ts:8` imports `{ ipcMain } from 'electron'` without a guard; `renderer.html:89` maps `'electron'` to renderer `require('electron')` (lacking `ipcMain`), and `test/unit/node/index.js:64` excludes `**/electron-main/**/*.test.js` (and Node cannot import `'electron'`). No checked-in Electron main-process Mocha runner exists in `vscode/test/unit/` or `vscode/scripts/`.
@@ -29,7 +29,7 @@
 - **Severity:** high
 - **Confidence:** confirmed
 - **Urgency:** high
-- **Status:** open
+- **Status:** open *(partial: 7dd1702 added `multiplexerCli.test.ts` and ran real Electron renderer/main suites catching and fixing a `TerminalProcessManager` rollback bug; direct orchestrator tests for `MultiplexerMainService`, `ProjectTerminalHandoff`, and `WorkingAreaSurfaces` remain open)*
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:104-758`; `vscode/src/vs/workbench/electron-browser/multiplexer/projectTerminalHandoff.ts:1-261`; `vscode/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts:1-462`; `vscode/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts:532-641,722-756`; `vscode/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts:128-256`; `vscode/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileClient.ts:1-169`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts:110-250`; `vscode/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts:1-234`; `vscode/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts:1-430`
 - **Promoted-to:** *(none)*
 - **Evidence:** Fork tests in `patches/90-project-multiplexer.patch` cover pure helpers/models (`multiplexerLayout`, `multiplexerLayoutReflow`, `workingAreaLaunch`, `tileBackupRecovery`, `runtimeUnload`, `projectRestoreScheduler`, `sshRestoreHostIdentity`, `tileRetry`, `crossRuntimeFileJournal`, `projectCombinationJournal`, `runCrossRuntimeTransfer`, `verifyProjectEditorPart`, `ProjectAreaEditorInput`/`Serializer`, `BasePty`), while the stateful orchestrators wiring them together—and containing every single high-severity runtime/security bug found in this audit (`F-001` through `F-006`, `F-012`)—have zero automated unit or integration tests.

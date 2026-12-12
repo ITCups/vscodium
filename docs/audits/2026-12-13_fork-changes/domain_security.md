@@ -17,7 +17,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open *(partial: nested `terminal.transfer.token` scrubbing on settled phases resolved; settled plaintext editor backup retention remains open)*
+- **Status:** resolved (`860770b` nested `terminal.transfer.token` scrubbing + 7dd1702 `ProjectCombinationJournal.pruneSettled(maxSettled = 20)` bounded retention on `'closed'`/`'rolledBack'`, verified by `projectCombinationJournal.test.ts`)
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts:20-35`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:478-527,579-583` (`patches/90-project-multiplexer.patch:3824-3839,3098-3147,3227-3230`)
 - **Promoted-to:** *(none)*
 - **Evidence:** `multiplexerMainService.ts:478-525,579-581` writes `operation.backup`—containing full plaintext unsaved editor text (`state`) and `TerminalTransferSnapshot.token` capability secrets—to `<userDataPath>/Backups/project-combinations/<operationId>.json` and re-persists the full payload on `phase: 'closed'` and `phase: 'rolledBack'` with no cleanup, TTL, or token scrubbing. `projectCombinationJournal.ts:23-25` sets POSIX `0o700`/`0o600` modes, which Windows NTFS ignores (inheriting parent directory ACLs, notably in portable `data/` installs).
@@ -47,7 +47,7 @@
 - **Severity:** low
 - **Confidence:** confirmed
 - **Urgency:** low
-- **Status:** open
+- **Status:** resolved (7dd1702: redacted private Project Hub hostname, tokenized `pages.itcups-forge.ru/p/...` review links, internal SSH alias, and personal paths across all four committed investigation/plan docs)
 - **Location:** `docs/investigations/[RESOLVED]_2026-12-03_remote-ssh-bootstrap--custom-server-distribution.md:6,23,39,41-42,44,55`; `docs/investigations/[RESOLVED]_2026-11-30_remote-ssh-install-404--unpublished-custom-build.md:4,35,54`; `docs/troubleshooting.md:106`; `docs/plans/[COMPLETED]_2026-11-29_project-multiplexer-nested-tabs/README.md:78-80`; `docs/plans/[COMPLETED]_2026-11-30_working-area-workflow-integration/README.md:95`
 - **Promoted-to:** *(none)*
 - **Evidence:** Investigation docs embed a private Project Hub release URL (`https://<redacted>/downloads/vscodium/vscodium-1.143.17954.vsix`), remote account home/build paths (`/home/<redacted>/...`, `/mnt/storage_1tb_ssd/...`), workstation MSYS SSH config path (`S:/dev/dependencies/msys64/home/<redacted>/.ssh/config`), and internal SSH alias (`homeserver`). Plan READMEs also contain four private hosted look-page URLs (`https://pages.itcups-forge.ru/p/<redacted>/...`, expiring 2026-12-28..30). No credentials, API keys, passwords, or private keys were found.

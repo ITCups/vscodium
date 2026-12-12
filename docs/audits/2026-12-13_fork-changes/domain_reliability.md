@@ -80,7 +80,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open *(partial: `removeChildView`, `mount()` cleanup, `focusTile()` overlay/surface focus, and `!tile.ownerTileId` picker filter resolved in `c19feb0`; duplicate Return/Close header button UX polish remains open)*
+- **Status:** resolved (`c19feb0` fixed `removeChildView`, `mount()` cleanup, `focusTile()` overlay/surface focus, and `!tile.ownerTileId` picker filter; 7dd1702 removed duplicate `'Close Tile'` header button in `WorkingAreaSurfaces.header()`, verified absent in repackaged `workbench.desktop.main.js`)
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts:112-116,257-259,264-269,281-291`; `vscode/src/vs/platform/multiplexer/electron-main/hostedSurface.ts:33-42`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:351-354`; `vscode/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts:85-90,259-306,323,335,405-425`; `vscode/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileActions.ts:121`
 - **Promoted-to:** *(none)*
 - **Evidence:**
@@ -97,7 +97,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** resolved (7dd1702: evicted settled entries from `projectOperations`, cleared `pendingResourceLaunches` on tile removal and in `try/finally`, dropped `window`/`request` refs on `TransferCloseRecord.whenSettled`, and removed ephemeral `scope` from `this._store` in `LifecycleMainService`)
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:84,86,88,466,522-526,607-610,629,754`; `vscode/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts:258,541,565`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts:243`; `vscode/src/vs/platform/windows/electron-main/windowsMainService.ts:1545`; `vscode/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts:353`; `vscode/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts:165-169,272`
 - **Promoted-to:** *(none)*
 - **Evidence:** `MultiplexerMainService.projectOperations` never evicts entries after `phase = 'closed'` or `'rolledBack'`, pinning closed `ICodeWindow` instances and full serialized `backup.state` unsaved text in RAM. `LifecycleMainService.transferCloses` never evicts settled entries and retains `window`, `contents`, and `verifyDestination` closures. `preparedProjects` and `pendingResourceLaunches` lack cleanup on window/tile close or `stat()` error (`multiplexer.contribution.ts:201` lacks `finally`). Dynamic per-item `DisposableStore`s registered via `this._register(new DisposableStore())` on app-lifetime singletons remain attached to parent `_store` after disposal.
@@ -109,7 +109,7 @@
 - **Severity:** medium
 - **Confidence:** confirmed
 - **Urgency:** normal
-- **Status:** open
+- **Status:** open *(partial: 7dd1702 moved `openRead` inside `try` with `CancellationToken.None` close in `finally` in `crossRuntimeFileTransfer.ts` and added 120 s `raceTimeout` classifying startup/readiness hangs as `ProjectRestoreError('transient', ...)` in `multiplexerMainService.ts`; 5x–7x transfer I/O amplification refactor and async SSH config reading remain open)*
 - **Location:** `vscode/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts:43-62,96-118`; `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts:733-736`; `vscode/src/vs/platform/multiplexer/electron-main/projectRestoreScheduler.ts:134-145,172`; `vscode/src/vs/platform/multiplexer/electron-main/sshRestoreHostIdentity.ts:71,89`
 - **Promoted-to:** *(none)*
 - **Evidence:** `runCrossRuntimeTransfer` calls `transferTree()` 4 times for Copy (`:96,98,99,110`) and 7 times for Move (`:112,118`), streaming sequentially in 64 KiB IPC chunks with 1 chunk in flight (~700 MiB / ~11,200 sequential RPCs for a 100 MiB Move). In `transferTree()` (`:43-62`), an `openWrite` failure before `try` leaks `openRead`, and `finally` passes the cancelled `token` to `close`, skipping destination close on cancellation. In `MultiplexerMainService.start()` (`:733-735`), `tile.whenStarted`/`tile.ready()` are awaited with no timeout while `ProjectRestoreScheduler` queues all tiles for the same SSH host behind `host.tail` (`:134,144`). `SshRestoreHostIdentity.read()` (`:71,89`) runs synchronous `realpathSync`/`readFileSync`/`globSync` (up to 16 Include levels × 1 MiB) on the Electron main thread.
