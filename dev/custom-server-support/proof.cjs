@@ -10,7 +10,7 @@ const metadata = require('./package.json');
 
 exports.run = async function () {
   const run = process.env.WORKING_AREA_SERVER_PROOF;
-  if (!run) throw new Error('Use proof.py; never run against an owner profile');
+  if (!run) throw new Error('Set WORKING_AREA_SERVER_PROOF to an isolated profile run directory; never run against an owner profile');
   const state = new Map();
   const context = {
     extensionPath: path.join(run, 'server-extension'),
@@ -23,6 +23,7 @@ exports.run = async function () {
   const check = (condition, name) => { assert.ok(condition, name); checks.push(name); };
   try {
     await config().update('connectionBackend', 'ssh2', vscode.ConfigurationTarget.Global);
+    await config().update('localServerDownload', 'off', vscode.ConfigurationTarget.Global);
     await support.configure(context);
     check(config().get('connectionBackend') === 'native' && config().get('localServerDownload') === 'always', 'Real configuration enables native local transfer');
     check(config().get('serverValidation') === 'strict' && config().get('serverVersion') === 'match', 'Strict matching is retained');
@@ -38,10 +39,11 @@ exports.run = async function () {
     const unsupported = vscode.Uri.parse(template.replace('${commit}', metadata.serverDistribution.commit).replace('${os}', 'linux').replace('${arch}', 'arm64'));
     await assert.rejects(() => vscode.commands.executeCommand('_workbench.downloadResource', unsupported));
     checks.push('Unsupported architecture fails instead of receiving x64');
-    // A user edit after setup belongs to the user, including during restoration.
+    // A user edit after setup belongs to the user, while unchanged pre-existing settings restore cleanly.
     await config().update('connectionBackend', 'ssh2', vscode.ConfigurationTarget.Global);
     await support.restore(context);
     check(config().inspect('connectionBackend').globalValue === 'ssh2', 'Restore preserves subsequent user edits');
+    check(config().inspect('localServerDownload').globalValue === 'off', 'Restore restores unchanged pre-existing setting values');
     check(config().inspect('serverDownloadUrlTemplate').globalValue === undefined && config().inspect('serverInstallPath').globalValue === undefined, 'Restore removes only owned settings originally absent');
     await config().update('serverInstallPath', { 'important-host': '/existing/server' }, vscode.ConfigurationTarget.Global);
     await assert.rejects(() => support.configure(context), /Existing remote.SSH.serverInstallPath/);

@@ -5,7 +5,15 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const distribution = require('./package.json').serverDistribution;
+const requiredSshVersion = distribution.requiredSshExtensionVersion || '0.6.2';
 const backupKey = 'previousSshSettings';
+let operationChain = Promise.resolve();
+
+function serialize(fn) {
+  const next = operationChain.then(fn, fn);
+  operationChain = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 function settings(extensionPath) {
   const base = pathToFileURL(path.join(extensionPath, 'servers')).href;
@@ -17,7 +25,7 @@ function settings(extensionPath) {
 
 async function validate(context) {
   const ssh = vscode.extensions.getExtension('jeanp413.open-remote-ssh');
-  if (ssh?.packageJSON.version !== '0.6.2') throw new Error('This package requires the verified Open Remote SSH 0.6.2 native transfer implementation.');
+  if (ssh?.packageJSON.version !== requiredSshVersion) throw new Error(`This package requires the verified Open Remote SSH ${requiredSshVersion} native transfer implementation.`);
   const product = JSON.parse(await fs.promises.readFile(path.join(vscode.env.appRoot, 'product.json'), 'utf8'));
   if (product.version !== distribution.desktopVersion || product.commit !== distribution.commit) {
     throw new Error(`This server requires desktop ${distribution.desktopVersion} / ${distribution.commit}; this desktop is ${product.version} / ${product.commit}. Install its matching server package instead.`);
@@ -31,7 +39,7 @@ async function validate(context) {
 
 function equal(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
 
-async function configure(context) {
+async function configureImpl(context) {
   await validate(context);
   const config = vscode.workspace.getConfiguration('remote.SSH');
   const desired = settings(context.extensionPath);
@@ -41,26 +49,38 @@ async function configure(context) {
   if (paths && Object.keys(paths).length && !equal(paths, desired.serverInstallPath)) {
     throw new Error('Existing remote.SSH.serverInstallPath overrides must be reviewed before enabling the isolated Working Area server. No SSH settings changed.');
   }
-  if (!currentBackup) {
-    const previous = {};
-    for (const key of Object.keys(desired)) {
-      const value = config.inspect(key)?.globalValue;
-      previous[key] = value === undefined ? { present: false } : { present: true, value };
-    }
-    await context.globalState.update(backupKey, { previous, applied: desired });
-  } else {
-    // Keep the original restore point across package upgrades.
-    await context.globalState.update(backupKey, { ...currentBackup, applied: desired });
+  const previousValues = {};
+  for (const key of Object.keys(desired)) {
+    const value = config.inspect(key)?.globalValue;
+    previousValues[key] = value === undefined ? { present: false } : { present: true, value };
   }
+  const nextBackup = currentBackup
+    ? { ...currentBackup, applied: desired }
+    : { previous: previousValues, applied: desired };
+  await context.globalState.update(backupKey, nextBackup);
+  const writtenKeys = [];
   try {
-    for (const [key, value] of Object.entries(desired)) await config.update(key, value, vscode.ConfigurationTarget.Global);
+    for (const [key, value] of Object.entries(desired)) {
+      await config.update(key, value, vscode.ConfigurationTarget.Global);
+      writtenKeys.push(key);
+    }
   } catch (error) {
-    await restore(context);
+    // Best-effort revert only keys modified during this attempt without discarding
+    // an existing pre-upgrade restore point or masking the original failure.
+    for (const key of writtenKeys.reverse()) {
+      try {
+        const prior = previousValues[key];
+        await config.update(key, prior.present ? prior.value : undefined, vscode.ConfigurationTarget.Global);
+      } catch { /* preserve original error */ }
+    }
+    try {
+      await context.globalState.update(backupKey, currentBackup);
+    } catch { /* preserve original error */ }
     throw error;
   }
 }
 
-async function restore(context) {
+async function restoreImpl(context) {
   const backup = context.globalState.get(backupKey);
   if (!backup) return;
   const config = vscode.workspace.getConfiguration('remote.SSH');
@@ -73,17 +93,10 @@ async function restore(context) {
   await context.globalState.update(backupKey, undefined);
 }
 
+function configure(context) { return serialize(() => configureImpl(context)); }
+function restore(context) { return serialize(() => restoreImpl(context)); }
+
 async function activate(context) {
-  const seed = path.join(context.globalStorageUri.fsPath, 'settings-backup.json');
-  if (!context.globalState.get(backupKey)) {
-    try {
-      const backup = JSON.parse(await fs.promises.readFile(seed, 'utf8'));
-      await context.globalState.update(backupKey, backup);
-      await fs.promises.unlink(seed);
-    } catch (error) {
-      if (error.code !== 'ENOENT') throw error;
-    }
-  }
   const command = (name, action) => vscode.commands.registerCommand(name, async () => {
     try {
       await action(context);
@@ -96,6 +109,22 @@ async function activate(context) {
     }
   });
   context.subscriptions.push(command('workingAreaServer.configure', configure), command('workingAreaServer.disable', restore));
+  // Import any install-seeded restore point after commands are registered so a
+  // corrupt or locked seed file never prevents configure/disable registration.
+  const seed = path.join(context.globalStorageUri.fsPath, 'settings-backup.json');
+  if (!context.globalState.get(backupKey)) {
+    try {
+      const backup = JSON.parse(await fs.promises.readFile(seed, 'utf8'));
+      if (backup && typeof backup === 'object' && backup.previous && backup.applied) {
+        await context.globalState.update(backupKey, backup);
+        try { await fs.promises.unlink(seed); } catch { /* leave seed if locked; globalState now owns it */ }
+      }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') {
+        console.error('Working Area Server: ignoring invalid settings-backup.json seed:', error.message || error);
+      }
+    }
+  }
   // Installation itself is not consent to change SSH settings in another editor/profile.
 }
 

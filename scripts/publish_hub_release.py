@@ -46,6 +46,15 @@ MAX_BYTES = 512 * 1024 * 1024  # 512 MiB Project Hub Release Store cap
 SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 NUMERIC_VERSION_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:[-+].*)?$")
 HEX_COMMIT_RE = re.compile(r"^[0-9a-f]{7,40}$", re.IGNORECASE)
+HEX_FULL_COMMIT_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+HTTP_404_RE = re.compile(
+    r"(?:\bhttp\s*404\b|\bstatus(?:\s+code)?[:=\s]+404\b|\b404\s+not\s+found\b|\bno\s+releases?\s+found\b)",
+    re.IGNORECASE,
+)
+GIT_TIMEOUT_SECONDS = 60
+PHUB_INFO_TIMEOUT_SECONDS = 60
+PHUB_PUBLISH_TIMEOUT_SECONDS = 600
 
 # Maps Project Hub artifact_key -> filename suffix after `vscodium-<X.Y.Z>`
 ARTIFACT_SUFFIXES: dict[str, str] = {
@@ -130,22 +139,38 @@ def check_git_upstream(repo_root: Path, *, fetch: bool = True) -> tuple[str, int
         capture_output=True,
         text=True,
         check=True,
+        timeout=GIT_TIMEOUT_SECONDS,
     )
     head_sha = head_r.stdout.strip()
     if fetch:
-        subprocess.run(
+        fetch_r = subprocess.run(
             ["git", "-C", str(repo_root), "fetch", "--quiet"],
             capture_output=True,
             text=True,
             check=False,
+            timeout=GIT_TIMEOUT_SECONDS,
         )
+        if fetch_r.returncode != 0:
+            detail = (fetch_r.stderr or fetch_r.stdout or "").strip() or f"exit {fetch_r.returncode}"
+            raise RuntimeError(
+                f"git fetch failed ({detail}); fix upstream connectivity or pass --skip-git-fetch."
+            )
     rev_r = subprocess.run(
         ["git", "-C", str(repo_root), "rev-list", "--count", "HEAD..@{u}"],
         capture_output=True,
         text=True,
         check=False,
+        timeout=GIT_TIMEOUT_SECONDS,
     )
-    behind = int((rev_r.stdout or "0").strip() or "0") if rev_r.returncode == 0 else 0
+    if rev_r.returncode != 0:
+        if fetch:
+            detail = (rev_r.stderr or rev_r.stdout or "").strip() or f"exit {rev_r.returncode}"
+            raise RuntimeError(
+                f"Could not compare HEAD against upstream @{{u}} ({detail}); "
+                "configure an upstream tracking branch or pass --skip-git-fetch."
+            )
+        return head_sha, 0
+    behind = int((rev_r.stdout or "0").strip() or "0")
     return head_sha, behind
 
 
@@ -155,11 +180,13 @@ def fetch_server_manifest(phub_bin: str) -> dict[str, Any] | None:
         capture_output=True,
         text=True,
         check=False,
+        timeout=PHUB_INFO_TIMEOUT_SECONDS,
     )
     if r.returncode != 0:
-        if "404" in (r.stderr or ""):
+        err_text = (r.stderr or "").strip()
+        if HTTP_404_RE.search(err_text):
             return None
-        raise RuntimeError(f"phub release info failed: {(r.stderr or r.stdout).strip()}")
+        raise RuntimeError(f"phub release info failed: {(err_text or r.stdout).strip()}")
     return json.loads(r.stdout)
 
 
@@ -185,6 +212,8 @@ def read_server_tarball_product(tar_path: Path) -> dict[str, Any]:
             raise ValueError(
                 f"Expected exactly one top-level product.json in {tar_path.name}, found {len(matches)}"
             )
+        if not matches[0].isfile():
+            raise ValueError(f"{matches[0].name} in {tar_path.name} is not a regular file")
         extracted = tf.extractfile(matches[0])
         if extracted is None:
             raise ValueError(f"Could not read {matches[0].name} from {tar_path.name}")
@@ -312,6 +341,7 @@ def check_server_version_guard(
     staged: list[StagedArtifact],
     *,
     verify_only: bool = False,
+    expected_commit: str | None = None,
 ) -> list[str]:
     """Return list of guard violation errors (empty list means safe to publish/verified)."""
     if not manifest:
@@ -329,6 +359,13 @@ def check_server_version_guard(
             errors.append(
                 f"Server latest version {overall_raw} is newer than local version {version}."
             )
+        elif srv_overall_v == loc_v and expected_commit:
+            srv_commit = str(manifest.get("git_commit") or "").strip()
+            if srv_commit and srv_commit.lower() != expected_commit.strip().lower():
+                errors.append(
+                    f"Server manifest v{version} git_commit {srv_commit} does not match "
+                    f"local commit {expected_commit}."
+                )
 
     files = manifest.get("files") or {}
     for art in staged:
@@ -364,7 +401,12 @@ def check_server_version_guard(
                 )
             else:
                 srv_sha = str(entry.get("sha256") or "").strip().lower()
-                if srv_sha and srv_sha != art.sha256.lower():
+                if not srv_sha or not SHA256_RE.fullmatch(srv_sha):
+                    errors.append(
+                        f"Verify-only failed: server artifact '{art.artifact_key}' v{version} "
+                        f"is missing a valid SHA-256 digest ({srv_sha!r})."
+                    )
+                elif srv_sha != art.sha256.lower():
                     errors.append(
                         f"Verify-only SHA-256 mismatch for '{art.artifact_key}' v{version}: "
                         f"server={srv_sha} local={art.sha256}"
@@ -397,14 +439,15 @@ def stage_artifacts(
         if key == "server_linux_x64" and verify_server_commit:
             srv_product = read_server_tarball_product(src)
             srv_commit = str(srv_product.get("commit") or "").strip()
-            if not srv_commit:
-                raise ValueError(f"Server archive {src.name} product.json is missing 'commit'")
-            srv_commit_lc = srv_commit.lower()
-            expected_commit_lc = expected_commit.lower()
-            if not (
-                srv_commit_lc.startswith(expected_commit_lc)
-                or expected_commit_lc.startswith(srv_commit_lc)
-            ):
+            if not srv_commit or not HEX_FULL_COMMIT_RE.fullmatch(srv_commit):
+                raise ValueError(
+                    f"Server archive {src.name} product.json has invalid or missing 40-char 'commit': {srv_commit!r}"
+                )
+            if not HEX_FULL_COMMIT_RE.fullmatch(expected_commit.strip()):
+                raise ValueError(
+                    f"Expected client commit must be a full 40-char SHA for server parity checks: {expected_commit!r}"
+                )
+            if srv_commit.lower() != expected_commit.strip().lower():
                 raise ValueError(
                     f"Server archive {src.name} commit {srv_commit} does not match "
                     f"expected client commit {expected_commit}"
@@ -535,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         repo_head, behind = check_git_upstream(repo_root, fetch=not args.skip_git_fetch)
-    except subprocess.CalledProcessError as exc:
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, RuntimeError) as exc:
         print(f"ERROR: git check failed: {exc}", file=sys.stderr)
         return 1
 
@@ -578,7 +621,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
         guard_errors = check_server_version_guard(
-            manifest, version, staged, verify_only=args.verify_only
+            manifest, version, staged, verify_only=args.verify_only, expected_commit=commit
         )
         if guard_errors:
             for err in guard_errors:
@@ -629,7 +672,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("Dry run complete; nothing uploaded.")
             return 0
 
-        r = subprocess.run(cmd, check=False)
+        r = subprocess.run(cmd, check=False, timeout=PHUB_PUBLISH_TIMEOUT_SECONDS)
         return r.returncode
     finally:
         if tmp_ctx is not None:

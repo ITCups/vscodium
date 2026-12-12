@@ -881,6 +881,7 @@ new file mode 100644
 +
 +export type TransferCloseRendererState = 'pending' | 'vetoed' | 'willEntered' | 'willCompleted' | 'failed';
 diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
+index f039180c9d1..8b252c43d20 100644
 --- a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 +++ b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 @@ -5,9 +5,9 @@
@@ -895,7 +896,7 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
  import { isMacintosh, isWindows } from '../../../base/common/platform.js';
  import { cwd } from '../../../base/common/process.js';
  import { assertReturnsDefined } from '../../../base/common/types.js';
-@@ -20,6 +20,10 @@
+@@ -20,6 +20,10 @@ import { ISingleFolderWorkspaceIdentifier, IWorkspaceIdentifier } from '../../wo
  import { IEnvironmentMainService } from '../../environment/electron-main/environmentMainService.js';
  import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryWindow.js';
  import { getAllWindowsExcludingOffscreen } from '../../windows/electron-main/windows.js';
@@ -906,18 +907,18 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
  
  export const ILifecycleMainService = createDecorator<ILifecycleMainService>('lifecycleMainService');
  
-@@ -147,6 +151,10 @@
- 	 * Unload a window for the provided reason. All lifecycle event handlers are triggered.
+@@ -148,6 +152,10 @@ export interface ILifecycleMainService {
  	 */
  	unload(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */>;
-+
+ 
 +	/** Runs ordinary vetoes and an atomic renderer compare/WILL boundary for one owning runtime. */
 +	closeForTransfer(window: ICodeWindow, operationId: string, verifyDestination?: () => Promise<void>): Promise<TransferCloseState>;
 +	getTransferClose(operationId: string): TransferCloseState | undefined;
- 
++
  	/**
  	 * Restart the application with optional arguments (CLI). All lifecycle event handlers are triggered.
-@@ -247,6 +255,9 @@
+ 	 */
+@@ -247,6 +255,9 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  	private pendingWillShutdownPromise: Promise<void> | undefined = undefined;
  
  	private readonly mapWindowIdToPendingUnload = new Map<number, Promise<boolean>>();
@@ -927,7 +928,7 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
  
  	private readonly phaseWhen = new Map<LifecycleMainPhase, Barrier>();
  
-@@ -514,7 +525,124 @@
+@@ -514,7 +525,136 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  		}
  	}
  
@@ -962,6 +963,9 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
 +					window.send('vscode:onTransferClose', { operationId, replyChannel: channel, verifyChannel });
 +				}
 +			})().catch(() => {
++				// If renderer already entered WILL shutdown, keep listening for willCompleted/onDidClose
++				// rather than vetoing and disposing listeners.
++				if (record.snapshot.willEntered) { return; }
 +				record.acceptRenderer('vetoed');
 +				window.cancelUnload();
 +				release();
@@ -985,7 +989,7 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
 +			this.approvedTransferUnloads.delete(window.id);
 +		};
 +		scope.add(window.onDidClose(() => { record.observeClosed(); release(); scope.dispose(); }));
-+		scope.add(window.onDidDestroy(() => { record.fail('Source renderer exited; preserve the surviving transfer owner'); release(); }));
++		scope.add(window.onDidDestroy(() => { record.fail('Source renderer exited; preserve the surviving transfer owner'); release(); scope.dispose(); }));
 +		scope.add(window.onWillLoad(() => { record.fail('Source renderer generation changed during transfer close'); release(); scope.dispose(); }));
 +		const isCurrentGateRequest = (event: electron.IpcMainInvokeEvent, requestedOperationId: unknown): boolean =>
 +			!scope.isDisposed && prepared && requestedOperationId === operationId &&
@@ -1014,6 +1018,10 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
 +				this.handleWindowUnloadVeto(true);
 +				release();
 +				scope.dispose();
++			} else if (record.snapshot.state === 'failed') {
++				if (!record.snapshot.willEntered) { window.cancelUnload(); }
++				release();
++				scope.dispose();
 +			} else if (record.willCompleted && record.snapshot.state === 'pending' && !closeRequested) {
 +				closeRequested = true;
 +				window.commitUnload();
@@ -1038,7 +1046,12 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
 +				}
 +				prepared = true;
 +				request();
-+			} catch (error) { record.fail(String(error)); }
++			} catch (error) {
++				record.fail(String(error));
++				window.cancelUnload();
++				release();
++				scope.dispose();
++			}
 +		})();
 +		// A timeout returns queryable pending state. It never cancels a renderer
 +		// mutation or authorizes a rollback based on a missing acknowledgement.
@@ -1052,7 +1065,7 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
  
  		// Ensure there is only 1 unload running at the same time
  		const pendingUnloadPromise = this.mapWindowIdToPendingUnload.get(window.id);
-@@ -533,24 +661,30 @@
+@@ -533,24 +673,30 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  
  	private async doUnload(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */> {
  
@@ -1071,10 +1084,6 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
 -			this.trace(`Lifecycle#unload() - veto in renderer (window ID ${window.id})`);
 -
 -			return this.handleWindowUnloadVeto(veto);
--		}
--
--		// finally if there are no vetos, unload the renderer
--		await this.onWillUnloadWindowInRenderer(window, windowUnloadReason);
 +		const vetoed = await unloadWindowRuntimes(
 +			() => { children = window.getUnloadParticipants(); return [...children, window]; }, windowUnloadReason,
 +			(runtime, reason) => this.onBeforeUnloadWindowInRenderer(runtime, reason),
@@ -1094,12 +1103,15 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
 +				}
 +			}
 +			return this.handleWindowUnloadVeto(true);
-+		}
+ 		}
+-
+-		// finally if there are no vetos, unload the renderer
+-		await this.onWillUnloadWindowInRenderer(window, windowUnloadReason);
 +		window.commitUnload();
  
  		return false;
  	}
-@@ -578,41 +712,47 @@
+@@ -578,41 +724,47 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  	}
  
  	private onBeforeUnloadWindowInRenderer(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */> {
@@ -1127,24 +1139,21 @@ diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/s
 -
 -			window.send('vscode:onBeforeUnload', { okChannel, cancelChannel, reason });
 -		});
--	}
--
++		return this.waitForUnloadReply(window, reason, false);
+ 	}
+ 
 -	private onWillUnloadWindowInRenderer(window: ICodeWindow, reason: UnloadReason): Promise<void> {
 -		return new Promise<void>(resolve => {
 -			const oneTimeEventToken = this.oneTimeListenerTokenGenerator++;
 -			const replyChannel = `vscode:reply${oneTimeEventToken}`;
 -
 -			validatedIpcMain.once(replyChannel, () => resolve());
--
--			window.send('vscode:onWillUnload', { replyChannel, reason });
--		});
-+		return this.waitForUnloadReply(window, reason, false);
-+	}
-+
 +	private async onWillUnloadWindowInRenderer(window: ICodeWindow, reason: UnloadReason): Promise<void> {
 +		await this.waitForUnloadReply(window, reason, true);
 +	}
-+
+ 
+-			window.send('vscode:onWillUnload', { replyChannel, reason });
+-		});
 +	private waitForUnloadReply(window: ICodeWindow, reason: UnloadReason, willUnload: boolean): Promise<boolean> {
 +		const contents = window.getWebContents();
 +		if (!contents || contents.isDestroyed() || contents.isCrashed()) { return Promise.resolve(true); }
@@ -2262,9 +2271,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts b/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts
 new file mode 100644
+index 00000000000..9b9260489f0
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts
-@@ -0,0 +1,256 @@
+@@ -0,0 +1,274 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -2392,16 +2402,25 @@ new file mode 100644
 +	}
 +}
 +
++const INTERACTIVE_FILE_COMMANDS = new Set<FileRpc['command']>(['pickSource', 'pickDestination', 'confirm', 'refresh']);
++
 +class RuntimeEndpoint implements CrossRuntimeEndpoint {
 +	constructor(private readonly contents: WebContents, private readonly operationId: string, private readonly token: CancellationToken) { }
 +	call(request: FileRpc, token = this.token): Promise<FileReply> {
 +		const { promise, resolve, reject } = Promise.withResolvers<FileReply>();
-+		if (token.isCancellationRequested || this.contents.isDestroyed()) { reject(new CancellationError()); return promise; }
++		if (token.isCancellationRequested || this.contents.isDestroyed() || this.contents.isCrashed()) { reject(new CancellationError()); return promise; }
 +		const requestId = randomUUID();
 +		const disposables = new DisposableStore();
++		const isInteractive = INTERACTIVE_FILE_COMMANDS.has(request.command);
++		let settled = false;
++		const onGone = () => finish(new CancellationError());
 +		const finish = (error?: Error, reply?: FileReply) => {
-+			clearTimeout(timer);
++			if (settled) { return; }
++			settled = true;
++			if (timer !== undefined) { clearTimeout(timer); }
 +			validatedIpcMain.removeListener(CROSS_RUNTIME_FILE_REPLY, listener);
++			this.contents.removeListener('destroyed', onGone);
++			this.contents.removeListener('render-process-gone', onGone);
 +			disposables.dispose();
 +			if (error) { reject(error); } else { resolve(reply ?? {}); }
 +		};
@@ -2410,13 +2429,18 @@ new file mode 100644
 +			if (message.error !== undefined && typeof message.error !== 'string' || message.reply !== undefined && (!message.reply || typeof message.reply !== 'object')) { finish(new Error('Invalid runtime reply')); return; }
 +			finish(message.error ? new Error(message.error) : undefined, message.reply);
 +		};
-+		const timer = setTimeout(() => finish(new Error('File runtime request timed out; consult the recovery receipt')), 60000);
++		const timer = isInteractive ? undefined : setTimeout(() => finish(new Error('File runtime request timed out; consult the recovery receipt')), 60000);
 +		validatedIpcMain.on(CROSS_RUNTIME_FILE_REPLY, listener);
++		this.contents.once('destroyed', onGone);
++		this.contents.once('render-process-gone', onGone);
 +		disposables.add(token.onCancellationRequested(() => finish(new CancellationError())));
 +		try { this.contents.send(CROSS_RUNTIME_FILE_REQUEST, { operationId: this.operationId, requestId, request }); } catch (error) { finish(error instanceof Error ? error : new Error(String(error))); }
 +		return promise;
 +	}
-+	release(): Promise<FileReply> { return this.call({ command: 'release' }, CancellationToken.None); }
++	release(): Promise<FileReply> {
++		if (this.contents.isDestroyed() || this.contents.isCrashed()) { return Promise.resolve({}); }
++		return this.call({ command: 'release' }, CancellationToken.None);
++	}
 +}
 +
 +/** One broker per shell. Persist receipts durably before resolving the supplied callback. */
@@ -2513,6 +2537,10 @@ new file mode 100644
 +			await Promise.all(pending);
 +			if (tileId ? this.unsafeTiles.has(tileId) : this.unsafeTiles.size > 0) { throw new Error('A file provider did not acknowledge release; runtime unload is unsafe'); }
 +		} finally { if (tileId) { this.blockedTiles.delete(tileId); } else { this.joining = false; } }
++	}
++	clearTile(tileId: string): void {
++		this.unsafeTiles.delete(tileId);
++		this.blockedTiles.delete(tileId);
 +	}
 +	async shutdown(): Promise<void> { await this.cancelAndJoin(); this.dispose(); }
 +	override dispose(): void {
@@ -2615,9 +2643,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
+index 00000000000..61f5a3b7038
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,786 @@
+@@ -0,0 +1,817 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -2666,6 +2695,8 @@ new file mode 100644
 +import type { ProjectCombinationContext, ProjectCombinationPhase } from '../common/multiplexerCommands.js';
 +import { promises as fs } from 'node:fs';
 +import { hasWorkspaceFileExtension } from '../../workspace/common/workspace.js';
++import { IDialogMainService } from '../../dialogs/electron-main/dialogMainService.js';
++import { localize } from '../../../nls.js';
 +export const IMultiplexerMainService = createDecorator<IMultiplexerMainService>('multiplexerMainService');
 +export interface IMultiplexerMainService extends IDisposable {
 +	readonly _serviceBrand: undefined;
@@ -2714,7 +2745,8 @@ new file mode 100644
 +		@IEnvironmentMainService environmentService: IEnvironmentMainService,
 +		@IConfigurationService configurationService: IConfigurationService,
 +		@IUserDataProfilesMainService private readonly profilesService: IUserDataProfilesMainService,
-+		@IBackupMainService private readonly backupService: IBackupMainService
++		@IBackupMainService private readonly backupService: IBackupMainService,
++		@IDialogMainService private readonly dialogService: IDialogMainService
 +	) {
 +		super();
 +		this.store = instantiationService.createInstance(MultiplexerLayoutStore);
@@ -2848,7 +2880,35 @@ new file mode 100644
 +			return this.projectCommand(windowId, command);
 +		}
 +		if (command.type === 'launch') {
-+			const launchResult = await this.launch(command.request);
++			const parsed = parseWorkingAreaLaunch(command.request);
++			if (windowId !== undefined) {
++				const caller = this.windowsService.getWindowById(windowId);
++				const needsAgentApproval = !!parsed.agent;
++				const outsideResource = parsed.targets.find(target => target.resourceUri && !this.launchUriIdentity.isEqualOrParent(URI.parse(target.resourceUri), URI.parse(target.workspaceUri)));
++				if (needsAgentApproval) {
++					const target = parsed.targets[0];
++					const approval = await this.dialogService.showMessageBox({
++						type: 'warning',
++						message: localize('workingAreaCommandAgent', "Start {0} for '{1}'?", parsed.agent!.provider, target.resourceUri ?? target.workspaceUri),
++						detail: localize('workingAreaCommandAgentDetail', "A workbench command or extension requested a new agent terminal session.\n\nWorkspace: {0}\nRequested file or directory: {1}\n\nOnly continue if you initiated and trust this request.", target.workspaceUri, target.resourceUri ?? target.workspaceUri),
++						buttons: [localize('workingAreaStartAgent', "Start Agent"), localize('workingAreaCancelAgent', "Cancel")],
++						defaultId: 1,
++						cancelId: 1
++					}, caller?.win ?? undefined);
++					if (approval.response !== 0) { throw new Error('Working-area agent launch was cancelled'); }
++				} else if (outsideResource) {
++					const approval = await this.dialogService.showMessageBox({
++						type: 'warning',
++						message: localize('workingAreaOutsideResource', "Open '{0}' outside workspace '{1}'?", outsideResource.resourceUri, outsideResource.workspaceUri),
++						detail: localize('workingAreaOutsideResourceDetail', "A workbench command or extension requested opening a path outside the target workspace. Only continue if you initiated this request."),
++						buttons: [localize('workingAreaOpenOutside', "Open"), localize('workingAreaCancelOpen', "Cancel")],
++						defaultId: 1,
++						cancelId: 1
++					}, caller?.win ?? undefined);
++					if (approval.response !== 0) { throw new Error('Working-area launch was cancelled'); }
++				}
++			}
++			const launchResult = await this.launch(parsed);
 +			return { schemaVersion: 1, enabled: !!this.session, runtimes: [], launchResult };
 +		}
 +		if (command.type === 'completeResourceLaunch') {
@@ -2970,7 +3030,7 @@ new file mode 100644
 +			}
 +			case 'activate':
 +				session.shell.activate(command.tileId);
-+				session.shell.getTile(command.tileId)?.focus();
++				session.shell.focusTile(command.tileId);
 +				break;
 +			case 'place':
 +				if (!layout) { throw new Error('No layout to change'); }
@@ -3080,20 +3140,20 @@ new file mode 100644
 +		this.preparedProjects.delete(command.operationId);
 +		if (command.type === 'cancelProject') { return { ...snapshot(), projectTransfer: { operationId: command.operationId, status: 'cancelled' } }; }
 +		if (command.confirmed !== true || this.combiningProject) { throw new Error('Confirm recreation and wait for the current project handoff'); }
++		const { source, descriptor, detach } = prepared;
++		if (!source.isReady || source.getWebContents()?.isDestroyed()) { throw new Error('Source project is no longer available'); }
++		const workspace = source.openedWorkspace;
++		if (!workspace || !this.launchUriIdentity.isEqual('uri' in workspace ? workspace.uri : workspace.configPath, descriptor.runtimeTarget.workspace) || source.remoteAuthority !== descriptor.runtimeTarget.remoteAuthority || source.profile?.id !== descriptor.profileId) { throw new Error('The source project changed after preparation; prepare it again'); }
++		if (detach && this.windowsService.getWindows().some(window => {
++			const existing = window.openedWorkspace;
++			return existing && this.launchUriIdentity.isEqual('uri' in existing ? existing.uri : existing.configPath, descriptor.runtimeTarget.workspace) && window.remoteAuthority === source.remoteAuthority && (window.profile?.id ?? this.profilesService.defaultProfile.id) === (source.profile?.id ?? this.profilesService.defaultProfile.id);
++		})) { throw new Error('This exact project, authority and profile is already open in a separate window. Neither project was changed.'); }
++		if (!detach) { this.assertProjectNotAttached(descriptor); }
 +		this.combiningProject = true;
 +		let destination: ICodeWindow | undefined;
 +		const operation = { source: prepared.source, destination: undefined as ICodeWindow | undefined, backup: { operationId: command.operationId, state: '', phase: 'captured' } as ProjectCombinationBackup };
 +		this.projectOperations.set(command.operationId, operation);
 +		try {
-+			const { source, descriptor, detach } = prepared;
-+			if (!source.isReady || source.getWebContents()?.isDestroyed()) { throw new Error('Source project is no longer available'); }
-+			const workspace = source.openedWorkspace;
-+			if (!workspace || !this.launchUriIdentity.isEqual('uri' in workspace ? workspace.uri : workspace.configPath, descriptor.runtimeTarget.workspace) || source.remoteAuthority !== descriptor.runtimeTarget.remoteAuthority || source.profile?.id !== descriptor.profileId) { throw new Error('The source project changed after preparation; prepare it again'); }
-+			if (detach && this.windowsService.getWindows().some(window => {
-+				const existing = window.openedWorkspace;
-+				return existing && this.launchUriIdentity.isEqual('uri' in existing ? existing.uri : existing.configPath, descriptor.runtimeTarget.workspace) && window.remoteAuthority === source.remoteAuthority && (window.profile?.id ?? this.profilesService.defaultProfile.id) === (source.profile?.id ?? this.profilesService.defaultProfile.id);
-+			})) { throw new Error('This exact project, authority and profile is already open in a separate window. Neither project was changed.'); }
-+			if (!detach) { this.assertProjectNotAttached(descriptor); }
 +			// Capture is non-destructive; unsupported inputs abort before a destination exists.
 +			operation.backup.state = await this.combinations.request(source, 'capture');
 +			await this.projectJournal.persist(operation.backup);
@@ -3106,7 +3166,7 @@ new file mode 100644
 +			} else {
 +				const session = await (this.opening ??= this.openShell(undefined, true).finally(() => { this.opening = undefined; }));
 +				this.assertProjectNotAttached(descriptor);
-+				this.add(session, descriptor, 'right', true);
++				this.add(session, descriptor, 'right', true, { projectTransferPending: true });
 +				if (!await raceTimeout(Promise.resolve(session.operations.get(descriptor.id)?.result).then(() => true), 60000)) { throw new Error('Destination readiness timed out; source remains open'); }
 +				const tile = session.shell.getTile(descriptor.id);
 +				if (!tile?.isReady) { throw new Error('Destination did not become ready; source remains open'); }
@@ -3311,7 +3371,7 @@ new file mode 100644
 +			}
 +			for (const [tileId, operation] of session.operations) {
 +				if (!layout?.tiles.some(tile => tile.id === tileId)) {
-+					operation.dispose(); session.operations.delete(tileId); session.states.delete(tileId);
++					operation.dispose(); session.operations.delete(tileId); session.states.delete(tileId); session.transfers.clearTile(tileId);
 +				}
 +			}
 +			this.broadcast(session);
@@ -3319,14 +3379,14 @@ new file mode 100644
 +		return session;
 +	}
 +
-+	private add(session: ShellSession, tile: TileDescriptor, direction: 'up' | 'down' | 'left' | 'right' = 'right', preserveActive = false): void {
++	private add(session: ShellSession, tile: TileDescriptor, direction: 'up' | 'down' | 'left' | 'right' = 'right', preserveActive = false, options?: { readonly projectTransferPending?: boolean }): void {
 +		const old = session.shell.layoutState;
 +		const layout = !old ? createLayout(tile) : tile.content.kind === 'project' ? appendProject(old, tile) : splitActiveTile(old, tile, direction);
 +		session.shell.setLayout(preserveActive && old ? { ...layout, activeTileId: old.activeTileId, activeRuntimeId: old.activeRuntimeId } : layout);
-+		this.start(session, tile);
++		this.start(session, tile, false, options);
 +	}
 +
-+	private start(session: ShellSession, descriptor: TileDescriptor, manual = false): void {
++	private start(session: ShellSession, descriptor: TileDescriptor, manual = false, options?: { readonly projectTransferPending?: boolean }): void {
 +		session.operations.get(descriptor.id)?.dispose();
 +		if (session.shell.isUnloading) { throw new Error('Cannot start a tile during unload'); }
 +		let generation = session.reloadGeneration;
@@ -3340,7 +3400,7 @@ new file mode 100644
 +			}
 +			const current = session.shell.layoutState?.tiles.find(tile => tile.id === descriptor.id);
 +			if (token.isCancellationRequested || session.shell.isUnloading || !current) { throw new CancellationError(); }
-+			const tile = await this.windowsService.openEmbeddedWindow(session.shell.host.id, current, token);
++			const tile = await this.windowsService.openEmbeddedWindow(session.shell.host.id, current, token, options);
 +			generation = session.reloadGeneration;
 +			const lifetime = new DisposableStore();
 +			lifetime.add(tile.onDidClose(() => lifetime.dispose()));
@@ -3406,9 +3466,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
 new file mode 100644
+index 00000000000..f4ee6519bb0
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,331 @@
+@@ -0,0 +1,370 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -3444,7 +3505,8 @@ new file mode 100644
 +	private readonly unloadTransactions = new Map<string | undefined, RuntimeUnloadTransaction>();
 +	private readonly committedUnloads = new Set<RuntimeUnloadTransaction>();
 +	// Insertion order keeps an existing modal owner visible until it releases.
-+	private readonly overlayOwners = new Set<TileWorkbenchView>();
++	// Optional surfaceId tracks modals opened inside a HostedSurface owned by that tile.
++	private readonly overlayOwners = new Map<TileWorkbenchView, string | undefined>();
 +
 +	get isUnloading(): boolean { return this.unloadTransactions.size > 0 || this.committedUnloads.size > 0; }
 +	get isPreparingUnload(): boolean { return this.unloadTransactions.size > 0; }
@@ -3483,14 +3545,33 @@ new file mode 100644
 +			this.layout();
 +			this.changeEmitter.fire(this.state);
 +		};
-+		const overlay = (event: { sender: WebContents }, visible: unknown) => {
-+			if (typeof visible !== 'boolean' || event.sender.isDestroyed() || event.sender.isCrashed()) { return; }
++		const overlay = (event: { sender: WebContents }, payload: unknown) => {
++			if (event.sender.isDestroyed() || event.sender.isCrashed()) { return; }
++			let visible: boolean;
++			let surfaceId: string | undefined;
++			if (typeof payload === 'boolean') {
++				visible = payload;
++			} else if (payload && typeof payload === 'object' && typeof (payload as { visible?: unknown }).visible === 'boolean') {
++				visible = (payload as { visible: boolean }).visible;
++				const rawSurface = (payload as { surfaceId?: unknown }).surfaceId;
++				if (rawSurface !== undefined) {
++					if (typeof rawSurface !== 'string') { return; }
++					surfaceId = rawSurface;
++				}
++			} else {
++				return;
++			}
 +			// Hosted surfaces must not reserve their owner's workbench on its behalf.
 +			const tile = this.fromSender(event.sender);
 +			if (!tile || !tile.matches(event.sender) || !this.state?.tiles.some(item => item.id === tile.descriptor.id)) { return; }
-+			const changed = visible ? !this.overlayOwners.has(tile) : this.overlayOwners.has(tile);
++			if (surfaceId !== undefined && this.surfaces.get(surfaceId)?.descriptor.ownerTileId !== tile.descriptor.id) {
++				surfaceId = undefined;
++			}
++			const had = this.overlayOwners.has(tile);
++			const prevSurface = this.overlayOwners.get(tile);
++			const changed = visible ? (!had || prevSurface !== surfaceId) : had;
 +			if (!changed) { return; }
-+			if (visible) { this.overlayOwners.add(tile); } else { this.overlayOwners.delete(tile); }
++			if (visible) { this.overlayOwners.set(tile, surfaceId); } else { this.overlayOwners.delete(tile); }
 +			this.layout();
 +		};
 +		validatedIpcMain.on('vscode:multiplexerOverlay', overlay);
@@ -3521,7 +3602,11 @@ new file mode 100644
 +	createHostedSurface(descriptor: TileDescriptor, options: WebContentsViewConstructorOptions): WebContents {
 +		if (this.closed || this.isUnloading || !descriptor.ownerTileId || !this.tiles.has(descriptor.ownerTileId) || this.surfaces.has(descriptor.id)) { throw new Error('Invalid or duplicate hosted surface owner'); }
 +		const surface = new HostedSurface(descriptor, options, () => this.activate(descriptor.id), () => {
++			if (!this.host.win?.isDestroyed()) { this.host.win?.contentView.removeChildView(surface.view); }
 +			this.surfaces.delete(descriptor.id);
++			for (const [owner, targetSurface] of this.overlayOwners) {
++				if (targetSurface === descriptor.id) { this.overlayOwners.set(owner, undefined); }
++			}
 +			surface.dispose();
 +			if (this.state?.tiles.some(tile => tile.id === descriptor.id)) { this.removeTile(descriptor.id); }
 +		});
@@ -3658,7 +3743,7 @@ new file mode 100644
 +
 +	setLayout(state: MultiplexerLayout | undefined): void {
 +		this.state = state;
-+		for (const tile of this.overlayOwners) {
++		for (const tile of this.overlayOwners.keys()) {
 +			if (!state?.tiles.some(item => item.id === tile.descriptor.id)) {
 +				this.overlayOwners.delete(tile);
 +				tile.view.setVisible(false);
@@ -3679,6 +3764,12 @@ new file mode 100644
 +		this.setLayout({ ...this.state, activeTileId: tileId, activeRuntimeId: tile.runtimeTarget.id });
 +	}
 +
++	focusTile(tileId: string): void {
++		if (this.overlayOwners.size) { return; }
++		const target = this.surfaces.get(tileId)?.contents ?? this.tiles.get(tileId)?.getWebContents();
++		if (target && !target.isDestroyed()) { target.focus(); }
++	}
++
 +	private layout(): void {
 +		const native = this.host.win;
 +		if (this.closed || !native || native.isDestroyed() || !this.state) { return; }
@@ -3689,14 +3780,23 @@ new file mode 100644
 +		const boundsChanged = !previous || previous.x !== content.x || previous.y !== content.y || previous.width !== content.width || previous.height !== content.height;
 +		this.currentContentBounds = content;
 +		const bounds = getTileBounds(this.state, content);
-+		const overlayOwner = this.overlayOwners.values().next().value;
-+		if (overlayOwner) {
-+			for (const tile of this.tiles.values()) { tile.view.setVisible(tile === overlayOwner); }
-+			for (const surface of this.surfaces.values()) { surface.view.setVisible(false); }
-+			overlayOwner.view.setBounds({ x: 0, y: 0, width, height });
-+			native.contentView.addChildView(overlayOwner.view);
-+			const ownerBounds = bounds.find(rect => rect.id === overlayOwner.descriptor.id)!;
-+			overlayOwner.setPresentation({ active: true, viewport: { width, height }, bounds: ownerBounds });
++		const overlayEntry = this.overlayOwners.entries().next().value as [TileWorkbenchView, string | undefined] | undefined;
++		if (overlayEntry) {
++			const [overlayOwner, overlaySurfaceId] = overlayEntry;
++			const overlaySurface = overlaySurfaceId ? this.surfaces.get(overlaySurfaceId) : undefined;
++			if (overlaySurface) {
++				for (const tile of this.tiles.values()) { tile.view.setVisible(false); }
++				for (const surface of this.surfaces.values()) { surface.view.setVisible(surface === overlaySurface); }
++				overlaySurface.view.setBounds({ x: 0, y: 0, width, height });
++				native.contentView.addChildView(overlaySurface.view);
++			} else {
++				for (const tile of this.tiles.values()) { tile.view.setVisible(tile === overlayOwner); }
++				for (const surface of this.surfaces.values()) { surface.view.setVisible(false); }
++				overlayOwner.view.setBounds({ x: 0, y: 0, width, height });
++				native.contentView.addChildView(overlayOwner.view);
++				const ownerBounds = bounds.find(rect => rect.id === overlayOwner.descriptor.id)!;
++				overlayOwner.setPresentation({ active: true, viewport: { width, height }, bounds: ownerBounds });
++			}
 +			if (boundsChanged) { this.changeEmitter.fire(this.state); }
 +			return;
 +		}
@@ -3799,9 +3899,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts b/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts
 new file mode 100644
+index 00000000000..c8658ce20f2
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,88 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -3818,18 +3919,43 @@ new file mode 100644
 +	phase: 'captured' | 'leased' | 'restored' | 'closing' | 'recoveryRequired' | 'closed' | 'rolledBack';
 +}
 +
++function scrubSettledTerminalTokens(record: ProjectCombinationBackup): ProjectCombinationBackup {
++	if ((record.phase !== 'closed' && record.phase !== 'rolledBack') || !record.state) {
++		return record;
++	}
++	try {
++		const parsed = JSON.parse(record.state) as { terminals?: Record<string, unknown>[] };
++		if (parsed && Array.isArray(parsed.terminals)) {
++			let changed = false;
++			for (const terminal of parsed.terminals) {
++				if (terminal && typeof terminal === 'object' && 'token' in terminal) {
++					delete terminal.token;
++					changed = true;
++				}
++			}
++			if (changed) {
++				return { ...record, state: JSON.stringify(parsed) };
++			}
++		}
++	} catch {
++		// Preserve non-JSON or opaque state verbatim without blocking settlement.
++	}
++	return record;
++}
++
 +/** Unsaved text and lease capabilities belong in a private local backup, never logs. */
 +export class ProjectCombinationJournal {
 +	readonly directory: string;
 +	constructor(userDataPath: string) { this.directory = join(userDataPath, 'Backups', 'project-combinations'); }
 +	async persist(record: ProjectCombinationBackup): Promise<void> {
 +		if (!/^[a-zA-Z0-9-]{1,100}$/.test(record.operationId)) { throw new Error('Invalid operation identity'); }
++		const sanitized = scrubSettledTerminalTokens(record);
 +		await fs.mkdir(this.directory, { recursive: true, mode: 0o700 });
-+		const temporary = join(this.directory, `${record.operationId}.${randomUUID()}.pending`);
++		const temporary = join(this.directory, `${sanitized.operationId}.${randomUUID()}.pending`);
 +		const handle = await fs.open(temporary, 'wx', 0o600);
-+		try { await handle.writeFile(JSON.stringify(record), 'utf8'); await handle.sync(); }
++		try { await handle.writeFile(JSON.stringify(sanitized), 'utf8'); await handle.sync(); }
 +		finally { await handle.close(); }
-+		await fs.rename(temporary, join(this.directory, `${record.operationId}.json`));
++		await fs.rename(temporary, join(this.directory, `${sanitized.operationId}.json`));
 +		if (process.platform !== 'win32') {
 +			for (const path of [this.directory, dirname(this.directory)]) {
 +				const directory = await fs.open(path, 'r');
@@ -3841,11 +3967,26 @@ new file mode 100644
 +		let names: string[];
 +		try { names = await fs.readdir(this.directory); }
 +		catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { return []; } throw error; }
++		// Process finalized .json files before interrupted .pending files in deterministic order
++		// so a valid .json checkpoint takes precedence and corrupt/truncated files never brick recovery.
++		const sorted = names
++			.filter(name => name.endsWith('.json') || name.endsWith('.pending'))
++			.sort((a, b) => {
++				const aPending = a.endsWith('.pending') ? 1 : 0;
++				const bPending = b.endsWith('.pending') ? 1 : 0;
++				return aPending !== bPending ? aPending - bPending : a.localeCompare(b);
++			});
 +		const records: ProjectCombinationBackup[] = [];
-+		for (const name of names.filter(name => name.endsWith('.json') || name.endsWith('.pending'))) {
-+			const value = JSON.parse(await fs.readFile(join(this.directory, name), 'utf8')) as ProjectCombinationBackup;
-+			if (typeof value.operationId !== 'string' || typeof value.state !== 'string') { throw new Error('Unrecognized project operation backup; preserved without changes'); }
-+			records.push(value);
++		for (const name of sorted) {
++			try {
++				const value = JSON.parse(await fs.readFile(join(this.directory, name), 'utf8')) as ProjectCombinationBackup;
++				if (!value || typeof value !== 'object' || typeof value.operationId !== 'string' || typeof value.state !== 'string') {
++					continue;
++				}
++				records.push(value);
++			} catch {
++				// Preserve corrupt/truncated journal files on disk without aborting recovery of valid checkpoints.
++			}
 +		}
 +		return records;
 +	}
@@ -5082,9 +5223,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
 new file mode 100644
+index 00000000000..4ef1a0b8dbe
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
-@@ -0,0 +1,36 @@
+@@ -0,0 +1,64 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -5119,6 +5261,34 @@ new file mode 100644
 +		const journal = new ProjectCombinationJournal(directory);
 +		await assert.rejects(journal.persist({ operationId: '../outside', phase: 'captured', state: '' }), /Invalid operation identity/);
 +		assert.deepStrictEqual(await fs.readdir(directory), []);
++	});
++	test('ignores truncated pending files without breaking valid checkpoint recovery and orders .json before .pending', async () => {
++		const journal = new ProjectCombinationJournal(directory);
++		const valid: ProjectCombinationBackup = { operationId: 'op-good', phase: 'restored', state: '{"editors":["a"]}' };
++		const stalePending: ProjectCombinationBackup = { operationId: 'op-good', phase: 'captured', state: '{"editors":["old"]}' };
++		await journal.persist(valid);
++		await fs.writeFile(join(journal.directory, 'op-good.1111.pending'), JSON.stringify(stalePending));
++		await fs.writeFile(join(journal.directory, 'op-corrupt.2222.pending'), '{"operationId":"op-corrupt",');
++		const records = await journal.read();
++		assert.strictEqual(records.length, 2);
++		assert.strictEqual(records[0].phase, 'restored');
++		assert.strictEqual(records[1].phase, 'captured');
++	});
++	test('scrubs terminal transfer capability tokens when persisting settled phases while keeping unsaved text', async () => {
++		const journal = new ProjectCombinationJournal(directory);
++		const payload = JSON.stringify({
++			editors: [{ uri: 'file:///a.ts', text: 'dirty content' }],
++			terminals: [{ id: 1, token: 'secret-lease-token', pid: 42 }]
++		});
++		await journal.persist({ operationId: 'op-settle', phase: 'leased', state: payload });
++		let [readLeased] = await journal.read();
++		assert.strictEqual(JSON.parse(readLeased.state).terminals[0].token, 'secret-lease-token');
++
++		await journal.persist({ operationId: 'op-settle', phase: 'closed', state: payload });
++		const [readClosed] = await journal.read();
++		const closedParsed = JSON.parse(readClosed.state);
++		assert.strictEqual(closedParsed.editors[0].text, 'dirty content');
++		assert.strictEqual('token' in closedParsed.terminals[0], false);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectRestoreScheduler.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectRestoreScheduler.test.ts
@@ -7205,6 +7375,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowImpl.ts b/src/vs/platfo
  				if (this._win && !this._win.isVisible() && !this._win.isMinimized()) {
  					this._win.show();
 diff --git a/src/vs/platform/windows/electron-main/windows.ts b/src/vs/platform/windows/electron-main/windows.ts
+index fed0318cc1c..adf34513156 100644
 --- a/src/vs/platform/windows/electron-main/windows.ts
 +++ b/src/vs/platform/windows/electron-main/windows.ts
 @@ -6,6 +6,7 @@
@@ -7215,7 +7386,7 @@ diff --git a/src/vs/platform/windows/electron-main/windows.ts b/src/vs/platform/
  import { join } from '../../../base/common/path.js';
  import { IProcessEnvironment, isLinux, isMacintosh, isWindows } from '../../../base/common/platform.js';
  import { URI } from '../../../base/common/uri.js';
-@@ -19,6 +20,10 @@
+@@ -19,6 +20,10 @@ import { IProductService } from '../../product/common/productService.js';
  import { IThemeMainService } from '../../theme/electron-main/themeMainService.js';
  import { AgentsWindowOpenSource, IAgentsWindowDraft, IOpenEmptyWindowOptions, IWindowOpenable, IWindowSettings, TitlebarStyle, WindowMinimumSize, hasNativeTitlebar, useNativeFullScreen, useWindowControlsOverlay, zoomLevelToZoomFactor } from '../../window/common/window.js';
  import { ICodeWindow, IWindowState, WindowMode, defaultWindowState } from '../../window/electron-main/window.js';
@@ -7226,11 +7397,11 @@ diff --git a/src/vs/platform/windows/electron-main/windows.ts b/src/vs/platform/
  
  export const IWindowsMainService = createDecorator<IWindowsMainService>('windowsMainService');
  
-@@ -40,6 +45,12 @@
+@@ -40,6 +45,12 @@ export interface IWindowsMainService {
  	openEmptyWindow(openConfig: IOpenEmptyConfiguration, options?: IOpenEmptyWindowOptions): Promise<ICodeWindow[]>;
  	openExtensionDevelopmentHostWindow(extensionDevelopmentPath: string[], openConfig: IOpenConfiguration): Promise<ICodeWindow[]>;
  	openExistingWindow(window: ICodeWindow, openConfig: IOpenConfiguration): void;
-+	openEmbeddedWindow(hostId: number, descriptor: TileDescriptor, token?: CancellationToken): Promise<TileWorkbenchView>;
++	openEmbeddedWindow(hostId: number, descriptor: TileDescriptor, token?: CancellationToken, options?: { readonly projectTransferPending?: boolean }): Promise<TileWorkbenchView>;
 +	cleanupEmbeddedWindow(tile: TileWorkbenchView): Promise<boolean>;
 +	getTileBackups(): ITileBackupRecoveryInfo[];
 +	createMultiplexerWindow(hostId: number): MultiplexerWindow;
@@ -7239,7 +7410,7 @@ diff --git a/src/vs/platform/windows/electron-main/windows.ts b/src/vs/platform/
  
  	openAgentsWindow(openConfig: IOpenConfiguration, folderUri?: URI, reveal?: URI | 'new', source?: AgentsWindowOpenSource, folderUriIsDefault?: boolean, draft?: IAgentsWindowDraft, onboardingSessionResource?: URI): Promise<ICodeWindow[]>;
  
-@@ -89,6 +100,8 @@
+@@ -89,6 +100,8 @@ export const enum OpenContext {
  export interface IBaseOpenConfiguration {
  	readonly context: OpenContext;
  	readonly contextWindowId?: number;
@@ -7248,7 +7419,7 @@ diff --git a/src/vs/platform/windows/electron-main/windows.ts b/src/vs/platform/
  }
  
  export interface IOpenConfiguration extends IBaseOpenConfiguration {
-@@ -98,6 +111,10 @@
+@@ -98,6 +111,10 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
  	readonly waitMarkerFileURI?: URI;
  	readonly preferNewWindow?: boolean;
  	readonly forceNewWindow?: boolean;
@@ -7260,9 +7431,10 @@ diff --git a/src/vs/platform/windows/electron-main/windows.ts b/src/vs/platform/
  	readonly forceReuseWindow?: boolean;
  	readonly forceEmpty?: boolean;
 diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/vs/platform/windows/electron-main/windowsMainService.ts
+index 52a7cb59a1e..40794b7bff2 100644
 --- a/src/vs/platform/windows/electron-main/windowsMainService.ts
 +++ b/src/vs/platform/windows/electron-main/windowsMainService.ts
-@@ -9,12 +9,13 @@
+@@ -9,12 +9,13 @@ import { addUNCHostToAllowlist } from '../../../base/node/unc.js';
  import { hostname, release, arch } from 'os';
  import { coalesce, distinct } from '../../../base/common/arrays.js';
  import { CancellationToken } from '../../../base/common/cancellation.js';
@@ -7277,7 +7449,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  import { basename, join, normalize, posix } from '../../../base/common/path.js';
  import { getMarks, mark } from '../../../base/common/performance.js';
  import { IProcessEnvironment, isMacintosh, isWindows, OS } from '../../../base/common/platform.js';
-@@ -24,7 +25,7 @@
+@@ -24,7 +25,7 @@ import { assertReturnsDefined } from '../../../base/common/types.js';
  import { URI } from '../../../base/common/uri.js';
  import { getNLSLanguage, getNLSMessages, localize } from '../../../nls.js';
  import { IBackupMainService } from '../../backup/electron-main/backup.js';
@@ -7286,7 +7458,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  import { IConfigurationService } from '../../configuration/common/configuration.js';
  import { IDialogMainService } from '../../dialogs/electron-main/dialogMainService.js';
  import { NativeParsedArgs } from '../../environment/common/argv.js';
-@@ -60,6 +61,9 @@
+@@ -60,6 +61,9 @@ import { ICSSDevelopmentService } from '../../cssDev/node/cssDevService.js';
  import { ResourceSet } from '../../../base/common/map.js';
  import { VSBuffer } from '../../../base/common/buffer.js';
  import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent } from './agentsWindow.js';
@@ -7296,7 +7468,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  
  //#region Helper Interfaces
  
-@@ -68,6 +72,8 @@
+@@ -68,6 +72,8 @@ type RestoreWindowsSetting = 'preserve' | 'all' | 'folders' | 'one' | 'none';
  interface IOpenBrowserWindowOptions {
  	readonly userEnv?: IProcessEnvironment;
  	readonly cli?: NativeParsedArgs;
@@ -7305,7 +7477,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  
  	readonly workspace?: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier;
  
-@@ -211,6 +217,9 @@
+@@ -211,6 +217,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	readonly onDidTriggerSystemContextMenu = this._onDidTriggerSystemContextMenu.event;
  
  	private readonly windows = new Map<number, ICodeWindow>();
@@ -7315,7 +7487,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  
  	private readonly windowsStateHandler: WindowsStateHandler;
  
-@@ -423,7 +432,7 @@
+@@ -423,7 +432,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		this.logService.trace(`windowsManager#open used window count ${usedWindows.length} (workspacesToOpen: ${workspacesToOpen.length}, foldersToOpen: ${foldersToOpen.length}, emptyToRestore: ${emptyWindowsWithBackupsToRestore.length}, maybeOpenEmptyWindow: ${maybeOpenEmptyWindow})`);
  
  		// Make sure to pass focus to the most relevant of the windows if we open multiple
@@ -7324,7 +7496,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  
  			// 1.) focus window we opened files in always with highest priority
  			if (filesOpenedInWindow) {
-@@ -625,6 +634,7 @@
+@@ -625,6 +634,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  				addUsedWindow(await this.openInBrowserWindow({
  					userEnv: openConfig.userEnv,
  					cli: openConfig.cli,
@@ -7332,7 +7504,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  					initialStartup: openConfig.initialStartup,
  					filesToOpen,
  					forceNewWindow: true,
-@@ -641,7 +651,7 @@
+@@ -641,7 +651,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		if (allWorkspacesToOpen.length > 0) {
  
  			// Check for existing instances
@@ -7341,7 +7513,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  			if (windowsOnWorkspace.length > 0) {
  				const windowOnWorkspace = windowsOnWorkspace[0];
  				const filesToOpenInWindow = isEqualAuthority(filesToOpen?.remoteAuthority, windowOnWorkspace.remoteAuthority) ? filesToOpen : undefined;
-@@ -673,7 +683,7 @@
+@@ -673,7 +683,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		if (allFoldersToOpen.length > 0) {
  
  			// Check for existing instances
@@ -7350,7 +7522,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  			if (windowsOnFolderPath.length > 0) {
  				const windowOnFolderPath = windowsOnFolderPath[0];
  				const filesToOpenInWindow = isEqualAuthority(filesToOpen?.remoteAuthority, windowOnFolderPath.remoteAuthority) ? filesToOpen : undefined;
-@@ -701,7 +711,7 @@
+@@ -701,7 +711,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		}
  
  		// Handle empty to restore
@@ -7359,7 +7531,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  		if (allEmptyToRestore.length > 0) {
  			for (const emptyWindowBackupInfo of allEmptyToRestore) {
  				const remoteAuthority = emptyWindowBackupInfo.remoteAuthority;
-@@ -787,6 +797,7 @@
+@@ -787,6 +797,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		return this.openInBrowserWindow({
  			userEnv: openConfig.userEnv,
  			cli: openConfig.cli,
@@ -7367,7 +7539,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  			initialStartup: openConfig.initialStartup,
  			remoteAuthority,
  			forceNewWindow: resolved.forceNewWindow,
-@@ -812,6 +823,8 @@
+@@ -812,6 +823,8 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			workspace: folderOrWorkspace.workspace,
  			userEnv: openConfig.userEnv,
  			cli: openConfig.cli,
@@ -7376,7 +7548,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  			initialStartup: openConfig.initialStartup,
  			remoteAuthority: folderOrWorkspace.remoteAuthority,
  			forceNewWindow,
-@@ -1361,6 +1374,9 @@
+@@ -1361,6 +1374,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	private shouldOpenNewWindow(openConfig: IOpenConfiguration): { openFolderInNewWindow: boolean; openFilesInNewWindow: boolean } {
@@ -7386,7 +7558,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  
  		// let the user settings override how folders are open in a new window or same window unless we are forced
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
-@@ -1509,6 +1525,140 @@
+@@ -1509,6 +1525,141 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		return this.open(openArgs);
  	}
  
@@ -7412,7 +7584,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
 +		return multiplexer;
 +	}
 +
-+	async openEmbeddedWindow(hostId: number, descriptor: TileDescriptor, token: CancellationToken = CancellationToken.None): Promise<TileWorkbenchView> {
++	async openEmbeddedWindow(hostId: number, descriptor: TileDescriptor, token: CancellationToken = CancellationToken.None, options?: { readonly projectTransferPending?: boolean }): Promise<TileWorkbenchView> {
 +		if (this.multiplexers.get(hostId)?.isUnloading) { throw new Error('The multiplexer is unloading'); }
 +		if (!/^[a-zA-Z0-9-]{1,80}$/.test(descriptor.id)) {
 +			throw new Error('Invalid tile identity');
@@ -7458,6 +7630,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
 +			filesToWait: undefined,
 +			isInitialStartup: false,
 +			isSessionsWindow: false,
++			projectTransferPending: options?.projectTransferPending,
 +			multiplexerTile: { schemaVersion: 1, tileId: descriptor.id, runtimeId: descriptor.runtimeTarget.id, hostWindowId: hostId, content: descriptor.content }
 +		};
 +		const tile: TileWorkbenchView = new TileWorkbenchView(
@@ -7527,7 +7700,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  	private async openInBrowserWindow(options: IOpenBrowserWindowOptions): Promise<ICodeWindow> {
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
  
-@@ -1520,7 +1670,10 @@
+@@ -1520,7 +1671,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		let window: ICodeWindow | undefined;
  		if (!options.forceNewWindow && !options.forceNewTabbedWindow) {
  			window = options.windowToUse || (lastActiveWindow?.config?.isSessionsWindow ? undefined : lastActiveWindow);
@@ -7539,7 +7712,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  				window.focus();
  			}
  		}
-@@ -1541,6 +1694,7 @@
+@@ -1541,6 +1695,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			windowId: -1,	// Will be filled in by the window once loaded later
  
  			mainPid: process.pid,
@@ -7547,7 +7720,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  
  			appRoot: this.environmentMainService.appRoot,
  			execPath: process.execPath,
-@@ -1607,6 +1761,7 @@
+@@ -1607,6 +1762,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			mark('code/willCreateCodeWindow');
  			const createdWindow = window = this.instantiationService.createInstance(CodeWindow, {
  				state,
@@ -7555,7 +7728,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  				extensionDevelopmentPath: configuration.extensionDevelopmentPath,
  				isExtensionTestHost: !!configuration.extensionTestsPath,
  				isSessionsWindow: configuration.isSessionsWindow
-@@ -1689,13 +1844,20 @@
+@@ -1689,13 +1845,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	private async doOpenInBrowserWindow(window: ICodeWindow, configuration: INativeWindowConfiguration, options: IOpenBrowserWindowOptions, defaultProfile: IUserDataProfile): Promise<void> {
@@ -7577,7 +7750,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  				configuration.backupPath = this.backupMainService.registerWorkspaceBackup({
  					workspace: configuration.workspace,
  					remoteAuthority: configuration.remoteAuthority
-@@ -1726,14 +1888,13 @@
+@@ -1726,14 +1889,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		if (configuration.isSessionsWindow) {
  			configuration.profiles.profile = this.userDataProfilesMainService.profiles.find(p => p.isAgentsWindowProfile) ?? await this.userDataProfilesMainService.createAgentsWindowProfile();
  		} else {
@@ -7595,7 +7768,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  				await this.userDataProfilesMainService.setProfileForWorkspace(workspace, profile);
  			}
  		}
-@@ -1778,14 +1939,15 @@
+@@ -1778,14 +1940,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	getFocusedWindow(): ICodeWindow | undefined {
  		const window = BrowserWindow.getFocusedWindow();
  		if (window) {
@@ -7613,7 +7786,7 @@ diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/v
  	}
  
  	private getLastActiveWindowForAuthority(remoteAuthority: string | undefined): ICodeWindow | undefined {
-@@ -1827,10 +1989,18 @@
+@@ -1827,10 +1990,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	getWindowById(windowId: number): ICodeWindow | undefined {
@@ -11564,6 +11737,7 @@ diff --git a/src/vs/workbench/electron-browser/desktop.main.ts b/src/vs/workbenc
  	private applyWindowZoomLevel(configurationService: IConfigurationService) {
 diff --git a/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileActions.ts b/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileActions.ts
 new file mode 100644
+index 00000000000..d00bcab249d
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileActions.ts
 @@ -0,0 +1,151 @@
@@ -11687,7 +11861,7 @@ new file mode 100644
 +	try {
 +		const snapshot = await sendMultiplexerCommand({ type: 'snapshot' });
 +		if (!snapshot.tileId) { throw new Error('Select a source tile before transferring files'); }
-+		const destination = await quick.pick((snapshot.layout?.tiles ?? []).filter(tile => tile.id !== snapshot.tileId && snapshot.runtimes.some(runtime => runtime.tileId === tile.id && runtime.status === 'ready')).map(tile => ({ label: tile.runtimeTarget.label, description: tile.runtimeTarget.remoteAuthority ?? localize('transfer.local', "Local"), detail: tile.runtimeTarget.workspace.toString(), tileId: tile.id })), { title: localize('transfer.chooseRuntime', "{0}: choose destination runtime", action) });
++		const destination = await quick.pick((snapshot.layout?.tiles ?? []).filter(tile => !tile.ownerTileId && tile.id !== snapshot.tileId && snapshot.runtimes.some(runtime => runtime.tileId === tile.id && runtime.status === 'ready')).map(tile => ({ label: tile.runtimeTarget.label, description: tile.runtimeTarget.remoteAuthority ?? localize('transfer.local', "Local"), detail: tile.runtimeTarget.workspace.toString(), tileId: tile.id })), { title: localize('transfer.chooseRuntime', "{0}: choose destination runtime", action) });
 +		if (!destination) { return; }
 +		const operationId = generateUuid();
 +		const result = await progress.withProgress({ location: ProgressLocation.Notification, title: localize('transfer.progress', "{0} to {1}", action, destination.label), cancellable: true }, async reporter => {
@@ -11720,9 +11894,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileClient.ts b/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileClient.ts
 new file mode 100644
+index 00000000000..abc9829f174
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/crossRuntimeFileClient.ts
-@@ -0,0 +1,169 @@
+@@ -0,0 +1,176 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -11766,7 +11941,8 @@ new file mode 100644
 +			if (!session) { session = { queue: Promise.resolve(), closed: false, source: operationId.endsWith(':source') }; this.sessions.set(operationId, session); }
 +			const current = session;
 +			if (request.command === 'release') { current.closed = true; }
-+			current.queue = current.queue.then(async () => {
++			const isInteraction = request.command === 'pickSource' || request.command === 'pickDestination' || request.command === 'confirm' || request.command === 'refresh' || request.command === 'checkSource';
++			const run = async () => {
 +				try {
 +					const reply = await this.execute(current, request);
 +					ipcRenderer.send(CROSS_RUNTIME_FILE_REPLY, { operationId: envelope.operationId, requestId: envelope.requestId, reply });
@@ -11775,7 +11951,13 @@ new file mode 100644
 +				} finally {
 +					if (request.command === 'release') { this.sessions.delete(operationId); }
 +				}
-+			});
++			};
++			if (isInteraction) {
++				// Run user-paced dialogs out-of-band so an open picker never blocks file-handle release().
++				void run();
++			} else {
++				current.queue = current.queue.then(run);
++			}
 +		};
 +		ipcRenderer.on(CROSS_RUNTIME_FILE_REQUEST, listener);
 +		this._register(toDisposable(() => ipcRenderer.removeListener(CROSS_RUNTIME_FILE_REQUEST, listener)));
@@ -12407,6 +12589,7 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
 new file mode 100644
+index 00000000000..cc1c17c04f5
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
 @@ -0,0 +1,462 @@
@@ -12721,7 +12904,7 @@ new file mode 100644
 +			}
 +			await this.handoff.cancel();
 +			if (!this.handoff.pending) { this.inProgress = false; }
-+			return this.currentState();
++			return this.state ? this.currentState() : '';
 +		}
 +		if (request.phase === 'capture') {
 +			this.cancelled = false;
@@ -13510,9 +13693,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
 new file mode 100644
+index 00000000000..cb32e97f6f2
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,129 @@
+@@ -0,0 +1,132 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13552,12 +13736,15 @@ new file mode 100644
 +		// boolean dialog, and startup may have already enqueued a trust prompt.
 +		const dialogs = (dialogService as DialogService).model;
 +		let quickInputVisible = !!quickInputService.currentQuickInput;
++		let lastOverlaySurface: string | undefined;
 +		const updateOverlay = () => {
 +			const visible = dialogs.dialogs.length > 0 || quickInputVisible;
-+			if (visible === this.overlayVisible) { return; }
++			const surfaceId = visible ? this.layoutService.activeContainer.ownerDocument?.body?.dataset?.workingAreaSurface : undefined;
++			if (visible === this.overlayVisible && surfaceId === lastOverlaySurface) { return; }
 +			this.overlayVisible = visible;
++			lastOverlaySurface = surfaceId;
 +			mainWindow.document.body.classList.toggle('multiplexer-overlay', visible);
-+			ipcRenderer.send('vscode:multiplexerOverlay', visible);
++			ipcRenderer.send('vscode:multiplexerOverlay', surfaceId ? { visible, surfaceId } : visible);
 +			if (!visible) { this.lastChrome = ''; }
 +		};
 +		this._register(dialogs.onWillShowDialog(updateOverlay));
@@ -13824,9 +14011,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
+index 00000000000..9282b727a45
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,430 @@
+@@ -0,0 +1,437 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -14100,38 +14288,45 @@ new file mode 100644
 +		this.entries.set(tile.id, { part, lifetime, content: tile.content });
 +		this._register(lifetime);
 +		lifetime.add(part.onWillDispose(() => { this.entries.delete(tile.id); lifetime.dispose(); }));
-+		this.header(tile, auxiliary.window.document.body, lifetime);
-+		lifetime.add(installWorkingAreaDocking(auxiliary.window, this.client, this.notifications, () => ({ x: 0, y: 0, width: auxiliary.window.innerWidth, height: auxiliary.window.innerHeight }), () => tile.id, resource => this.nestResource(resource, part.activeGroup)));
-+		const pending = this.pendingInputs.get(tile.id);
-+		const terminal = this.pendingTerminals.get(tile.id);
-+		if (terminal) {
-+			await this.terminals.moveToEditor(terminal, part.activeGroup.id);
-+			const input = this.terminalEditors.getInputFromResource(terminal.resource);
-+			if (!part.activeGroup.contains(input, { strictEquals: true })) { throw new Error('The terminal did not transfer to its destination'); }
-+			this.pendingTerminals.delete(tile.id);
-+		} else if (pending) {
-+			const pane = pending.source.activeEditorPane;
-+			const viewState = pane instanceof ProjectAreaEditor ? pane.getChildViewState(pending.input) : pane?.getViewState();
-+			await part.activeGroup.openEditor(pending.input, { pinned: true, viewState });
-+			if (!part.activeGroup.contains(pending.input, { strictEquals: true })) { throw new Error('The live editor did not transfer to its destination'); }
-+			const area = pending.source.editors.find((editor): editor is ProjectAreaEditorInput => editor instanceof ProjectAreaEditorInput && editor.editors.includes(pending.input));
-+			if (area) { area.releaseMovedChild(pending.input, part.activeGroup.id); }
-+			else if (!pending.source.moveEditor(pending.input, part.activeGroup, { pinned: true })) { throw new Error('The source editor could not complete its transfer'); }
-+			this.pendingInputs.delete(tile.id);
-+		} else if (!part.groups.some(group => group.editors.length) && (!this.restoring.has(tile.id) || tile.content.kind === 'view')) {
-+			switch (tile.content.kind) {
-+				case 'file': await this.editors.openEditor({ resource: URI.revive(tile.content.resource), options: { pinned: true } }, part.activeGroup); break;
-+				case 'terminal': await this.terminals.createTerminal({ location: { viewColumn: editorGroupToColumn(this.groups, part.activeGroup) } }); break;
-+				case 'utility': {
-+					const input = this.instantiation.createInstance(ProjectAreaEditorInput);
-+					input.setStandaloneUtility(tile.content.utility);
-+					await part.activeGroup.openEditor(input, { pinned: true });
-+					break;
++		try {
++			this.header(tile, auxiliary.window.document.body, lifetime);
++			lifetime.add(installWorkingAreaDocking(auxiliary.window, this.client, this.notifications, () => ({ x: 0, y: 0, width: auxiliary.window.innerWidth, height: auxiliary.window.innerHeight }), () => tile.id, resource => this.nestResource(resource, part.activeGroup)));
++			const pending = this.pendingInputs.get(tile.id);
++			const terminal = this.pendingTerminals.get(tile.id);
++			if (terminal) {
++				await this.terminals.moveToEditor(terminal, part.activeGroup.id);
++				const input = this.terminalEditors.getInputFromResource(terminal.resource);
++				if (!part.activeGroup.contains(input, { strictEquals: true })) { throw new Error('The terminal did not transfer to its destination'); }
++				this.pendingTerminals.delete(tile.id);
++			} else if (pending) {
++				const pane = pending.source.activeEditorPane;
++				const viewState = pane instanceof ProjectAreaEditor ? pane.getChildViewState(pending.input) : pane?.getViewState();
++				await part.activeGroup.openEditor(pending.input, { pinned: true, viewState });
++				if (!part.activeGroup.contains(pending.input, { strictEquals: true })) { throw new Error('The live editor did not transfer to its destination'); }
++				const area = pending.source.editors.find((editor): editor is ProjectAreaEditorInput => editor instanceof ProjectAreaEditorInput && editor.editors.includes(pending.input));
++				if (area) { area.releaseMovedChild(pending.input, part.activeGroup.id); }
++				else if (!pending.source.moveEditor(pending.input, part.activeGroup, { pinned: true })) { throw new Error('The source editor could not complete its transfer'); }
++				this.pendingInputs.delete(tile.id);
++			} else if (!part.groups.some(group => group.editors.length) && (!this.restoring.has(tile.id) || tile.content.kind === 'view')) {
++				switch (tile.content.kind) {
++					case 'file': await this.editors.openEditor({ resource: URI.revive(tile.content.resource), options: { pinned: true } }, part.activeGroup); break;
++					case 'terminal': await this.terminals.createTerminal({ location: { viewColumn: editorGroupToColumn(this.groups, part.activeGroup) } }); break;
++					case 'utility': {
++						const input = this.instantiation.createInstance(ProjectAreaEditorInput);
++						input.setStandaloneUtility(tile.content.utility);
++						await part.activeGroup.openEditor(input, { pinned: true });
++						break;
++					}
++					case 'view': await this.mountView(tile, auxiliary.container, lifetime, part); break;
 +				}
-+				case 'view': await this.mountView(tile, auxiliary.container, lifetime, part); break;
 +			}
++			ipcRenderer.send('vscode:workingAreaSurfaceState', { tileId: tile.id, status: 'ready' });
++		} catch (error) {
++			this.entries.delete(tile.id);
++			lifetime.dispose();
++			part.close();
++			throw error;
 +		}
-+		ipcRenderer.send('vscode:workingAreaSurfaceState', { tileId: tile.id, status: 'ready' });
 +	}
 +
 +	private header(tile: LayoutTile, parent: HTMLElement, lifetime: DisposableStore): void {
@@ -15038,9 +15233,10 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalView.ts b/src/vs/
  			this._isInitialized = true;
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
 new file mode 100644
+index 00000000000..42611f8abf4
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,100 @@
+@@ -0,0 +1,112 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15140,4 +15336,16 @@ new file mode 100644
 +			assert.strictEqual(first.state.visible, true);
 +		});
 +	}
++
++	test('focusTile blocks hidden tile focus while an overlay is active', () => {
++		const { window, first, second, overlay } = fixture();
++		let focused = false;
++		(first.contents as unknown as { focus: () => void }).focus = () => { focused = true; };
++		overlay(second.contents, true);
++		window.focusTile('first');
++		assert.strictEqual(focused, false);
++		overlay(second.contents, false);
++		window.focusTile('first');
++		assert.strictEqual(focused, true);
++	});
 +});

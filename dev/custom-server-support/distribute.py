@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tarfile
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,6 +25,10 @@ DIST = META["serverDistribution"]
 OUTPUT = ROOT / "assets" / f"vscodium-{META['version']}.vsix"
 
 
+REQUIRED_SSH_VERSION = DIST.get("requiredSshExtensionVersion", "0.6.2")
+CLI_INSTALL_TIMEOUT_SECONDS = 180
+
+
 def digest(file):
     value = hashlib.sha256()
     with Path(file).open("rb") as stream:
@@ -34,9 +39,17 @@ def digest(file):
 
 def atomic_json(file, value):
     file.parent.mkdir(parents=True, exist_ok=True)
-    temporary = file.with_suffix(file.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2) + "\n", encoding="utf-8")
-    temporary.replace(file)
+    fd, tmp_name = tempfile.mkstemp(prefix=file.name + ".", suffix=".tmp", dir=str(file.parent))
+    temporary = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(value, indent=2) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        temporary.replace(file)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
 
 
 def verify_archives():
@@ -49,8 +62,13 @@ def verify_archives():
             products = [m for m in tar.getmembers() if len(Path(m.name).parts) == 2 and Path(m.name).name == "product.json"]
             if len(products) != 1:
                 raise RuntimeError(f"Expected one top-level server product.json: {platform}")
-            product = json.load(tar.extractfile(products[0]))
-            if product["commit"] != DIST["commit"]:
+            if not products[0].isfile():
+                raise RuntimeError(f"Server product.json is not a regular readable file: {platform}")
+            extracted = tar.extractfile(products[0])
+            if extracted is None:
+                raise RuntimeError(f"Server product.json is not a regular readable file: {platform}")
+            product = json.load(extracted)
+            if product.get("commit") != DIST["commit"]:
                 raise RuntimeError(f"Wrong server source commit: {platform}")
 
 
@@ -75,16 +93,22 @@ def build():
         else:
             package.writestr(info, text)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    temporary = OUTPUT.with_suffix(".vsix.tmp")
-    with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as package:
-        add(package, "extension.vsixmanifest", text=manifest)
-        add(package, "[Content_Types].xml", text=types)
-        for name in ("package.json", "extension.cjs"):
-            add(package, "extension/" + name, source=HERE / name)
-        add(package, "extension/LICENSE.txt", source=ROOT / "LICENSE")
-        for platform, archive in DIST["archives"].items():
-            add(package, f"extension/servers/{DIST['commit']}/{platform}.tar.gz", source=ROOT / archive["source"], stored=True)
-    temporary.replace(OUTPUT)
+    fd, tmp_name = tempfile.mkstemp(prefix=OUTPUT.name + ".", suffix=".tmp", dir=str(OUTPUT.parent))
+    os.close(fd)
+    temporary = Path(tmp_name)
+    try:
+        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED) as package:
+            add(package, "extension.vsixmanifest", text=manifest)
+            add(package, "[Content_Types].xml", text=types)
+            for name in ("package.json", "extension.cjs"):
+                add(package, "extension/" + name, source=HERE / name)
+            add(package, "extension/LICENSE.txt", source=ROOT / "LICENSE")
+            for platform, archive in DIST["archives"].items():
+                add(package, f"extension/servers/{DIST['commit']}/{platform}.tar.gz", source=ROOT / archive["source"], stored=True)
+        temporary.replace(OUTPUT)
+    except Exception:
+        temporary.unlink(missing_ok=True)
+        raise
     print(f"Built {OUTPUT} ({OUTPUT.stat().st_size} bytes), sha256={digest(OUTPUT)}")
 
 
@@ -99,8 +123,8 @@ def install(editor):
     if not data.is_dir():
         raise RuntimeError("Only an existing portable editor is supported; refusing to alter a shared profile")
     extensions = data / "extensions"
-    if not list(extensions.glob("jeanp413.open-remote-ssh-0.6.2*")):
-        raise RuntimeError("Install Open Remote SSH 0.6.2 in this portable editor first")
+    if not list(extensions.glob(f"jeanp413.open-remote-ssh-{REQUIRED_SSH_VERSION}*")):
+        raise RuntimeError(f"Install Open Remote SSH {REQUIRED_SSH_VERSION} in this portable editor first")
     settings_file = data / "user-data/User/settings.json"
     # Deliberately refuse JSONC instead of rewriting comments or unrelated settings.
     original_settings = settings_file.read_bytes() if settings_file.exists() else None
@@ -111,20 +135,35 @@ def install(editor):
     existing = current.get("remote.SSH.serverInstallPath")
     if existing and existing != desired["serverInstallPath"]:
         raise RuntimeError("Existing host-specific server paths require review; no settings changed")
-    backup = data / f"user-data/User/globalStorage/{META['publisher']}.{META['name']}/settings-backup.json"
-    if not backup.exists() and any(current.get("remote.SSH." + key) != value for key, value in desired.items()):
-        previous = {key: {"present": "remote.SSH." + key in current, "value": current.get("remote.SSH." + key)} for key in desired}
-        atomic_json(backup, {"previous": previous, "applied": desired})
     env = dict(os.environ, ELECTRON_RUN_AS_NODE="1", VSCODE_CLI_ENCODING="utf8")
     for key in ("VSCODE_DEV", "VSCODE_IPC_HOOK_CLI", "NODE_OPTIONS"):
         env.pop(key, None)
-    executable = editor / "VSCodium - Insiders.exe"
-    subprocess.run([str(executable), str(app / "out/cli.js"), "--install-extension", str(OUTPUT), "--force", "--extensions-dir", str(extensions), "--user-data-dir", str(data / "user-data")], env=env, check=True, creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
+    executable = editor / ("VSCodium - Insiders.exe" if os.name == "nt" else "codium-insiders")
+    if not executable.is_file():
+        raise RuntimeError(f"Expected editor executable not found: {executable}")
+    subprocess.run(
+        [str(executable), str(app / "out/cli.js"), "--install-extension", str(OUTPUT), "--force", "--extensions-dir", str(extensions), "--user-data-dir", str(data / "user-data")],
+        env=env,
+        check=True,
+        timeout=CLI_INSTALL_TIMEOUT_SECONDS,
+        creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
+    )
     if (settings_file.read_bytes() if settings_file.exists() else None) != original_settings:
         raise RuntimeError("Settings changed during extension installation; companion installed but SSH settings were not overwritten")
-    for key, value in desired.items():
-        current["remote.SSH." + key] = value
-    atomic_json(settings_file, current)
+    backup = data / f"user-data/User/globalStorage/{META['publisher']}.{META['name']}/settings-backup.json"
+    wrote_backup = False
+    if not backup.exists() and any(current.get("remote.SSH." + key) != value for key, value in desired.items()):
+        previous = {key: {"present": "remote.SSH." + key in current, "value": current.get("remote.SSH." + key)} for key in desired}
+        atomic_json(backup, {"previous": previous, "applied": desired})
+        wrote_backup = True
+    try:
+        for key, value in desired.items():
+            current["remote.SSH." + key] = value
+        atomic_json(settings_file, current)
+    except Exception:
+        if wrote_backup:
+            backup.unlink(missing_ok=True)
+        raise
     print(f"Installed and configured {extension}; restore record: {backup}")
     print("Existing editor windows were not reloaded. Reconnect after reloading the Working Area window.")
 
@@ -145,7 +184,13 @@ def hub_client():
     def request(method, route, body=None):
         headers = {"Authorization": "Bearer " + key}
         if body is not None:
-            headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(OUTPUT.stat().st_size)})
+            if isinstance(body, (bytes, bytearray)):
+                length = len(body)
+            elif hasattr(body, "fileno"):
+                length = os.fstat(body.fileno()).st_size
+            else:
+                raise TypeError("Request body must be bytes or a file object")
+            headers.update({"Content-Type": "application/octet-stream", "Content-Length": str(length)})
         req = urllib.request.Request(url + route, data=body, method=method, headers=headers)
         return opener.open(req, timeout=180)
     return url, request
@@ -153,6 +198,7 @@ def hub_client():
 
 def publish():
     url, request = hub_client()
+    output_sha = digest(OUTPUT)
     try:
         with request("GET", "/downloads/vscodium.json") as response:
             old = json.load(response)
@@ -165,20 +211,20 @@ def publish():
         raise RuntimeError("Publishing would prune remote releases; refusing destructive retention")
     for file in old["files"].values():
         if file["name"] == OUTPUT.name:
-            if file["sha256"] == digest(OUTPUT):
+            if file["sha256"] == output_sha:
                 print("Identical package is already published")
                 return
             raise RuntimeError("Refusing to overwrite an existing published package")
     if META["version"] in versions:
         raise RuntimeError("Refusing to replace a retained historical release; inspect its files first")
     with OUTPUT.open("rb") as body:
-        with request("PUT", f"/api/releases/vscodium/{OUTPUT.name}?sha256={digest(OUTPUT)}", body) as response:
+        with request("PUT", f"/api/releases/vscodium/{OUTPUT.name}?sha256={output_sha}", body) as response:
             result = json.load(response)
     with request("GET", "/downloads/vscodium/" + OUTPUT.name) as response:
         actual = hashlib.sha256()
         for chunk in iter(lambda: response.read(1024 * 1024), b""):
             actual.update(chunk)
-    if actual.hexdigest() != digest(OUTPUT):
+    if actual.hexdigest() != output_sha:
         raise RuntimeError("Published download checksum mismatch")
     receipt = {"url": url + "/downloads/vscodium/" + OUTPUT.name, "sha256": actual.hexdigest(), "size": OUTPUT.stat().st_size, "pruned": result.get("pruned", [])}
     atomic_json(ROOT / "_review/server-distribution/publish-receipt.json", receipt)
