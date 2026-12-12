@@ -10,11 +10,13 @@
    - [Global menu workaround for KDE](#linux-kde-global-menu)
    - [Flatpak most common issues](#linux-flatpak-most-common-issues)
    - [Remote SSH doesn't work](#linux-remote-ssh)
+      - [Custom-build server downloads return HTTP 404](#custom-build-remote-ssh)
    - [The window doesn't show up](#linux-no-window)
 - [Windows](#windows)
    - [Group Policy Objects (GPOs) are ignored](#windows-gpo)
    - ["Open with VSCodium" missing from context menu](#windows-context-menu)
    - [Windows Defender flags the installer as malware](#windows-defender)
+- [Project Multiplexer](#project-multiplexer)
 
 ## <a id="linux"></a>Linux
 
@@ -183,7 +185,7 @@ Some users report Windows Defender detecting the VSCodium installer as `Cinjo` o
 - If Defender blocks the installer, add an exclusion for the downloaded file, run the install, then remove the exclusion.
 - You can also report the false positive directly to Microsoft via the [Windows Defender Security Intelligence submission portal](https://www.microsoft.com/en-us/wdsi/filesubmission).
 
-## Project Multiplexer
+## <a id="project-multiplexer"></a>Project Multiplexer
 
 - **Tile stays connecting or fails:** inspect its original error and resolver output. Manual **Retry** starts a fresh operation; restarting VSCodium does not repair authentication, trust or missing resolver/server prerequisites. Remote resolver extensions may perform internal retries in addition to the multiplexer’s three-attempt transient budget.
 - **SSH aliases use the same machine:** scheduling reads literal SSH configuration without executing `Match exec` or making discovery connections. Keep canonical `HostName` values consistent. Dynamic identity or DNS canonicalization is rejected rather than guessed.

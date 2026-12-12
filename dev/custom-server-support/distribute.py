@@ -59,7 +59,11 @@ def verify_archives():
             raise RuntimeError(f"Checksum mismatch: {file}")
         # Read identity without extracting executable files onto the build machine.
         with tarfile.open(file, "r:gz") as tar:
-            products = [m for m in tar.getmembers() if len(Path(m.name).parts) == 2 and Path(m.name).name == "product.json"]
+            products = []
+            for member in tar.getmembers():
+                clean_parts = [p for p in Path(member.name).parts if p not in (".", "")]
+                if len(clean_parts) in (1, 2) and clean_parts[-1] == "product.json":
+                    products.append(member)
             if len(products) != 1:
                 raise RuntimeError(f"Expected one top-level server product.json: {platform}")
             if not products[0].isfile():
@@ -231,15 +235,34 @@ def publish():
     print(json.dumps(receipt, indent=2))
 
 
+def publish_via_hub_script():
+    """Delegate VSIX publishing to scripts/publish_hub_release.py so --git-commit and multi-artifact guards stay unified."""
+    script = ROOT / "scripts/publish_hub_release.py"
+    cmd = [
+        sys.executable,
+        str(script),
+        "--vsix",
+        str(OUTPUT),
+        "--version",
+        str(META["version"]),
+        "--commit",
+        str(DIST["commit"]),
+    ]
+    subprocess.run(cmd, check=True, timeout=600)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", type=Path, metavar="PORTABLE_EDITOR")
-    parser.add_argument("--publish", action="store_true")
+    parser.add_argument("--publish", action="store_true", help="Publish VSIX via unified scripts/publish_hub_release.py (phub --git-commit)")
+    parser.add_argument("--publish-legacy-http", action="store_true", help="Legacy direct HTTPS PUT publisher")
     args = parser.parse_args()
     build()
     if args.install:
         install(args.install)
     if args.publish:
+        publish_via_hub_script()
+    elif args.publish_legacy_http:
         publish()
 
 

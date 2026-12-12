@@ -47,7 +47,7 @@ class PublishHubReleaseTests(unittest.TestCase):
             (assets / "vscodium-1.143.17954.vsix").write_bytes(b"vsix")
 
             found = pub.discover_assets(assets)
-            self.assertEqual(set(found.keys()), set(pub.ARTIFACT_SUFFIXES.keys()))
+            self.assertEqual(set(found.keys()), {"win32_x64_setup", "win32_x64", "linux_x64", "server_linux_x64"})
             self.assertTrue(found["win32_x64_setup"].name.endswith(".exe"))
             self.assertTrue(found["win32_x64"].name.endswith(".zip"))
             self.assertTrue(found["linux_x64"].name.endswith("VSCodium-linux-x64-1.143.17954.tar.gz"))
@@ -471,6 +471,24 @@ class PublishHubReleaseTests(unittest.TestCase):
                 self.assertIn(commit, cmd)
                 self.assertIn("--notes-url", cmd)
                 self.assertEqual(run_mock.call_args.kwargs.get("timeout"), pub.PHUB_PUBLISH_TIMEOUT_SECONDS)
+
+            # Unified --vsix staging produces vscodium-<X.Y.Z>.vsix
+            vsix = root / "companion.vsix"
+            vsix.write_bytes(b"PK\x03\x04vsix")
+            with mock.patch.object(pub, "check_git_upstream", return_value=("1234567890ab", 0)):
+                rc_vsix = pub.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--product-json",
+                        str(prod),
+                        "--vsix",
+                        str(vsix),
+                        "--dry-run",
+                        "--skip-git-fetch",
+                    ]
+                )
+                self.assertEqual(rc_vsix, 0)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,7 @@ ARTIFACT_SUFFIXES: dict[str, str] = {
     "win32_x64": "-win32-x64.zip",
     "linux_x64": "-linux-x64.tar.gz",
     "server_linux_x64": "-server-linux-x64.tar.gz",
+    "vsix": ".vsix",
 }
 
 DEFAULT_PRODUCT_JSON_CANDIDATES: tuple[str, ...] = (
@@ -508,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--win32-zip", type=Path, default=None, help="Windows x64 portable .zip path")
     parser.add_argument("--linux-tar", type=Path, default=None, help="Linux x64 desktop .tar.gz path")
     parser.add_argument("--server-linux-tar", type=Path, default=None, help="Linux x64 REH server .tar.gz path")
+    parser.add_argument("--vsix", type=Path, default=None, help="Companion offline-server .vsix path")
     parser.add_argument("--dry-run", action="store_true", help="Stage and validate locally without uploading")
     parser.add_argument(
         "--skip-git-fetch",
@@ -559,6 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         "win32_x64": args.win32_zip,
         "linux_x64": args.linux_tar,
         "server_linux_x64": args.server_linux_tar,
+        "vsix": args.vsix,
     }
     selected: dict[str, Path] = {k: v for k, v in explicit_map.items() if v is not None}
     if not selected:

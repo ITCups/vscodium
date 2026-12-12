@@ -8,7 +8,7 @@
 - **Owner safety instruction:** do not close, terminate, restart, reload or disrupt existing VSCodium instances; the owner is actively working in them. Ask first if any step requires them closed. Only explicitly task-created isolated fixture instances may be closed autonomously. This restriction also applies to installers/updaters and worker subprocesses.
 
 ## Paused checkpoint — 2026-12-01
-This is a historical recovery checkpoint, superseded by the completed phase table and Outcome below. Its unverified/uncommitted statements describe the pause on2026-12-01, not current implementation status. Later evidence records compilation, native/installed checks and integration commit38d3d53; do not resume or rebuild from this checkpoint merely because it remains preserved here.
+This is a historical recovery checkpoint, superseded by the completed phase table and Outcome below. Its unverified/uncommitted statements describe the pause on 2026-12-01, not current implementation status. Later evidence records compilation, native/installed checks and integration commit `38d3d53`; do not resume or rebuild from this checkpoint merely because it remains preserved here.
 
 
 - **Resume source:** actual nested `vscode/` working tree plus explicit 140-file baseline-relative `_review/working-area-integration-smoke/checkpoint-2026-12-01.patch`, SHA256 `4b00b01e7e5d90932468756eab8709ec8d307fe2097511d52cc9a26cb333afd5`. The tracked `patches/90-project-multiplexer.patch` is still the older feature patch; do not treat it as current or stage the entire nested repository. Unrelated user changes remain in place.
@@ -92,7 +92,7 @@ Workers own only their named repo/files, do not edit this plan or other repos, d
 
 Interactive comparison source: `_review/working-area-workflows/look.json` and sibling HTML/CSS/JS. Both show five projects at 3440×1440: shared active-project chrome and **Global project rail + local sidebars**. Parent inspected both actual surfaces, independent sibling file promotion/return, pointer/keyboard sash resize, cancellation, review Focus/Interact and report export. These simulate workflows, not native acceptance. Local file sandbox blocks embedded previews in this Chromium configuration; use the HTTP/private hosted page or its 1:1 links.
 
-Published [working-area workflows](https://pages.itcups-forge.ru/p/izt4-gMLYAdyTSmSPIlxMw/working-area-workflows/), v1, expires 2026-12-30, shared with nobody. Local source/capture/verification remain under `_review/working-area-workflows/`. This new private page replaced no existing page/version/service. Corrections publish a corrected retained version under the same URL; do not delete remote versions/data automatically. Withdrawals require an owner-authorized host action or configured expiry. Parent exercised report export with clearly marked smoke-only feedback, then reset it; no owner layout decision is inferred.
+Published working-area workflows look-page (`https://<redacted>/working-area-workflows/`), v1, expires 2026-12-30, shared with nobody. Local source/capture/verification remain under `_review/working-area-workflows/`. This new private page replaced no existing page/version/service. Corrections publish a corrected retained version under the same URL; do not delete remote versions/data automatically. Withdrawals require an owner-authorized host action or configured expiry. Parent exercised report export with clearly marked smoke-only feedback, then reset it; no owner layout decision is inferred.
 
 ## Verification and completion
 

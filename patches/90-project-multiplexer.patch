@@ -881,7 +881,7 @@ new file mode 100644
 +
 +export type TransferCloseRendererState = 'pending' | 'vetoed' | 'willEntered' | 'willCompleted' | 'failed';
 diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
-index f039180c9d1..8b252c43d20 100644
+index f039180c9d1..3b4c85f2673 100644
 --- a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 +++ b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 @@ -5,9 +5,9 @@
@@ -922,13 +922,13 @@ index f039180c9d1..8b252c43d20 100644
  	private pendingWillShutdownPromise: Promise<void> | undefined = undefined;
  
  	private readonly mapWindowIdToPendingUnload = new Map<number, Promise<boolean>>();
-+	private readonly transferCloses = new Map<string, { record: TransferCloseRecord; window: ICodeWindow; request(): void }>();
++	private readonly transferCloses = new Map<string, { record: TransferCloseRecord; window?: ICodeWindow; request?: () => void }>();
 +	private readonly transferCloseByWindow = new Map<number, string>();
 +	private readonly approvedTransferUnloads = new Set<number>();
  
  	private readonly phaseWhen = new Map<LifecycleMainPhase, Barrier>();
  
-@@ -514,7 +525,136 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
+@@ -514,7 +525,147 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  		}
  	}
  
@@ -939,13 +939,18 @@ index f039180c9d1..8b252c43d20 100644
 +	async closeForTransfer(window: ICodeWindow, operationId: string, verifyDestination?: () => Promise<void>): Promise<TransferCloseState> {
 +		const existing = this.transferCloses.get(operationId);
 +		if (existing) {
-+			if (existing.window !== window) { throw new Error('Transfer close belongs to another native window'); }
-+			if (existing.record.snapshot.state === 'pending') { existing.request(); }
++			if (existing.window && existing.window !== window) { throw new Error('Transfer close belongs to another native window'); }
++			if (existing.record.snapshot.state === 'pending') { existing.request?.(); }
 +			await raceTimeout(existing.record.whenSettled, 30000);
 +			return existing.record.snapshot;
 +		}
 +		const record = new TransferCloseRecord(operationId, window.id);
-+		const scope = this._register(new DisposableStore());
++		const scope = new DisposableStore();
++		this._store.add(scope);
++		const disposeScope = () => {
++			scope.dispose();
++			this._store.delete(scope);
++		};
 +		let prepared = false;
 +		let closeRequested = false;
 +		let checkingDestination = false;
@@ -969,18 +974,24 @@ index f039180c9d1..8b252c43d20 100644
 +				record.acceptRenderer('vetoed');
 +				window.cancelUnload();
 +				release();
-+				scope.dispose();
++				disposeScope();
 +			}).finally(() => { checkingDestination = false; });
 +		};
-+		this.transferCloses.set(operationId, { record, window, request });
++		const entry: { record: TransferCloseRecord; window?: ICodeWindow; request?: () => void } = { record, window, request };
++		this.transferCloses.set(operationId, entry);
++		void record.whenSettled.then(() => {
++			// Release strong references to closed windows/closures once settled while keeping snapshot queryable.
++			entry.window = undefined;
++			entry.request = undefined;
++		});
 +		if (this.transferCloseByWindow.has(window.id) || this.mapWindowIdToPendingUnload.has(window.id) || window.getUnloadParticipants().length) {
 +			record.fail('Project transfer close requires one idle owning runtime; independent child runtimes are not supported');
-+			scope.dispose();
++			disposeScope();
 +			return record.snapshot;
 +		}
 +		if (!window.isReady || !contents || contents.isDestroyed() || contents.isCrashed()) {
 +			record.fail('Source renderer is unavailable');
-+			scope.dispose();
++			disposeScope();
 +			return record.snapshot;
 +		}
 +		this.transferCloseByWindow.set(window.id, operationId);
@@ -988,9 +999,9 @@ index f039180c9d1..8b252c43d20 100644
 +			if (this.transferCloseByWindow.get(window.id) === operationId) { this.transferCloseByWindow.delete(window.id); }
 +			this.approvedTransferUnloads.delete(window.id);
 +		};
-+		scope.add(window.onDidClose(() => { record.observeClosed(); release(); scope.dispose(); }));
-+		scope.add(window.onDidDestroy(() => { record.fail('Source renderer exited; preserve the surviving transfer owner'); release(); scope.dispose(); }));
-+		scope.add(window.onWillLoad(() => { record.fail('Source renderer generation changed during transfer close'); release(); scope.dispose(); }));
++		scope.add(window.onDidClose(() => { record.observeClosed(); release(); disposeScope(); }));
++		scope.add(window.onDidDestroy(() => { record.fail('Source renderer exited; preserve the surviving transfer owner'); release(); disposeScope(); }));
++		scope.add(window.onWillLoad(() => { record.fail('Source renderer generation changed during transfer close'); release(); disposeScope(); }));
 +		const isCurrentGateRequest = (event: electron.IpcMainInvokeEvent, requestedOperationId: unknown): boolean =>
 +			!scope.isDisposed && prepared && requestedOperationId === operationId &&
 +			this.transferCloses.get(operationId)?.record === record && this.transferCloseByWindow.get(window.id) === operationId &&
@@ -1017,11 +1028,11 @@ index f039180c9d1..8b252c43d20 100644
 +				window.cancelUnload();
 +				this.handleWindowUnloadVeto(true);
 +				release();
-+				scope.dispose();
++				disposeScope();
 +			} else if (record.snapshot.state === 'failed') {
 +				if (!record.snapshot.willEntered) { window.cancelUnload(); }
 +				release();
-+				scope.dispose();
++				disposeScope();
 +			} else if (record.willCompleted && record.snapshot.state === 'pending' && !closeRequested) {
 +				closeRequested = true;
 +				window.commitUnload();
@@ -1041,7 +1052,7 @@ index f039180c9d1..8b252c43d20 100644
 +					record.acceptRenderer('vetoed');
 +					window.cancelUnload();
 +					release();
-+					scope.dispose();
++					disposeScope();
 +					return;
 +				}
 +				prepared = true;
@@ -1050,7 +1061,7 @@ index f039180c9d1..8b252c43d20 100644
 +				record.fail(String(error));
 +				window.cancelUnload();
 +				release();
-+				scope.dispose();
++				disposeScope();
 +			}
 +		})();
 +		// A timeout returns queryable pending state. It never cancels a renderer
@@ -1065,7 +1076,7 @@ index f039180c9d1..8b252c43d20 100644
  
  		// Ensure there is only 1 unload running at the same time
  		const pendingUnloadPromise = this.mapWindowIdToPendingUnload.get(window.id);
-@@ -533,24 +673,30 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
+@@ -533,24 +684,30 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  
  	private async doUnload(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */> {
  
@@ -1111,7 +1122,7 @@ index f039180c9d1..8b252c43d20 100644
  
  		return false;
  	}
-@@ -578,41 +724,47 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
+@@ -578,41 +735,47 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  	}
  
  	private onBeforeUnloadWindowInRenderer(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */> {
@@ -2271,10 +2282,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts b/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts
 new file mode 100644
-index 00000000000..9b9260489f0
+index 00000000000..82d66a26865
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts
-@@ -0,0 +1,274 @@
+@@ -0,0 +1,280 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -2293,7 +2304,7 @@ index 00000000000..9b9260489f0
 +import { CROSS_RUNTIME_FILE_CHUNK_SIZE, CROSS_RUNTIME_FILE_REPLY, CROSS_RUNTIME_FILE_REQUEST, isTransferUri, type CrossRuntimeFileConfirmation, type CrossRuntimeFileReceipt, type CrossRuntimeFileRequest, type CrossRuntimeFileResult, type FileReply, type FileReplyEnvelope, type FileRpc } from '../common/crossRuntimeFiles.js';
 +import type { TileWorkbenchView } from './tileWorkbenchView.js';
 +
-+export interface CrossRuntimeEndpoint { call(request: FileRpc): Promise<FileReply> }
++export interface CrossRuntimeEndpoint { call(request: FileRpc, token?: CancellationToken): Promise<FileReply> }
 +export type ConfirmCrossRuntimeFile = (confirmation: CrossRuntimeFileConfirmation) => Promise<boolean>;
 +export type PersistCrossRuntimeFileReceipt = (receipt: CrossRuntimeFileReceipt) => Promise<void>;
 +
@@ -2317,10 +2328,16 @@ index 00000000000..9b9260489f0
 +				if (output && target) { await output.call({ command: 'mkdir', uri: target }); }
 +				return;
 +			}
-+			await endpoint.call({ command: 'openRead', uri });
-+			if (output && target) { await output.call({ command: 'openWrite', uri: target }); }
 +			const hash = createHash('sha256');
++			let readOpen = false;
++			let writeOpen = false;
 +			try {
++				await endpoint.call({ command: 'openRead', uri });
++				readOpen = true;
++				if (output && target) {
++					await output.call({ command: 'openWrite', uri: target });
++					writeOpen = true;
++				}
 +				while (true) {
 +					check();
 +					const chunk = (await endpoint.call({ command: 'read' })).bytes;
@@ -2334,8 +2351,8 @@ index 00000000000..9b9260489f0
 +					hash.update(chunk);
 +				}
 +			} finally {
-+				await endpoint.call({ command: 'close' });
-+				if (output) { await output.call({ command: 'close' }); }
++				if (readOpen) { await endpoint.call({ command: 'close' }, CancellationToken.None); }
++				if (writeOpen && output) { await output.call({ command: 'close' }, CancellationToken.None); }
 +			}
 +			treeHash.update(hash.digest('hex'));
 +		};
@@ -2643,10 +2660,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
-index 00000000000..61f5a3b7038
+index 00000000000..0ee63a5a258
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,817 @@
+@@ -0,0 +1,823 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -3203,6 +3220,7 @@ index 00000000000..61f5a3b7038
 +				await this.combinations.request(destination, 'settleDestination', operation.backup.state, context);
 +				operation.backup.phase = 'closed';
 +				await this.projectJournal.persist(operation.backup);
++				this.projectOperations.delete(command.operationId);
 +				return { ...snapshot(), projectTransfer: { operationId: command.operationId, status: 'closed', message: 'Source close observed; destination owns the verified terminal processes. Protected editor backup retained.' } };
 +			}
 +			if (close.state === 'vetoed') { return { ...snapshot(), projectTransfer: await this.recoverProject(command.operationId) }; }
@@ -3251,11 +3269,13 @@ index 00000000000..61f5a3b7038
 +			await request(destination, 'settleDestination');
 +			backup.phase = 'closed';
 +			await this.projectJournal.persist(backup);
++			this.projectOperations.delete(operationId);
 +			return { operationId, status: 'closed', message: 'Unavailable source was not rebound. The surviving destination owns the verified original terminal processes; protected unsaved text remains retained.' };
 +		}
 +		if (close?.state === 'closed' && destination) {
 +			await request(destination, 'settleDestination');
 +			backup.phase = 'closed';
++			this.projectOperations.delete(operationId);
 +		} else {
 +			if (close?.willEntered || close?.state === 'pending') { return { operationId, status: 'pending', message: 'Native shutdown is pending; its outcome cannot be inferred from a missing reply. Terminal holds and editor backups remain retained.' }; }
 +			if (!source.isReady || source.getWebContents()?.isDestroyed() || source.getWebContents()?.isCrashed()) { throw new Error('Source is unavailable; destination remains the live owner under its native hold. Recovery backup retained.'); }
@@ -3268,6 +3288,7 @@ index 00000000000..61f5a3b7038
 +				}
 +				backup.phase = 'rolledBack';
 +				await this.projectJournal.persist(backup);
++				this.projectOperations.delete(operationId);
 +				return { operationId, status: 'cancelled', message: 'Preparation cancelled before terminal leases; original project retained.' };
 +			}
 +			if (destination && destinationLive) {
@@ -3371,7 +3392,7 @@ index 00000000000..61f5a3b7038
 +			}
 +			for (const [tileId, operation] of session.operations) {
 +				if (!layout?.tiles.some(tile => tile.id === tileId)) {
-+					operation.dispose(); session.operations.delete(tileId); session.states.delete(tileId); session.transfers.clearTile(tileId);
++					operation.dispose(); session.operations.delete(tileId); session.states.delete(tileId); session.transfers.clearTile(tileId); this.pendingResourceLaunches.delete(tileId);
 +				}
 +			}
 +			this.broadcast(session);
@@ -3410,9 +3431,11 @@ index 00000000000..61f5a3b7038
 +			}));
 +			try {
 +				if (token.isCancellationRequested) { throw new CancellationError(); }
-+				const result = await raceCancellationError(tile.whenStarted, token);
++				const result = await raceTimeout(raceCancellationError(tile.whenStarted, token), 120000);
++				if (!result) { throw new ProjectRestoreError('transient', new Error('Tile startup timed out')); }
 +				if (!result.ready) { throw new ProjectRestoreError(result.category, new Error(result.message)); }
-+				await raceCancellationError(tile.ready(), token);
++				const ready = await raceTimeout(raceCancellationError(tile.ready(), token).then(() => true), 120000);
++				if (!ready) { throw new ProjectRestoreError('transient', new Error('Tile workbench readiness timed out')); }
 +			} catch (error) {
 +				// A committed shell reload owns this adapter now; an older startup
 +				// completion must not unload or destroy the replacement renderer.
@@ -3899,10 +3922,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts b/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts
 new file mode 100644
-index 00000000000..d74b7f7a282
+index 00000000000..45db4473087
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/projectCombinationJournal.ts
-@@ -0,0 +1,94 @@
+@@ -0,0 +1,120 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -3967,6 +3990,32 @@ index 00000000000..d74b7f7a282
 +				const directory = await fs.open(path, 'r');
 +				try { await directory.sync(); } finally { await directory.close(); }
 +			}
++		}
++		if (sanitized.phase === 'closed' || sanitized.phase === 'rolledBack') {
++			await this.pruneSettled().catch(() => undefined);
++		}
++	}
++	/** Bound disk retention of settled backups while never touching active/recoveryRequired checkpoints. */
++	async pruneSettled(maxSettled = 20): Promise<void> {
++		let names: string[];
++		try { names = await fs.readdir(this.directory); }
++		catch { return; }
++		const settled: { path: string; mtimeMs: number }[] = [];
++		for (const name of names) {
++			if (!name.endsWith('.json')) { continue; }
++			const full = join(this.directory, name);
++			try {
++				const value = JSON.parse(await fs.readFile(full, 'utf8')) as ProjectCombinationBackup;
++				if (value?.phase === 'closed' || value?.phase === 'rolledBack') {
++					const stat = await fs.stat(full);
++					settled.push({ path: full, mtimeMs: stat.mtimeMs });
++				}
++			} catch { /* never delete unreadable files */ }
++		}
++		if (settled.length <= maxSettled) { return; }
++		settled.sort((a, b) => a.mtimeMs - b.mtimeMs);
++		for (const stale of settled.slice(0, settled.length - maxSettled)) {
++			await fs.unlink(stale.path).catch(() => undefined);
 +		}
 +	}
 +	async read(): Promise<readonly ProjectCombinationBackup[]> {
@@ -5229,10 +5278,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
 new file mode 100644
-index 00000000000..0002e1cd8a9
+index 00000000000..1fde5686b7e
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,83 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -5302,6 +5351,18 @@ index 00000000000..0002e1cd8a9
 +		assert.strictEqual(closedParsed.editors[0].text, 'dirty content');
 +		assert.strictEqual('token' in closedParsed.terminals[0].transfer, false);
 +		assert.strictEqual(closedParsed.terminals[0].transfer.phase, 'committed');
++	});
++	test('pruneSettled bounds settled backups while preserving active and recoveryRequired checkpoints', async () => {
++		const journal = new ProjectCombinationJournal(directory);
++		await journal.persist({ operationId: 'op-active', phase: 'recoveryRequired', state: '{"editors":["keep"]}' });
++		for (let i = 0; i < 4; i++) {
++			await journal.persist({ operationId: `op-closed-${i}`, phase: 'closed', state: '{}' });
++		}
++		await journal.pruneSettled(2);
++		const records = await journal.read();
++		const ids = records.map(r => r.operationId);
++		assert.ok(ids.includes('op-active'), 'recoveryRequired checkpoint must never be pruned');
++		assert.strictEqual(records.filter(r => r.phase === 'closed').length, 2);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectRestoreScheduler.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectRestoreScheduler.test.ts
@@ -10963,9 +11024,10 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts b/src
  			return false;
  		}
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts b/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
+index f560f283566..b46f2705d63 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
-@@ -20,6 +20,7 @@
+@@ -20,6 +20,7 @@ import { NaiveCwdDetectionCapability } from '../../../../platform/terminal/commo
  import { TerminalCapabilityStore } from '../../../../platform/terminal/common/capabilities/terminalCapabilityStore.js';
  import { FlowControlConstants, ITerminalLaunchResult, IProcessDataEvent, IProcessProperty, IProcessPropertyMap, IProcessReadyEvent, IReconnectionProperties, IShellLaunchConfig, ITerminalBackend, ITerminalChildProcess, ITerminalDimensions, ITerminalEnvironment, ITerminalLaunchError, ITerminalLogService, ITerminalProcessOptions, ProcessPropertyType, TerminalSettingId } from '../../../../platform/terminal/common/terminal.js';
  import { TerminalRecorder } from '../../../../platform/terminal/common/terminalRecorder.js';
@@ -10973,7 +11035,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  import { IWorkspaceContextService, IWorkspaceFolder } from '../../../../platform/workspace/common/workspace.js';
  import { EnvironmentVariableInfoChangesActive, EnvironmentVariableInfoStale } from './environmentVariableInfo.js';
  import { ITerminalConfigurationService, ITerminalInstanceService, ITerminalService } from './terminal.js';
-@@ -98,6 +99,7 @@
+@@ -98,6 +99,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  	private _ptyListenersAttached: boolean = false;
  	private _dataFilter: SeamlessRelaunchDataFilter;
  	private _processListeners?: IDisposable[];
@@ -10981,7 +11043,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  	private _isDisconnected: boolean = false;
  
  	private _processTraits: IProcessReadyEvent | undefined;
-@@ -164,7 +166,7 @@
+@@ -164,7 +166,7 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  		super();
  		this._cwdWorkspaceFolder = terminalEnvironment.getWorkspaceForTerminal(cwd, this._workspaceContextService, this._historyService);
  		this.ptyProcessReady = this._createPtyProcessReadyPromise();
@@ -10990,7 +11052,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  		this._dataFilter = this._register(this._instantiationService.createInstance(SeamlessRelaunchDataFilter));
  		this._register(this._dataFilter.onProcessData(ev => {
  			const data = (isString(ev) ? ev : ev.data);
-@@ -211,8 +213,12 @@
+@@ -211,8 +213,12 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  			// If the process was still connected this dispose came from
  			// within VS Code, not the process, so mark the process as
  			// killed by the user.
@@ -11005,7 +11067,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  			this._process = null;
  		}
  		if (this._processListeners) {
-@@ -235,7 +241,37 @@
+@@ -235,7 +241,37 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  	}
  
  	async detachFromProcess(forcePersist?: boolean): Promise<void> {
@@ -11044,7 +11106,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  		this._process = null;
  	}
  
-@@ -250,6 +286,9 @@
+@@ -250,6 +286,9 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  		this._dimensions.rows = rows;
  
  		let newProcess: ITerminalChildProcess | undefined;
@@ -11054,7 +11116,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  
  		if (shellLaunchConfig.customPtyImplementation) {
  			this._processType = ProcessType.PsuedoTerminal;
-@@ -288,10 +327,11 @@
+@@ -288,10 +327,11 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  				const env = await this._resolveEnvironment(backend, variableResolver, shellLaunchConfig);
  				const shouldPersist = ((this._configurationService.getValue(TaskSettingId.Reconnection) && shellLaunchConfig.reconnectionProperties) || !shellLaunchConfig.isFeatureTerminal) && this._terminalConfigurationService.config.enablePersistentSessions && !shellLaunchConfig.isTransient;
  				if (shellLaunchConfig.attachPersistentProcess) {
@@ -11067,7 +11129,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  						// Warn and just create a new terminal if attach failed for some reason
  						this._logService.warn(`Attach to process failed for terminal`, shellLaunchConfig.attachPersistentProcess);
  						shellLaunchConfig.attachPersistentProcess = undefined;
-@@ -338,10 +378,11 @@
+@@ -338,10 +378,11 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  			} else {
  				if (shellLaunchConfig.attachPersistentProcess) {
  					const { id, pid, findRevivedId } = shellLaunchConfig.attachPersistentProcess;
@@ -11080,7 +11142,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  						// Warn and just create a new terminal if attach failed for some reason
  						this._logService.warn(`Attach to process failed for terminal`, shellLaunchConfig.attachPersistentProcess);
  						shellLaunchConfig.attachPersistentProcess = undefined;
-@@ -358,7 +399,8 @@
+@@ -358,7 +399,8 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
  
  		// If the process was disposed during its creation, shut it down and return failure
  		if (this._isDisposed) {
@@ -11090,7 +11152,18 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalProcessManager.ts
  			return undefined;
  		}
  
-@@ -795,6 +837,16 @@
+@@ -372,6 +414,10 @@ export class TerminalProcessManager extends Disposable implements ITerminalProce
+ 			this.capabilities.add(TerminalCapability.NaiveCwdDetection, new NaiveCwdDetectionCapability(this._process));
+ 		}
+ 
++		if (shellLaunchConfig.isTransactionalAttach || this._transferProcess) {
++			this._dataFilter.detachProcess();
++			this._transferProcess = undefined;
++		}
+ 		this._dataFilter.newProcess(this._process, reset);
+ 
+ 		if (this._processListeners) {
+@@ -795,6 +841,16 @@ class SeamlessRelaunchDataFilter extends Disposable {
  		super();
  	}
  
@@ -11520,18 +11593,20 @@ diff --git a/src/vs/workbench/contrib/terminal/electron-browser/localTerminalBac
  
  	async listProcesses(): Promise<IProcessDetails[]> {
 diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts
+index f42e1e377ab..73f654acfab 100644
 --- a/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts
 +++ b/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts
-@@ -11,7 +11,7 @@
+@@ -11,7 +11,8 @@ import { URI } from '../../../../../base/common/uri.js';
  import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
  import { IConfigurationService, type IConfigurationChangeEvent } from '../../../../../platform/configuration/common/configuration.js';
  import { TestConfigurationService } from '../../../../../platform/configuration/test/common/testConfigurationService.js';
 -import { ITerminalChildProcess, TitleEventSource, type IProcessReadyEvent, type ITerminalBackend } from '../../../../../platform/terminal/common/terminal.js';
 +import { ITerminalChildProcess, TitleEventSource, type IProcessReadyEvent, type ITerminalBackend, type IShellLaunchConfig } from '../../../../../platform/terminal/common/terminal.js';
++import type { TerminalTransferAttachment } from '../../../../../platform/terminal/common/terminalTransfer.js';
  import { ITerminalInstanceService, ITerminalService } from '../../browser/terminal.js';
  import { TerminalProcessManager } from '../../browser/terminalProcessManager.js';
  import { IEnvironmentVariableService } from '../../common/environmentVariable.js';
-@@ -23,6 +23,8 @@
+@@ -23,6 +24,8 @@ function listenerCount(emitter: Emitter<unknown>): number {
  
  class TestTerminalChildProcess implements ITerminalChildProcess {
  	id: number = 0;
@@ -11540,17 +11615,20 @@ diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManag
  	private readonly _onProcessReady = new Emitter<IProcessReadyEvent>();
  	get capabilities() { return []; }
  	constructor(
-@@ -47,7 +49,8 @@
+@@ -47,7 +50,11 @@ class TestTerminalChildProcess implements ITerminalChildProcess {
  	onProcessTitleChanged = Event.None;
  	onProcessShellTypeChanged = Event.None;
  	async start(): Promise<undefined> { return undefined; }
 -	shutdown(immediate: boolean): void { }
 +	shutdown(immediate: boolean): void { this.shutdownCount++; }
 +	async detach(): Promise<void> { this.detachCount++; }
++	setTransferAttachment(_transfer: TerminalTransferAttachment | undefined): void { }
++	setTransferObserver(_enabled: boolean): void { }
++	async reattachForTransfer(_pid: number, transfer: TerminalTransferAttachment): Promise<TerminalTransferAttachment> { return transfer; }
  	input(data: string): void { }
  	sendSignal(signal: string): void { }
  	resize(cols: number, rows: number): void { }
-@@ -65,6 +68,8 @@
+@@ -65,6 +72,8 @@ class TestTerminalInstanceService implements Partial<ITerminalInstanceService> {
  	readonly revivedAttachArgs: [id: number, pid: number][] = [];
  	readonly createdProcesses: TestTerminalChildProcess[] = [];
  	refuseRevivedAttach = false;
@@ -11559,7 +11637,7 @@ diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManag
  	async getBackend() {
  		return {
  			onPtyHostExit: Event.None,
-@@ -91,6 +96,13 @@
+@@ -91,6 +100,13 @@ class TestTerminalInstanceService implements Partial<ITerminalInstanceService> {
  				this.revivedAttachArgs.push([id, pid]);
  				return this.refuseRevivedAttach ? undefined : new TestTerminalChildProcess(true);
  			},
@@ -11573,7 +11651,7 @@ diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManag
  			getLatency: () => Promise.resolve([]),
  			getShellEnvironment: () => Promise.resolve({})
  		} as unknown as ITerminalBackend;
-@@ -129,6 +141,41 @@
+@@ -129,6 +145,41 @@ suite('Workbench - TerminalProcessManager', () => {
  		manager = store.add(instantiationService.createInstance(TerminalProcessManager, 1, undefined, undefined, undefined));
  	});
  
@@ -12089,9 +12167,10 @@ index 00000000000..abc9829f174
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 new file mode 100644
+index 00000000000..21c1d0ce89a
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
-@@ -0,0 +1,414 @@
+@@ -0,0 +1,423 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12292,14 +12371,23 @@ new file mode 100644
 +				if (!value || typeof value !== 'object' || typeof value.requestId !== 'string') { throw new Error('Invalid working-area content launch'); }
 +				if (value.resourceUri) {
 +					const resource = URI.parse(value.resourceUri);
-+					const stat = await accessor.get(IFileService).stat(resource);
-+					if (stat.isDirectory) {
-+						await sendMultiplexerCommand({ type: 'launch', request: { version: 1, requestId: generateUuid(), targets: [{ workspaceUri: resource.toString(), ...(value.profileId ? { profileId: value.profileId } : {}) }], destination: value.destination ?? 'workingArea', focus: value.focus ?? 'activate', ...(value.agent ? { agent: value.agent } : {}) } });
-+						await sendMultiplexerCommand({ type: 'completeResourceLaunch', requestId: value.requestId, retain: false });
-+						return;
++					let completed = false;
++					try {
++						const stat = await accessor.get(IFileService).stat(resource);
++						if (stat.isDirectory) {
++							await sendMultiplexerCommand({ type: 'launch', request: { version: 1, requestId: generateUuid(), targets: [{ workspaceUri: resource.toString(), ...(value.profileId ? { profileId: value.profileId } : {}) }], destination: value.destination ?? 'workingArea', focus: value.focus ?? 'activate', ...(value.agent ? { agent: value.agent } : {}) } });
++							await sendMultiplexerCommand({ type: 'completeResourceLaunch', requestId: value.requestId, retain: false });
++							completed = true;
++							return;
++						}
++						await this.editors.openEditor({ resource, options: { pinned: true, preserveFocus: value.focus === 'preserve' } });
++						await sendMultiplexerCommand({ type: 'completeResourceLaunch', requestId: value.requestId, retain: true });
++						completed = true;
++					} finally {
++						if (!completed) {
++							await sendMultiplexerCommand({ type: 'completeResourceLaunch', requestId: value.requestId, retain: true }).catch(() => undefined);
++						}
 +					}
-+					await this.editors.openEditor({ resource, options: { pinned: true, preserveFocus: value.focus === 'preserve' } });
-+					await sendMultiplexerCommand({ type: 'completeResourceLaunch', requestId: value.requestId, retain: true });
 +				}
 +				if (value.agent) {
 +					if (!['omp', 'agy'].includes(value.agent.provider) || !['default', 'project'].includes(value.agent.location)) { throw new Error('Unsupported working-area agent launch'); }
@@ -12534,9 +12622,10 @@ new file mode 100644
 +.monaco-workbench .part.statusbar > .working-area-project-handle:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts
 new file mode 100644
+index 00000000000..0363d47232d
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,71 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12595,8 +12684,16 @@ new file mode 100644
 +	}
 +
 +	async command(command: MultiplexerCommand): Promise<void> {
-+		await sendMultiplexerCommand(command);
-+		// Pushes carry this sender's tile identity; command results need not.
++		const returned = await sendMultiplexerCommand(command);
++		if (returned.tileId !== undefined) {
++			this.accept(returned);
++			return;
++		}
++		if (this.snapshot?.tileId !== undefined && returned.enabled) {
++			this.accept({ ...returned, tileId: this.snapshot.tileId });
++			return;
++		}
++		// Pushes carry this sender's tile identity; fall back to query only before tileId is known.
 +		await this.query();
 +	}
 +}
@@ -13706,10 +13803,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
 new file mode 100644
-index 00000000000..cb32e97f6f2
+index 00000000000..6bbc97cea91
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,133 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13718,6 +13815,7 @@ index 00000000000..cb32e97f6f2
 +import { getZoomFactor } from '../../../base/browser/browser.js';
 +import { addDisposableListener } from '../../../base/browser/dom.js';
 +import { mainWindow } from '../../../base/browser/window.js';
++import { onUnexpectedError } from '../../../base/common/errors.js';
 +import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 +import { ipcRenderer } from '../../../base/parts/sandbox/electron-browser/globals.js';
 +import { TILE_HEADER_HEIGHT, TilePresentation } from '../../../platform/multiplexer/common/multiplexer.js';
@@ -13799,7 +13897,7 @@ index 00000000000..cb32e97f6f2
 +			}
 +			this.layout();
 +		}));
-+		void client.query();
++		void client.query().catch(onUnexpectedError);
 +		let pointerDown = false;
 +		this._register(addDisposableListener(mainWindow.document, 'pointerdown', () => { pointerDown = true; }, true));
 +		this._register(addDisposableListener(mainWindow.document, 'pointerup', () => { pointerDown = false; ipcRenderer.send('vscode:multiplexerActivate'); }, true));
@@ -14024,10 +14122,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 00000000000..9282b727a45
+index 00000000000..56299d2ce5b
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,437 @@
+@@ -0,0 +1,441 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -14322,6 +14420,11 @@ index 00000000000..9282b727a45
 +				this.pendingInputs.delete(tile.id);
 +			} else if (!part.groups.some(group => group.editors.length) && (!this.restoring.has(tile.id) || tile.content.kind === 'view')) {
 +				switch (tile.content.kind) {
++					case 'editors': {
++						const input = this.instantiation.createInstance(ProjectAreaEditorInput);
++						await part.activeGroup.openEditor(input, { pinned: true });
++						break;
++					}
 +					case 'file': await this.editors.openEditor({ resource: URI.revive(tile.content.resource), options: { pinned: true } }, part.activeGroup); break;
 +					case 'terminal': await this.terminals.createTerminal({ location: { viewColumn: editorGroupToColumn(this.groups, part.activeGroup) } }); break;
 +					case 'utility': {
@@ -14369,7 +14472,6 @@ index 00000000000..9282b727a45
 +				await this.client.command({ type: 'place', tileId: tile.id, placement: { row: row - 1, column: column - 1, rowSpan, columnSpan }, direction: 'right' });
 +			});
 +		});
-+		button('Close Tile', () => this.close(tile.id));
 +		header.draggable = true;
 +		lifetime.add(addDisposableListener(header, 'dragstart', event => { event.dataTransfer?.setData(WORKING_AREA_TILE_MIME, tile.id); if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; } }));
 +		lifetime.add(addDisposableListener(header, 'dragover', event => { if (event.dataTransfer?.types.includes(WORKING_AREA_TILE_MIME)) { event.preventDefault(); event.dataTransfer.dropEffect = 'move'; } }));
@@ -14514,9 +14616,18 @@ diff --git a/src/vs/workbench/services/auxiliaryWindow/electron-browser/auxiliar
  
  	protected override createAuxiliaryWindow(targetWindow: CodeWindow, container: HTMLElement, stylesHaveLoaded: Barrier): AuxiliaryWindow {
 diff --git a/src/vs/workbench/services/commands/common/commandService.ts b/src/vs/workbench/services/commands/common/commandService.ts
+index 9e38f1ff9d2..494c913c687 100644
 --- a/src/vs/workbench/services/commands/common/commandService.ts
 +++ b/src/vs/workbench/services/commands/common/commandService.ts
-@@ -14,6 +14,7 @@
+@@ -6,11 +6,15 @@
+ import { CancelablePromise, notCancellablePromise, raceCancellablePromises, timeout } from '../../../../base/common/async.js';
+ import { Emitter, Event } from '../../../../base/common/event.js';
+ import { Disposable } from '../../../../base/common/lifecycle.js';
++import Severity from '../../../../base/common/severity.js';
+ import { CommandsRegistry, ICommandEvent, ICommandService } from '../../../../platform/commands/common/commands.js';
++import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
++import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+ import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
  import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
  import { ILogService } from '../../../../platform/log/common/log.js';
  import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -14524,27 +14635,77 @@ diff --git a/src/vs/workbench/services/commands/common/commandService.ts b/src/v
  
  export class CommandService extends Disposable implements ICommandService {
  
-@@ -41,11 +42,11 @@
- 		this._starActivation = null;
- 		this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
+@@ -18,6 +22,7 @@ export class CommandService extends Disposable implements ICommandService {
  
--		this._configurationService.onDidChangeConfiguration(async (event) => {
+ 	private _extensionHostIsReady: boolean = false;
+ 	private _starActivation: CancelablePromise<void> | null;
++	private _commandFilters: Record<string, "ask" | "off" | "on">
+ 
+ 	private readonly _onWillExecuteCommand: Emitter<ICommandEvent> = this._register(new Emitter<ICommandEvent>());
+ 	public readonly onWillExecuteCommand: Event<ICommandEvent> = this._onWillExecuteCommand.event;
+@@ -28,11 +33,20 @@ export class CommandService extends Disposable implements ICommandService {
+ 	constructor(
+ 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
+ 		@IExtensionService private readonly _extensionService: IExtensionService,
+-		@ILogService private readonly _logService: ILogService
++		@ILogService private readonly _logService: ILogService,
++		@IConfigurationService private readonly _configurationService: IConfigurationService,
++		@IDialogService private readonly _dialogService: IDialogService
+ 	) {
+ 		super();
+ 		this._extensionService.whenInstalledExtensionsRegistered().then(value => this._extensionHostIsReady = value);
+ 		this._starActivation = null;
++		this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
++
 +		this._register(this._configurationService.onDidChangeConfiguration(async (event) => {
- 			if (event.affectsConfiguration('commands.filters')) {
- 				this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
- 			}
--		})
++			if (event.affectsConfiguration('commands.filters')) {
++				this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
++			}
 +		}));
  	}
  
  	private _activateStar(): Promise<void> {
-@@ -134,7 +135,10 @@
+@@ -55,6 +69,31 @@ export class CommandService extends Disposable implements ICommandService {
+ 		const activationEvent = `onCommand:${id}`;
+ 		const commandIsRegistered = !!CommandsRegistry.getCommand(id);
+ 
++		const filter = this._commandFilters[id];
++		if (filter === 'off') {
++			return Promise.reject(new Error(`command '${id}' not authorized`));
++		}
++		else if (filter === 'ask') {
++			const { result } = await this._dialogService.prompt({
++				type: Severity.Error,
++				message: `Are you sure you want to execute the command "${id}"?`,
++				buttons: [
++					{
++						label: 'Yes',
++						run: () => true
++					},
++					{
++						label: 'No',
++						run: () => false
++					}
++				],
++			});
++
++			if (!result) {
++				return Promise.reject(new Error(`command '${id}' not authorized`));
++			}
++		}
++
+ 		if (commandIsRegistered) {
+ 
+ 			// if the activation event has already resolved (i.e. subsequent call),
+@@ -96,7 +135,12 @@ export class CommandService extends Disposable implements ICommandService {
  		}
  		try {
  			this._onWillExecuteCommand.fire({ commandId: id, args });
 -			const result = this._instantiationService.invokeFunction(command.handler, ...args);
 +			const result = this._instantiationService.invokeFunction(accessor => {
-+				const scope = accessor.get(IEditorService).activeEditorPane?.scopedInstantiationService ?? this._instantiationService;
++				let editorService: IEditorService | undefined;
++				try { editorService = accessor.get(IEditorService); } catch { editorService = undefined; }
++				const scope = editorService?.activeEditorPane?.scopedInstantiationService ?? this._instantiationService;
 +				return scope.invokeFunction(command.handler, ...args);
 +			});
  			this._onDidExecuteCommand.fire({ commandId: id, args });
@@ -15361,4 +15522,91 @@ index 00000000000..42611f8abf4
 +		window.focusTile('first');
 +		assert.strictEqual(focused, true);
 +	});
++});
+diff --git a/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts
+new file mode 100644
+index 00000000000..9286174bba5
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts
+@@ -0,0 +1,25 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { multiplexerTargetsFromArgs } from '../../common/multiplexerCli.js';
++import type { NativeParsedArgs } from '../../../environment/common/argv.js';
++
++suite('Multiplexer CLI targets', () => {
++	test('resolves local folders and preserves label + remote authority bounds', () => {
++		const targets = multiplexerTargetsFromArgs({
++			_: ['/workspace/project-a', '/workspace/project-b']
++		} as unknown as NativeParsedArgs);
++		assert.strictEqual(targets.length, 2);
++		assert.strictEqual(targets[0].label, 'project-a');
++		assert.strictEqual(targets[1].label, 'project-b');
++		assert.strictEqual(targets[0].remoteAuthority, undefined);
++	});
++
++	test('returns empty array when no positional paths are provided', () => {
++		const targets = multiplexerTargetsFromArgs({ _: [] } as unknown as NativeParsedArgs);
++		assert.deepStrictEqual(targets, []);
++	});
++});
+diff --git a/test/unit/electron-main/index.js b/test/unit/electron-main/index.js
+new file mode 100644
+index 00000000000..66e2b62fc47
+--- /dev/null
++++ b/test/unit/electron-main/index.js
+@@ -0,0 +1,50 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++'use strict';
++
++const { app } = require('electron');
++const path = require('path');
++const { pathToFileURL } = require('url');
++const os = require('os');
++const Mocha = require('mocha');
++const minimist = require('minimist');
++
++const args = minimist(process.argv.slice(2), {
++	string: ['run', 'grep', 'timeout'],
++	default: { timeout: '15000' }
++});
++
++app.setPath('userData', path.join(os.tmpdir(), `vscode-main-tests-${Date.now()}-${process.pid}`));
++
++const root = path.resolve(__dirname, '..', '..', '..');
++const rawRuns = !args.run ? [] : Array.isArray(args.run) ? args.run : [args.run];
++if (!rawRuns.length) {
++	console.error('Pass one or more --run <src/.../*.test.ts|out/.../*.test.js> arguments.');
++	app.exit(2);
++}
++
++app.whenReady().then(async () => {
++	const mocha = new Mocha({
++		ui: 'tdd',
++		timeout: Number(args.timeout) || 15000,
++		color: true
++	});
++	if (args.grep) {
++		mocha.grep(args.grep);
++	}
++	mocha.suite.emit('pre-require', globalThis, '', mocha);
++	for (const entry of rawRuns) {
++		const normalized = entry.replace(/\\/g, '/').replace(/^src\//, 'out/').replace(/\.ts$/, '.js');
++		const abs = path.isAbsolute(normalized) ? normalized : path.join(root, normalized);
++		await import(pathToFileURL(abs).href);
++	}
++	mocha.run(failures => {
++		app.exit(failures ? 1 : 0);
++	});
++}).catch(err => {
++	console.error(err);
++	app.exit(1);
 +});

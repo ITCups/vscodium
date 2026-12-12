@@ -1,7 +1,7 @@
 # Working-area modal occlusion and unreadable chrome
 
 - **Started:** 2026-12-01
-- **Status:** fix installed and isolated checks passed; owner acceptance in the corrected build is pending. Existing older Multiplexer windows remain open and unchanged.
+- **Status:** fix-pending — fix installed and isolated checks passed; owner acceptance in the corrected build is pending. Existing older Multiplexer windows remain open and unchanged.
 - **Affected:** working-area build installed from commit `38d3d53`; existing owner windows must remain open and unfocused by agent actions.
 - **Evidence:** owner image `local://pasted-image-2b366a55ababa472.png` (1811×751 original). A trust dialog is covered by the right native tile, tile-header text is near-black on dark gray, and raw white Project buttons are clipped/duplicated in window/tile chrome.
 - **Prior verification gap:** earlier hidden behavior checks disabled workspace trust and did not verify native modal composition or themed chrome. They did not cover this user-visible path.
