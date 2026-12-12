@@ -5,10 +5,10 @@
 - **Symptom:** The workbench cannot switch between files and terminals as nested tabs in the main editor working area.
 - **Affected targets:** Local VSCodium Insiders source and build (`1.143.17954-insider`).
 - **Invasiveness agreed:** owner authorized all seven implementation phases on 2026-11-29; verified custom Windows build installed side-by-side without replacing the locked previous installation.
-- **Changes made on live systems:** Published private interactive look page v1 at https://pages.itcups-forge.ru/p/1OB0fagTMSJliEz-hOdhvA/nested-editor-and-terminal-tabs/ (expires 2026-12-28; shared with nobody). Undo: owner removes the hosted page through the look-page-host dashboard; local `_review/nested-editor-tabs/` remains.
+- **Changes made on live systems:** Published private interactive look page v1 at https://<redacted-pages-host>/p/<redacted>/nested-editor-and-terminal-tabs/ (expires 2026-12-28; shared with nobody). Undo: owner removes the hosted page through the look-page-host dashboard; local `_review/nested-editor-tabs/` remains.
 
 ## Look pages
-- **Nested editor and terminal tabs:** https://pages.itcups-forge.ru/p/1OB0fagTMSJliEz-hOdhvA/nested-editor-and-terminal-tabs/ · v1 · expires 2026-12-28 · shared with nobody. Source and local page: `_review/nested-editor-tabs/`.
+- **Nested editor and terminal tabs:** https://<redacted-pages-host>/p/<redacted>/nested-editor-and-terminal-tabs/ · v1 · expires 2026-12-28 · shared with nobody. Source and local page: `_review/nested-editor-tabs/`.
 
 ## TL;DR
 Technically feasible. This source already supports terminals as ordinary editor tabs through `TerminalEditorInput` and `TerminalEditor`; no terminal-backend work is needed for mixed file/terminal tabs. True two-level tabs require a new composite editor/tab model and explicit child lifecycle behavior.

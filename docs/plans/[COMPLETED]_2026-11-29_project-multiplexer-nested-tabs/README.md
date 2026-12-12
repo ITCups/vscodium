@@ -97,10 +97,10 @@ Open independent local and SSH-remote projects, files, extension views, terminal
 
 ## Local installation
 
-- Installed at `C:/Users/IT_Cups/AppData/Local/Programs/VSCodium Insiders - Multiplexer`.
+- Installed at `<LOCALAPPDATA>/Programs/VSCodium Insiders - Multiplexer`.
 - Existing **VSCodium Insiders** Start Menu entry directly targets the new executable; its previous shortcut is backed up in the ignored evidence directory.
 - The original installation is retained unchanged because its directory could not be renamed (EPERM despite full-control ACL and no installed VSCodium process). No processes were stopped, permissions changed or user settings/extensions replaced. Existing CLI PATH is unchanged; use the Start Menu entry and **Open Project Multiplexer**.
-- Homeserver smoke used only its task-owned scratch/server root. After confirming no task process remained, that root was renamed with `-retained`; no shared services or existing project data were changed.
+- Remote SSH host smoke used only its task-owned scratch/server root. After confirming no task process remained, that root was renamed with `-retained`; no shared services or existing project data were changed.
 - Native completion validation returned **partial acceptance**, with no demonstrated implementation defect. The owner then selected **Accept documented verification limits**, explicitly waiving the live second-host check and accepting the recorded physical-input/source-versus-shipping limits. A subsequent nonactivating native capture shows the composed nine-tile installed UI. No missing check is relabeled as passed.
 - Implementation/install commit: `bda6c34`; closeout also makes native-only regression discovery safe in the standard renderer test runner while retaining all 154 native test passes.
 - Temporary proof scripts/hooks and the instrumented throwaway application were removed after verification. JSON receipts, screenshots, source baselines and recovery artifacts remain locally; helper paths in historical phase/ledger entries identify past executions, not installed commands.

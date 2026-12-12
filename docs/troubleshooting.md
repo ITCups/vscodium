@@ -105,7 +105,7 @@ The script also accepts `--install <portable-editor-directory>` to install and c
 
 Before using `--install` for a replacement companion version, restore the previous server settings first; it is a setup tool, not an automatic updater. SSH executable/config-file selections are independent environment settings and are not changed by the companion.
 
-The source archive is `assets/vscodium-reh-linux-x64-1.143.17954-insider-custom-e6468682.tar.gz` (generated, not committed). Its original build/native-runtime proof is in the [distribution investigation](investigations/[RESOLVED]_2026-11-30_remote-ssh-install-404--unpublished-custom-build.md). The [automatic-bootstrap investigation](investigations/[RESOLVED]_2026-12-03_remote-ssh-bootstrap--custom-server-distribution.md) records actual editor first-install/connection verification on `homeserver`, with the stock server product checksum unchanged. Future custom desktop builds need a newly built matching server package; never relabel another release's commit.
+The source archive is `assets/vscodium-reh-linux-x64-1.143.17954-insider-custom-e6468682.tar.gz` (generated, not committed). Its original build/native-runtime proof is in the [distribution investigation](investigations/[RESOLVED]_2026-11-30_remote-ssh-install-404--unpublished-custom-build.md). The [automatic-bootstrap investigation](investigations/[RESOLVED]_2026-12-03_remote-ssh-bootstrap--custom-server-distribution.md) records actual editor first-install/connection verification on `<redacted-ssh-host>`, with the stock server product checksum unchanged. Future custom desktop builds need a newly built matching server package; never relabel another release's commit.
 
 
 ### <a id="linux-no-window"></a>_The window doesn't show up_

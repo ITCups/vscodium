@@ -881,7 +881,7 @@ new file mode 100644
 +
 +export type TransferCloseRendererState = 'pending' | 'vetoed' | 'willEntered' | 'willCompleted' | 'failed';
 diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
-index f039180c9d1..3b4c85f2673 100644
+index f039180c9d1..0dd3c303b04 100644
 --- a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 +++ b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 @@ -5,9 +5,9 @@
@@ -939,7 +939,7 @@ index f039180c9d1..3b4c85f2673 100644
 +	async closeForTransfer(window: ICodeWindow, operationId: string, verifyDestination?: () => Promise<void>): Promise<TransferCloseState> {
 +		const existing = this.transferCloses.get(operationId);
 +		if (existing) {
-+			if (existing.window && existing.window !== window) { throw new Error('Transfer close belongs to another native window'); }
++			if ((existing.window && existing.window !== window) || existing.record.snapshot.windowId !== window.id) { throw new Error('Transfer close belongs to another native window'); }
 +			if (existing.record.snapshot.state === 'pending') { existing.request?.(); }
 +			await raceTimeout(existing.record.whenSettled, 30000);
 +			return existing.record.snapshot;
@@ -2282,10 +2282,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts b/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts
 new file mode 100644
-index 00000000000..82d66a26865
+index 00000000000..603681e10ac
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/crossRuntimeFileTransfer.ts
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,288 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -2351,8 +2351,16 @@ index 00000000000..82d66a26865
 +					hash.update(chunk);
 +				}
 +			} finally {
-+				if (readOpen) { await endpoint.call({ command: 'close' }, CancellationToken.None); }
-+				if (writeOpen && output) { await output.call({ command: 'close' }, CancellationToken.None); }
++				let closeError: unknown;
++				if (readOpen) {
++					try { await endpoint.call({ command: 'close' }, CancellationToken.None); }
++					catch (error) { closeError = error; }
++				}
++				if (writeOpen && output) {
++					try { await output.call({ command: 'close' }, CancellationToken.None); }
++					catch (error) { closeError ??= error; }
++				}
++				if (closeError) { throw closeError; }
 +			}
 +			treeHash.update(hash.digest('hex'));
 +		};
@@ -2660,7 +2668,7 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
-index 00000000000..0ee63a5a258
+index 00000000000..f8e6d188cfc
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 @@ -0,0 +1,823 @@
@@ -3275,7 +3283,6 @@ index 00000000000..0ee63a5a258
 +		if (close?.state === 'closed' && destination) {
 +			await request(destination, 'settleDestination');
 +			backup.phase = 'closed';
-+			this.projectOperations.delete(operationId);
 +		} else {
 +			if (close?.willEntered || close?.state === 'pending') { return { operationId, status: 'pending', message: 'Native shutdown is pending; its outcome cannot be inferred from a missing reply. Terminal holds and editor backups remain retained.' }; }
 +			if (!source.isReady || source.getWebContents()?.isDestroyed() || source.getWebContents()?.isCrashed()) { throw new Error('Source is unavailable; destination remains the live owner under its native hold. Recovery backup retained.'); }
@@ -3308,6 +3315,7 @@ index 00000000000..0ee63a5a258
 +			backup.phase = 'rolledBack';
 +		}
 +		await this.projectJournal.persist(backup);
++		this.projectOperations.delete(operationId);
 +		return { operationId, status: backup.phase === 'closed' ? 'closed' : 'cancelled', message: 'Native terminal ownership settled. Copied dirty editors and protected operation backup were retained, not discarded.' };
 +	}
 +
@@ -14616,18 +14624,10 @@ diff --git a/src/vs/workbench/services/auxiliaryWindow/electron-browser/auxiliar
  
  	protected override createAuxiliaryWindow(targetWindow: CodeWindow, container: HTMLElement, stylesHaveLoaded: Barrier): AuxiliaryWindow {
 diff --git a/src/vs/workbench/services/commands/common/commandService.ts b/src/vs/workbench/services/commands/common/commandService.ts
-index 9e38f1ff9d2..494c913c687 100644
+index 82832da..494c913 100644
 --- a/src/vs/workbench/services/commands/common/commandService.ts
 +++ b/src/vs/workbench/services/commands/common/commandService.ts
-@@ -6,11 +6,15 @@
- import { CancelablePromise, notCancellablePromise, raceCancellablePromises, timeout } from '../../../../base/common/async.js';
- import { Emitter, Event } from '../../../../base/common/event.js';
- import { Disposable } from '../../../../base/common/lifecycle.js';
-+import Severity from '../../../../base/common/severity.js';
- import { CommandsRegistry, ICommandEvent, ICommandService } from '../../../../platform/commands/common/commands.js';
-+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
- import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+@@ -14,6 +14,7 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
  import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
  import { ILogService } from '../../../../platform/log/common/log.js';
  import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -14635,69 +14635,21 @@ index 9e38f1ff9d2..494c913c687 100644
  
  export class CommandService extends Disposable implements ICommandService {
  
-@@ -18,6 +22,7 @@ export class CommandService extends Disposable implements ICommandService {
- 
- 	private _extensionHostIsReady: boolean = false;
- 	private _starActivation: CancelablePromise<void> | null;
-+	private _commandFilters: Record<string, "ask" | "off" | "on">
- 
- 	private readonly _onWillExecuteCommand: Emitter<ICommandEvent> = this._register(new Emitter<ICommandEvent>());
- 	public readonly onWillExecuteCommand: Event<ICommandEvent> = this._onWillExecuteCommand.event;
-@@ -28,11 +33,20 @@ export class CommandService extends Disposable implements ICommandService {
- 	constructor(
- 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
- 		@IExtensionService private readonly _extensionService: IExtensionService,
--		@ILogService private readonly _logService: ILogService
-+		@ILogService private readonly _logService: ILogService,
-+		@IConfigurationService private readonly _configurationService: IConfigurationService,
-+		@IDialogService private readonly _dialogService: IDialogService
- 	) {
- 		super();
- 		this._extensionService.whenInstalledExtensionsRegistered().then(value => this._extensionHostIsReady = value);
+@@ -41,11 +42,11 @@ export class CommandService extends Disposable implements ICommandService {
  		this._starActivation = null;
-+		this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
-+
+ 		this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
+ 
+-		this._configurationService.onDidChangeConfiguration(async (event) => {
 +		this._register(this._configurationService.onDidChangeConfiguration(async (event) => {
-+			if (event.affectsConfiguration('commands.filters')) {
-+				this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
-+			}
+ 			if (event.affectsConfiguration('commands.filters')) {
+ 				this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
+ 			}
+-		})
 +		}));
  	}
  
  	private _activateStar(): Promise<void> {
-@@ -55,6 +69,31 @@ export class CommandService extends Disposable implements ICommandService {
- 		const activationEvent = `onCommand:${id}`;
- 		const commandIsRegistered = !!CommandsRegistry.getCommand(id);
- 
-+		const filter = this._commandFilters[id];
-+		if (filter === 'off') {
-+			return Promise.reject(new Error(`command '${id}' not authorized`));
-+		}
-+		else if (filter === 'ask') {
-+			const { result } = await this._dialogService.prompt({
-+				type: Severity.Error,
-+				message: `Are you sure you want to execute the command "${id}"?`,
-+				buttons: [
-+					{
-+						label: 'Yes',
-+						run: () => true
-+					},
-+					{
-+						label: 'No',
-+						run: () => false
-+					}
-+				],
-+			});
-+
-+			if (!result) {
-+				return Promise.reject(new Error(`command '${id}' not authorized`));
-+			}
-+		}
-+
- 		if (commandIsRegistered) {
- 
- 			// if the activation event has already resolved (i.e. subsequent call),
-@@ -96,7 +135,12 @@ export class CommandService extends Disposable implements ICommandService {
+@@ -134,7 +135,12 @@ export class CommandService extends Disposable implements ICommandService {
  		}
  		try {
  			this._onWillExecuteCommand.fire({ commandId: id, args });

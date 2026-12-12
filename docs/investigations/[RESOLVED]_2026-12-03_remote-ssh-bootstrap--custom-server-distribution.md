@@ -3,7 +3,7 @@
 - Started: 2026-12-03.
 - Scope: reusable local/Project Hub distribution and isolation, not a rollout to unnamed remote hosts.
 - Symptom: custom desktop advertises an unpublished upstream server URL; the previous per-host preinstallation does not cover new hosts.
-- Live changes: matching server installed on owner-selected `homeserver` under the new private root; companion installed/configured in the workstation's portable Working Area profile; private Project Hub VSIX published. Other hosts excluded.
+- Live changes: matching server installed on owner-selected `<redacted-ssh-host>` under the new private root; companion installed/configured in the workstation's portable Working Area profile; private Project Hub VSIX published. Other hosts excluded.
 
 ## Findings and decision
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | Existing download API can copy local archives | Final real extension-host proof `proof-7abde4891a8e405ebaf938a83597843d/proof-result.json` under `_review/server-distribution` | 10 checks pass, including actual archive download, missing ARM archive failure, checksum rejection, and non-destructive settings restoration |
 | Hub can distribute server assets unchanged | Read `project_hub:docs/reference/releases.md` | VSIX accepted, raw tarballs rejected; companion packaging chosen |
-| Missing remote server can bootstrap from the desktop | Owner-selected homeserver root absent in preflight; actual native resolver run `proof-7369d546a4644ba39587070d535d2e56/proof-result.json` | First-install, real SSH/tunnel/server connection, remote product read, and remote workspace stat pass |
+| Missing remote server can bootstrap from the desktop | Owner-selected <redacted-ssh-host> root absent in preflight; actual native resolver run `proof-7369d546a4644ba39587070d535d2e56/proof-result.json` | First-install, real SSH/tunnel/server connection, remote product read, and remote workspace stat pass |
 | Default installation remains separate | Postflight stock product SHA-256 equals preflight; custom `bin`, `data` and `extensions` directories observed | Stock product unchanged; no stock process stopped |
 | Hub publication delivers exact package bytes | `_review/server-distribution/publish-receipt.json` | Published download SHA-256 matches `fb42c41eaf13bbea87aed903a38263fbbde185f5881e4fd65b578776a7c5d9c8`; 98,280,530 bytes; no pruned releases |
 | Installed workstation settings select the working transport | Final reconnect using a copy of the actual installed profile's settings, `proof-0934aa1a57fd47babe88f6c7828dc4ca/proof-result.json` | Native resolver and server-backed remote filesystem pass again; owned private-desktop process exits 0 without timeout |
@@ -46,13 +46,13 @@ Independent completion audit was unavailable: initial registration retained an e
 
 ## Verification limits
 
-Real homeserver first-install and server-backed remote filesystem access passed. Stock server product unchanged. Other hosts/platforms were not deployed. Only the matching Linux x64 glibc archive exists; Windows/macOS/ARM/Alpine are unsupported. Owner windows were never reloaded or focused.
+Real <redacted-ssh-host> first-install and server-backed remote filesystem access passed. Stock server product unchanged. Other hosts/platforms were not deployed. Only the matching Linux x64 glibc archive exists; Windows/macOS/ARM/Alpine are unsupported. Owner windows were never reloaded or focused.
 
 ## Rollout
 
 | Target | Deployment | Verification |
 |---|---|---|
-| homeserver | Isolated Linux x64 server installed automatically | Actual desktop first-install and later reconnect pass |
+| <redacted-ssh-host> | Isolated Linux x64 server installed automatically | Actual desktop first-install and later reconnect pass |
 | Workstation Working Area portable profile | Companion and distribution/SSH-path settings installed | Installed payload hashes and actual settings reconnect pass; owner windows not reloaded |
 | Project Hub vscodium release store | Matching companion VSIX published | Authenticated download hash matches; nothing pruned |
 | Other machines/platforms | Not authorized/deployed | Excluded |

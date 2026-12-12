@@ -335,6 +335,21 @@ class DistributeTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "Published download checksum mismatch"):
                         dist.publish()
 
+    def test_publish_via_hub_script_delegates_to_unified_publisher(self) -> None:
+        with mock.patch.object(dist.subprocess, "run", return_value=mock.Mock(returncode=0)) as run_mock:
+            dist.publish_via_hub_script()
+        run_mock.assert_called_once()
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(Path(cmd[1]).name, "publish_hub_release.py")
+        self.assertIn("--vsix", cmd)
+        self.assertEqual(cmd[cmd.index("--vsix") + 1], str(dist.OUTPUT))
+        self.assertIn("--version", cmd)
+        self.assertEqual(cmd[cmd.index("--version") + 1], str(dist.META["version"]))
+        self.assertIn("--commit", cmd)
+        self.assertEqual(cmd[cmd.index("--commit") + 1], str(dist.DIST["commit"]))
+        self.assertTrue(run_mock.call_args.kwargs.get("check"))
+        self.assertGreater(run_mock.call_args.kwargs.get("timeout", 0), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
