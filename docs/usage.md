@@ -88,6 +88,11 @@ codium --project-multiplexer
 The second command restores the saved layout. Normal project windows do not enable this layout automatically.
 
 - Append projects with **+ Project** or **Add Projects to Working Area**. Select recent folders or Browse for multiple folders. Opening an existing workspace reuses its runtime when URI, remote authority and profile match; **Open another instance** is explicit.
+- Standard folder and workspace opens (**File → Open Folder**, **Open Recent**, Welcome, `vscode.openFolder`, plain CLI reuse) are controlled by the application-scoped setting `multiplexer.openFoldersInWorkingArea`:
+  - `"whenInWorkingArea"` *(default)*: routes standard folder/workspace opens into the active Working Area when triggered from a Working Area tile or host, while keeping standard standalone behavior from standalone windows.
+  - `"off"`: never routes standard opens into the Working Area (opens triggered from a Working Area create a new standalone window without repurposing the Working Area host or tiles).
+  - `"always"`: routes standard folder/workspace opens into the Working Area regardless of caller window.
+  - Explicit **New Window** actions (`forceNewWindow` / `forceNewWindowForWorkspace` / `--new-window`) always open a standalone window under all modes.
 - Drag headers to rearrange tiles. Placement controls accept one-based row, column, minimum row span and minimum column span, then ask which direction to move neighbors. Neighbors grow to fill gaps; larger minimum spans may add tracks. Drag sashes to redistribute adjacent track widths/heights.
 - The focused tile supplies the shared sidebar and top menu. Each project has an independent workbench, extension host and settings/profile context. File, terminal and view surfaces retain their owning project's runtime; they do not start another project or shell merely to display existing content elsewhere. Separate project instances do not share unsaved buffers.
 - Project tiles contain **Files**, **Terminal**, **Output**, **Ports** and **Problems**. Only Files has a second row of file tabs. Switching utilities retains terminal sessions; native channel/instance controls remain available.

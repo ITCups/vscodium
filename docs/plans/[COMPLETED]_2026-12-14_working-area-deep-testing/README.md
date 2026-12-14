@@ -63,9 +63,9 @@ This plan also closes a confirmed product/routing gap surfaced during discovery:
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [Default Open Routing, Host Guard & `multiplexer.openFoldersInWorkingArea` Config](phase01_default-open-routing-and-config.md) | pending |
-| 02 | [Tier-1 Deep Automated Suites & Bug Fixes (`vscodium`, `project-hub`, `hub-notifier`)](phase02_tier1-automated-suites-all-repos.md) | pending |
-| 03 | [Tier-2 Private-Desktop E2E: Default Opens, Project Hub `0.16.0`, `EditorRouting` & Hub Notifier](phase03_private-desktop-e2e-opening-and-hub.md) | pending |
-| 04 | [Tier-2 Private-Desktop E2E: Terminal Dragging (4 Quadrants) & Project Dragging / Combine / Detach](phase04_private-desktop-e2e-terminal-and-project-drag.md) | pending |
-| 05 | [Live Remote-SSH Deep Verification against `homeserver` (`live-system-safety`)](phase05_live-remote-ssh-homeserver.md) | pending |
-| 06 | [Patch Sync, Local Rebuilds, Persisted Report, Dashboards & Surgical `checklist-page`](phase06_rebuilds-report-dashboards-and-checklist.md) | pending |
+| 01 | [Default Open Routing, Host Guard & `multiplexer.openFoldersInWorkingArea` Config]([COMPLETED]_phase01_default-open-routing-and-config.md) | done |
+| 02 | [Tier-1 Deep Automated Suites & Bug Fixes (`vscodium`, `project-hub`, `hub-notifier`)]([COMPLETED]_phase02_tier1-automated-suites-all-repos.md) | done |
+| 03 | [Tier-2 Private-Desktop E2E: Default Opens, Project Hub `0.16.0`, `EditorRouting` & Hub Notifier]([COMPLETED]_phase03_private-desktop-e2e-opening-and-hub.md) | done |
+| 04 | [Tier-2 Private-Desktop E2E: Terminal Dragging (4 Quadrants) & Project Dragging / Combine / Detach]([COMPLETED]_phase04_private-desktop-e2e-terminal-and-project-drag.md) | done |
+| 05 | [Live Remote-SSH Deep Verification against `homeserver` (`live-system-safety`)]([COMPLETED]_phase05_live-remote-ssh-homeserver.md) | done |
+| 06 | [Patch Sync, Local Rebuilds, Persisted Report, Dashboards & Surgical `checklist-page`]([COMPLETED]_phase06_rebuilds-report-dashboards-and-checklist.md) | done |
