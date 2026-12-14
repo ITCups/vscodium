@@ -43,7 +43,7 @@ On the publishing side (`vscodium`), `scripts/publish_hub_release.py` gains one-
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [`vscodium` Publisher: `--package-win32-zip`, `.hub-release.json` & `--auto-bump-patch`](phase01_publisher-zip-and-auto-bump.md) | pending |
-| 02 | [`project-hub` Extension: Streaming Download, Manifest Check, Lock & `EditorUpdater`](phase02_project-hub-editor-updater-core.md) | pending |
-| 03 | [Detached Headless Windows Atomic Swap Helper & Rollback Backup Retention](phase03_headless-atomic-swap-helper.md) | pending |
-| 04 | [Isolated E2E Verification, Packaging, Commits & Rollout Readiness](phase04_e2e-verification-and-rollout.md) | pending |
+| 01 | [`vscodium` Publisher: `--package-win32-zip`, `.hub-release.json` & `--auto-bump-patch`]([COMPLETED]_phase01_publisher-zip-and-auto-bump.md) | done |
+| 02 | [`project-hub` Extension: Streaming Download, Manifest Check, Lock & `EditorUpdater`]([COMPLETED]_phase02_project-hub-editor-updater-core.md) | done |
+| 03 | [Detached Headless Windows Atomic Swap Helper & Rollback Backup Retention]([COMPLETED]_phase03_headless-atomic-swap-helper.md) | done |
+| 04 | [Isolated E2E Verification, Packaging, Commits & Rollout Readiness]([COMPLETED]_phase04_e2e-verification-and-rollout.md) | done |

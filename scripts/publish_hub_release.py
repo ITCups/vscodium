@@ -33,11 +33,14 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
+import zipfile
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +74,17 @@ DEFAULT_PRODUCT_JSON_CANDIDATES: tuple[str, ...] = (
     "vscode/product.json",
     "product.json",
 )
+
+HUB_RELEASE_FILENAME = ".hub-release.json"
+DEFAULT_WIN32_BUILD_DIR = "VSCode-win32-x64"
+WIN32_ZIP_COMPRESSLEVEL = 6
+WIN32_REQUIRED_FILES: tuple[str, ...] = (
+    "VSCodium - Insiders.exe",
+    "resources/app/product.json",
+    "resources/app/out/mainImpl.js",
+    "resources/app/out/vs/workbench/workbench.desktop.main.js",
+)
+FILE_ATTRIBUTE_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400)
 
 
 @dataclass(frozen=True)
@@ -113,6 +127,144 @@ def normalize_version(raw: str) -> str:
 def suggest_next_patch(version: str) -> str:
     major, minor, patch = parse_version(version)
     return f"{major}.{minor}.{patch + 1}"
+
+
+def auto_bump_patch(
+    base_version: str,
+    manifest: dict[str, Any] | None,
+    artifact_keys: set[str] | list[str] | tuple[str, ...],
+) -> str:
+    """Bump patch Z monotonically when Project Hub already has base_version (or newer on same X.Y).
+
+    Fails closed if the server manifest has a higher major.minor than base_version.
+    """
+    b_maj, b_min, b_pat = parse_version(base_version)
+    if not manifest:
+        return f"{b_maj}.{b_min}.{b_pat}"
+
+    server_versions: list[tuple[int, int, int]] = []
+    overall_raw = str(manifest.get("version") or "").strip()
+    if overall_raw:
+        server_versions.append(parse_version(overall_raw))
+
+    files = manifest.get("files") or {}
+    for key in artifact_keys:
+        entry = files.get(key)
+        if not entry:
+            continue
+        srv_key_raw = str(entry.get("version") or "").strip()
+        if srv_key_raw:
+            server_versions.append(parse_version(srv_key_raw))
+
+    if not server_versions:
+        return f"{b_maj}.{b_min}.{b_pat}"
+
+    for s_maj, s_min, s_pat in server_versions:
+        if (s_maj, s_min) > (b_maj, b_min):
+            raise ValueError(
+                f"Cannot --auto-bump-patch: server version {s_maj}.{s_min}.{s_pat} has higher "
+                f"major.minor than base version {base_version}."
+            )
+
+    same_xy_patches = [s_pat for s_maj, s_min, s_pat in server_versions if (s_maj, s_min) == (b_maj, b_min)]
+    if not same_xy_patches:
+        return f"{b_maj}.{b_min}.{b_pat}"
+
+    max_srv_patch = max(same_xy_patches)
+    if max_srv_patch >= b_pat:
+        return f"{b_maj}.{b_min}.{max_srv_patch + 1}"
+    return f"{b_maj}.{b_min}.{b_pat}"
+
+
+def _is_reparse_point(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    attrs = getattr(st, "st_file_attributes", 0)
+    return bool(attrs & FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def package_win32_zip(
+    source_dir: Path,
+    out_zip: Path,
+    *,
+    version: str,
+    commit: str,
+    max_bytes: int = MAX_BYTES,
+    compresslevel: int = WIN32_ZIP_COMPRESSLEVEL,
+) -> Path:
+    """Package a built Windows x64 VSCodium directory into a root-layout ZIP with .hub-release.json."""
+    parse_version(version)
+    clean_commit = commit.strip()
+    if not HEX_FULL_COMMIT_RE.fullmatch(clean_commit):
+        raise ValueError(f"Expected full 40-char commit SHA for .hub-release.json, got {commit!r}")
+
+    if not source_dir.is_dir():
+        raise FileNotFoundError(f"Windows build directory not found: {source_dir}")
+    if _is_reparse_point(source_dir):
+        raise ValueError(f"Refusing to package reparse point / symlink build root: {source_dir}")
+
+    for rel_req in WIN32_REQUIRED_FILES:
+        req_path = source_dir / rel_req
+        if _is_reparse_point(req_path) or not req_path.is_file():
+            raise ValueError(f"Build directory {source_dir} is missing required file: {rel_req}")
+
+    entries: list[tuple[Path, str]] = []
+    for root, dirs, files in os.walk(source_dir, topdown=True, followlinks=False):
+        root_path = Path(root)
+        dirs.sort()
+        files.sort()
+        for dname in dirs:
+            dpath = root_path / dname
+            if _is_reparse_point(dpath):
+                rel = dpath.relative_to(source_dir).as_posix()
+                raise ValueError(f"Refusing to package symlink/reparse point directory: {rel}")
+        for fname in files:
+            fpath = root_path / fname
+            rel = fpath.relative_to(source_dir).as_posix()
+            if _is_reparse_point(fpath):
+                raise ValueError(f"Refusing to package symlink/reparse point file: {rel}")
+            if rel == HUB_RELEASE_FILENAME:
+                continue
+            entries.append((fpath, rel))
+
+    out_zip.parent.mkdir(parents=True, exist_ok=True)
+    tmp_zip = out_zip.with_name(out_zip.name + ".tmp")
+    if tmp_zip.exists() or tmp_zip.is_symlink():
+        tmp_zip.unlink()
+
+    sidecar = {
+        "schema_version": 1,
+        "app": PROJECT_SLUG,
+        "artifact_key": "win32_x64",
+        "version": version,
+        "git_commit": clean_commit,
+        "built_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+
+    try:
+        with zipfile.ZipFile(
+            tmp_zip,
+            mode="w",
+            compression=zipfile.ZIP_DEFLATED,
+            compresslevel=compresslevel,
+        ) as zf:
+            for fpath, rel in entries:
+                zf.write(fpath, arcname=rel)
+            zf.writestr(HUB_RELEASE_FILENAME, json.dumps(sidecar, indent=2) + "\n")
+        validate_artifact_size(tmp_zip, max_bytes=max_bytes)
+        os.replace(tmp_zip, out_zip)
+    except Exception:
+        if tmp_zip.exists():
+            try:
+                tmp_zip.unlink()
+            except OSError:
+                pass
+        raise
+    return out_zip
 
 
 def sha256_file(path: Path) -> str:
@@ -507,6 +659,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--product-json", type=Path, default=None, help="Path to client product.json")
     parser.add_argument("--win32-setup", type=Path, default=None, help="Windows x64 setup .exe path")
     parser.add_argument("--win32-zip", type=Path, default=None, help="Windows x64 portable .zip path")
+    parser.add_argument(
+        "--package-win32-zip",
+        action="store_true",
+        help="Package --win32-build-dir (default VSCode-win32-x64) into assets/vscodium-<X.Y.Z>-win32-x64.zip",
+    )
+    parser.add_argument(
+        "--win32-build-dir",
+        type=Path,
+        default=None,
+        help="Source directory for --package-win32-zip (defaults to <repo-root>/VSCode-win32-x64)",
+    )
+    parser.add_argument(
+        "--auto-bump-patch",
+        action="store_true",
+        help="Query Project Hub manifest and bump patch Z when base version is already published on same X.Y",
+    )
     parser.add_argument("--linux-tar", type=Path, default=None, help="Linux x64 desktop .tar.gz path")
     parser.add_argument("--server-linux-tar", type=Path, default=None, help="Linux x64 REH server .tar.gz path")
     parser.add_argument("--vsix", type=Path, default=None, help="Companion offline-server .vsix path")
@@ -544,13 +712,30 @@ def main(argv: list[str] | None = None) -> int:
 
     repo_root = args.repo_root.resolve()
     assets_dir = (args.assets_dir or (repo_root / "assets")).resolve()
+    win32_build_dir = (args.win32_build_dir or (repo_root / DEFAULT_WIN32_BUILD_DIR)).resolve()
+
+    if args.auto_bump_patch and args.version:
+        print("ERROR: cannot combine --auto-bump-patch with --version.", file=sys.stderr)
+        return 2
+    if args.auto_bump_patch and args.verify_only:
+        print("ERROR: cannot combine --auto-bump-patch with --verify-only.", file=sys.stderr)
+        return 2
+    if args.package_win32_zip and args.win32_zip:
+        print("ERROR: cannot combine --package-win32-zip with --win32-zip.", file=sys.stderr)
+        return 2
+
+    effective_product_json = args.product_json.resolve() if args.product_json else None
+    if effective_product_json is None and args.package_win32_zip:
+        build_product = win32_build_dir / "resources/app/product.json"
+        if build_product.is_file():
+            effective_product_json = build_product
 
     try:
         commit, version = resolve_commit_and_version(
             repo_root,
             explicit_commit=args.commit,
             explicit_version=args.version,
-            product_json=args.product_json.resolve() if args.product_json else None,
+            product_json=effective_product_json,
         )
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -564,20 +749,42 @@ def main(argv: list[str] | None = None) -> int:
         "vsix": args.vsix,
     }
     selected: dict[str, Path] = {k: v for k, v in explicit_map.items() if v is not None}
-    if not selected:
+    if not selected and not args.package_win32_zip:
         try:
             selected = discover_assets(assets_dir)
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
 
-    if not selected:
+    if not selected and not args.package_win32_zip:
         print(
             f"ERROR: no VSCodium artifacts found in {assets_dir}; "
-            "pass --win32-setup / --win32-zip / --linux-tar / --server-linux-tar.",
+            "pass --package-win32-zip / --win32-setup / --win32-zip / --linux-tar / --server-linux-tar.",
             file=sys.stderr,
         )
         return 2
+
+    selected_keys = set(selected.keys())
+    if args.package_win32_zip:
+        selected_keys.add("win32_x64")
+
+    phub_bin = find_phub()
+    manifest: dict[str, Any] | None = None
+    if args.server_manifest is not None:
+        manifest = json.loads(args.server_manifest.read_text(encoding="utf-8"))
+    elif not args.dry_run or args.check_server or args.verify_only or args.auto_bump_patch:
+        try:
+            manifest = fetch_server_manifest(phub_bin)
+        except RuntimeError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+
+    if args.auto_bump_patch:
+        try:
+            version = auto_bump_patch(version, manifest, selected_keys)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
 
     try:
         repo_head, behind = check_git_upstream(repo_root, fetch=not args.skip_git_fetch)
@@ -591,6 +798,15 @@ def main(argv: list[str] | None = None) -> int:
             file=sys.stderr,
         )
         return 1
+
+    if args.package_win32_zip:
+        out_zip = assets_dir / f"{PROJECT_SLUG}-{version}{ARTIFACT_SUFFIXES['win32_x64']}"
+        try:
+            packaged = package_win32_zip(win32_build_dir, out_zip, version=version, commit=commit)
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        selected["win32_x64"] = packaged
 
     tmp_ctx = None
     if args.out_dir:
@@ -611,17 +827,6 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, tarfile.TarError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
-
-        phub_bin = find_phub()
-        manifest: dict[str, Any] | None = None
-        if args.server_manifest is not None:
-            manifest = json.loads(args.server_manifest.read_text(encoding="utf-8"))
-        elif not args.dry_run or args.check_server or args.verify_only:
-            try:
-                manifest = fetch_server_manifest(phub_bin)
-            except RuntimeError as exc:
-                print(f"ERROR: {exc}", file=sys.stderr)
-                return 1
 
         guard_errors = check_server_version_guard(
             manifest, version, staged, verify_only=args.verify_only, expected_commit=commit

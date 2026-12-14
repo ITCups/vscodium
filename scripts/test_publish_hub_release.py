@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -22,6 +23,21 @@ def _make_server_tarball(path: Path, commit: str, version: str = "1.143.17954-in
         info = tarfile.TarInfo(name="vscodium-reh-linux-x64/product.json")
         info.size = len(payload)
         tf.addfile(info, io.BytesIO(payload))
+
+
+def _make_win32_build_dir(root: Path, commit: str, version: str = "1.143.17954-insider") -> Path:
+    build = root / "VSCode-win32-x64"
+    (build / "resources/app/out/vs/workbench").mkdir(parents=True, exist_ok=True)
+    (build / "VSCodium - Insiders.exe").write_bytes(b"MZ-dummy-exe")
+    (build / "resources/app/product.json").write_text(
+        json.dumps({"commit": commit, "version": version}),
+        encoding="utf-8",
+    )
+    (build / "resources/app/out/mainImpl.js").write_text("// mainImpl\n", encoding="utf-8")
+    (build / "resources/app/out/vs/workbench/workbench.desktop.main.js").write_text(
+        "// workbench\n", encoding="utf-8"
+    )
+    return build
 
 
 class PublishHubReleaseTests(unittest.TestCase):
@@ -489,6 +505,170 @@ class PublishHubReleaseTests(unittest.TestCase):
                     ]
                 )
                 self.assertEqual(rc_vsix, 0)
+
+    def test_auto_bump_patch_rules(self) -> None:
+        self.assertEqual(pub.auto_bump_patch("1.143.17954", None, ["win32_x64"]), "1.143.17954")
+        self.assertEqual(
+            pub.auto_bump_patch("1.143.17954", {"version": "1.143.17953", "files": {}}, ["win32_x64"]),
+            "1.143.17954",
+        )
+        # Same version already on server -> bump +1
+        self.assertEqual(
+            pub.auto_bump_patch(
+                "1.143.17954",
+                {"version": "1.143.17954", "files": {"server_linux_x64": {"version": "1.143.17954"}}},
+                ["win32_x64"],
+            ),
+            "1.143.17955",
+        )
+        # Server ahead on same X.Y -> server_Z + 1
+        self.assertEqual(
+            pub.auto_bump_patch(
+                "1.143.17954",
+                {"version": "1.143.17958", "files": {"win32_x64": {"version": "1.143.17958"}}},
+                ["win32_x64"],
+            ),
+            "1.143.17959",
+        )
+        # Higher upstream minor -> base unchanged
+        self.assertEqual(
+            pub.auto_bump_patch("1.144.0", {"version": "1.143.17959", "files": {}}, ["win32_x64"]),
+            "1.144.0",
+        )
+        # Server has higher X.Y -> fail closed
+        with self.assertRaisesRegex(ValueError, "higher major.minor"):
+            pub.auto_bump_patch("1.143.17954", {"version": "1.144.0", "files": {}}, ["win32_x64"])
+
+    def test_package_win32_zip_layout_sidecar_and_guards(self) -> None:
+        commit = "e646868227c3e3a9e3f24277c8c7220be42c0be7"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            build = _make_win32_build_dir(root, commit)
+            # Stale sidecar inside build dir must be replaced cleanly
+            (build / ".hub-release.json").write_text('{"version":"0.0.1"}', encoding="utf-8")
+            out_zip = root / "assets" / "vscodium-1.143.17955-win32-x64.zip"
+
+            result = pub.package_win32_zip(build, out_zip, version="1.143.17955", commit=commit)
+            self.assertEqual(result, out_zip)
+            self.assertTrue(out_zip.is_file())
+            self.assertFalse(out_zip.with_name(out_zip.name + ".tmp").exists())
+
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("VSCodium - Insiders.exe", names)
+                self.assertIn("resources/app/product.json", names)
+                self.assertIn("resources/app/out/mainImpl.js", names)
+                self.assertIn("resources/app/out/vs/workbench/workbench.desktop.main.js", names)
+                self.assertIn(".hub-release.json", names)
+                self.assertFalse(any(n.startswith("VSCode-win32-x64/") for n in names))
+                sidecar = json.loads(zf.read(".hub-release.json").decode("utf-8"))
+                self.assertEqual(sidecar["schema_version"], 1)
+                self.assertEqual(sidecar["app"], "vscodium")
+                self.assertEqual(sidecar["artifact_key"], "win32_x64")
+                self.assertEqual(sidecar["version"], "1.143.17955")
+                self.assertEqual(sidecar["git_commit"], commit)
+                self.assertTrue(sidecar["built_at"].endswith("Z"))
+
+            # Size cap violation cleans up .tmp
+            capped_zip = root / "assets" / "capped.zip"
+            with self.assertRaisesRegex(ValueError, "exceeding Project Hub"):
+                pub.package_win32_zip(build, capped_zip, version="1.143.17955", commit=commit, max_bytes=32)
+            self.assertFalse(capped_zip.exists())
+            self.assertFalse(capped_zip.with_name(capped_zip.name + ".tmp").exists())
+
+            # Reparse point / symlink rejection
+            bad_file = build / "resources/app/out/mainImpl.js"
+            with mock.patch.object(pub, "_is_reparse_point", side_effect=lambda p: p == bad_file):
+                with self.assertRaisesRegex(ValueError, "missing required file|symlink/reparse point"):
+                    pub.package_win32_zip(build, root / "assets/sym.zip", version="1.143.17955", commit=commit)
+
+            extra_link = build / "extra_link.txt"
+            extra_link.write_text("x", encoding="utf-8")
+            with mock.patch.object(pub, "_is_reparse_point", side_effect=lambda p: p == extra_link):
+                with self.assertRaisesRegex(ValueError, "symlink/reparse point"):
+                    pub.package_win32_zip(build, root / "assets/sym2.zip", version="1.143.17955", commit=commit)
+            extra_link.unlink()
+
+            # Missing required file rejection
+            (build / "VSCodium - Insiders.exe").unlink()
+            with self.assertRaisesRegex(ValueError, "missing required file"):
+                pub.package_win32_zip(build, root / "assets/missing.zip", version="1.143.17955", commit=commit)
+
+    def test_cli_package_win32_zip_auto_bump_and_flag_conflicts(self) -> None:
+        commit = "e646868227c3e3a9e3f24277c8c7220be42c0be7"
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            build = _make_win32_build_dir(root, commit, version="1.143.17954-insider")
+            # Pre-populate stale win32 ZIPs in assets/ to ensure --package-win32-zip avoids ambiguity errors
+            assets = root / "assets"
+            assets.mkdir()
+            (assets / "vscodium-1.143.17953-win32-x64.zip").write_bytes(b"old1")
+            (assets / "vscodium-1.143.17954-win32-x64.zip").write_bytes(b"old2")
+
+            manifest = root / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "version": "1.143.17954",
+                        "git_commit": commit,
+                        "files": {
+                            "server_linux_x64": {"version": "1.143.17954", "sha256": "a" * 64}
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            # Incompatible flag combinations -> exit 2
+            self.assertEqual(
+                pub.main(["--repo-root", str(root), "--auto-bump-patch", "--version", "1.143.17955"]),
+                2,
+            )
+            self.assertEqual(
+                pub.main(["--repo-root", str(root), "--auto-bump-patch", "--verify-only"]),
+                2,
+            )
+            self.assertEqual(
+                pub.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--package-win32-zip",
+                        "--win32-zip",
+                        str(assets / "vscodium-1.143.17954-win32-x64.zip"),
+                    ]
+                ),
+                2,
+            )
+
+            # End-to-end dry-run with --package-win32-zip --auto-bump-patch
+            with (
+                mock.patch.object(pub, "check_git_upstream", return_value=("1234567890ab", 0)),
+                mock.patch.object(pub.subprocess, "run") as run_mock,
+            ):
+                rc = pub.main(
+                    [
+                        "--repo-root",
+                        str(root),
+                        "--win32-build-dir",
+                        str(build),
+                        "--server-manifest",
+                        str(manifest),
+                        "--package-win32-zip",
+                        "--auto-bump-patch",
+                        "--dry-run",
+                        "--skip-git-fetch",
+                    ]
+                )
+                self.assertEqual(rc, 0)
+                run_mock.assert_not_called()
+
+            out_zip = assets / "vscodium-1.143.17955-win32-x64.zip"
+            self.assertTrue(out_zip.is_file())
+            with zipfile.ZipFile(out_zip, "r") as zf:
+                sidecar = json.loads(zf.read(".hub-release.json").decode("utf-8"))
+                self.assertEqual(sidecar["version"], "1.143.17955")
+                self.assertEqual(sidecar["git_commit"], commit)
 
 
 if __name__ == "__main__":

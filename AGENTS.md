@@ -61,10 +61,16 @@ VSCodium Insiders client and remote-server builds are published to Project Hub (
 # Run unit tests for the publisher
 python -m unittest discover -s scripts -v
 
-# Dry-run against local assets/ and VSCode-win32-x64/resources/app/product.json
+# Dry-run packaging VSCode-win32-x64 into a root-layout ZIP with .hub-release.json and monotonic patch bump
+python scripts/publish_hub_release.py --package-win32-zip --auto-bump-patch --dry-run --skip-git-fetch
+
+# Package and publish to Project Hub (auto-bumps X.Y.Z patch when base version is already published)
+python scripts/publish_hub_release.py --package-win32-zip --auto-bump-patch
+
+# Dry-run against existing local assets/ and VSCode-win32-x64/resources/app/product.json
 python scripts/publish_hub_release.py --dry-run
 
-# Publish to Project Hub
+# Publish existing assets/ to Project Hub
 python scripts/publish_hub_release.py
 ```
 

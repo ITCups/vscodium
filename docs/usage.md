@@ -136,3 +136,13 @@ An interrupted operation retains native terminal ownership and protected editor 
 The side-by-side installation uses the **VSCodium - Working Area** Start Menu shortcut and `%LOCALAPPDATA%/Programs/VSCodium Insiders - Working Area`. Its portable `data` directory keeps settings, shared storage and extensions separate from existing VSCodium windows; existing profiles/windows are not migrated or restarted. Project Hub and Open Remote SSH are included. Automatic product, extension and Hub updates are disabled in this custom profile so an upstream update does not replace the unpublished feature build.
 
 The `vscodium-insiders` URL command points to this installation for external project launches. The old **VSCodium Insiders** shortcut and Multiplexer installation remain available; use the new shortcut for these features. No Notifier/tracker server deployment is implied by installing the editor.
+
+### Project Hub–backed auto-updates (Windows)
+
+User-writable Windows x64 folder installations (`VSCodium Insiders - Multiplexer`) can update automatically from Project Hub's release store (`/downloads/vscodium.json`) via the `itcups.project-hub` extension:
+
+- Controlled by the application-scoped setting `projectHub.editorAutoUpdate`: `"auto"` *(default: background download, SHA-256 verify, and stage, then prompt **Restart to Update**)*, `"notify"` *(ask before downloading)*, or `"off"`.
+- Run **Project Hub: Check for VSCodium Update** (`projectHub.checkForEditorUpdates`) from the Command Palette at any time.
+- Installed version and commit parity are tracked in `.hub-release.json` beside `VSCodium - Insiders.exe` (falling back to normalized `resources/app/product.json`). If a new build changes the embedded VS Code `commit` SHA, the Restart prompt notes whether a matching Linux Remote-SSH server (`server_linux_x64`) is published on Project Hub.
+- Clicking **Restart to Update** triggers a clean quit and runs a detached headless swap helper staged in `%TEMP%` that waits up to 60 seconds for all target processes to exit (aborting cleanly without force-killing if a dirty-editor prompt is cancelled), swaps atomically with automatic rollback on error, retains the latest 1 `.bak-*` rollback directory, and relaunches VSCodium.
+- Disabled automatically in stock VS Code, `VSCODE_DEV=1` runs, Inno Setup (`unins000.exe`) installs, and read-only system directories (`Program Files`, `Windows`).
