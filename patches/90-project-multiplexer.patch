@@ -2606,7 +2606,7 @@ index fed0318cc1c..9a0b7313696 100644
  	readonly forceReuseWindow?: boolean;
  	readonly forceEmpty?: boolean;
 diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/vs/platform/windows/electron-main/windowsMainService.ts
-index 52a7cb59a1e..da43e766cc6 100644
+index 52a7cb59a1e..9673726ff45 100644
 --- a/src/vs/platform/windows/electron-main/windowsMainService.ts
 +++ b/src/vs/platform/windows/electron-main/windowsMainService.ts
 @@ -9,12 +9,13 @@ import { addUNCHostToAllowlist } from '../../../base/node/unc.js';
@@ -2841,7 +2841,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  
  		// let the user settings override how folders are open in a new window or same window unless we are forced
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
-@@ -1509,6 +1597,199 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1509,6 +1597,203 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		return this.open(openArgs);
  	}
  
@@ -2865,8 +2865,12 @@ index 52a7cb59a1e..da43e766cc6 100644
 +		if (!this.workingAreaFolderOpener) {
 +			return false;
 +		}
++		const isSessionRestoreStartup = openConfig.initialStartup
++			&& !openConfig.urisToOpen?.length
++			&& !openConfig.cli._.length
++			&& !openConfig.cli['folder-uri']?.length;
 +		if (
-+			openConfig.initialStartup ||
++			isSessionRestoreStartup ||
 +			openConfig.forceNewWindow ||
 +			openConfig.forceNewWindowForWorkspace ||
 +			openConfig.forceNewTabbedWindow ||
@@ -2883,7 +2887,7 @@ index 52a7cb59a1e..da43e766cc6 100644
 +		}
 +
 +		const rawMode = this.configurationService.getValue<string | undefined>('multiplexer.openFoldersInWorkingArea');
-+		const mode: OpenFoldersInWorkingAreaMode = rawMode === 'off' || rawMode === 'always' || rawMode === 'whenInWorkingArea' ? rawMode : 'whenInWorkingArea';
++		const mode: OpenFoldersInWorkingAreaMode = rawMode === 'off' || rawMode === 'always' || rawMode === 'whenInWorkingArea' ? rawMode : 'always';
 +		if (mode === 'off') {
 +			return false;
 +		}
@@ -3041,7 +3045,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  	private async openInBrowserWindow(options: IOpenBrowserWindowOptions): Promise<ICodeWindow> {
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
  
-@@ -1520,7 +1801,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1520,7 +1805,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		let window: ICodeWindow | undefined;
  		if (!options.forceNewWindow && !options.forceNewTabbedWindow) {
  			window = options.windowToUse || (lastActiveWindow?.config?.isSessionsWindow ? undefined : lastActiveWindow);
@@ -3053,7 +3057,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  				window.focus();
  			}
  		}
-@@ -1541,6 +1825,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1541,6 +1829,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			windowId: -1,	// Will be filled in by the window once loaded later
  
  			mainPid: process.pid,
@@ -3061,7 +3065,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  
  			appRoot: this.environmentMainService.appRoot,
  			execPath: process.execPath,
-@@ -1607,6 +1892,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1607,6 +1896,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			mark('code/willCreateCodeWindow');
  			const createdWindow = window = this.instantiationService.createInstance(CodeWindow, {
  				state,
@@ -3069,7 +3073,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  				extensionDevelopmentPath: configuration.extensionDevelopmentPath,
  				isExtensionTestHost: !!configuration.extensionTestsPath,
  				isSessionsWindow: configuration.isSessionsWindow
-@@ -1689,13 +1975,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1689,13 +1979,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	private async doOpenInBrowserWindow(window: ICodeWindow, configuration: INativeWindowConfiguration, options: IOpenBrowserWindowOptions, defaultProfile: IUserDataProfile): Promise<void> {
@@ -3091,7 +3095,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  				configuration.backupPath = this.backupMainService.registerWorkspaceBackup({
  					workspace: configuration.workspace,
  					remoteAuthority: configuration.remoteAuthority
-@@ -1726,14 +2019,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1726,14 +2023,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		if (configuration.isSessionsWindow) {
  			configuration.profiles.profile = this.userDataProfilesMainService.profiles.find(p => p.isAgentsWindowProfile) ?? await this.userDataProfilesMainService.createAgentsWindowProfile();
  		} else {
@@ -3109,7 +3113,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  				await this.userDataProfilesMainService.setProfileForWorkspace(workspace, profile);
  			}
  		}
-@@ -1778,14 +2070,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1778,14 +2074,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	getFocusedWindow(): ICodeWindow | undefined {
  		const window = BrowserWindow.getFocusedWindow();
  		if (window) {
@@ -3127,7 +3131,7 @@ index 52a7cb59a1e..da43e766cc6 100644
  	}
  
  	private getLastActiveWindowForAuthority(remoteAuthority: string | undefined): ICodeWindow | undefined {
-@@ -1827,10 +2120,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1827,10 +2124,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	getWindowById(windowId: number): ICodeWindow | undefined {
@@ -3384,7 +3388,7 @@ index c0dedd3814b..83c8c0fc0a7 100644
  		const modalGroup = new class extends mock<IEditorGroup>() {
  			override readonly id = 2;
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
-index 75f9238fd75..bcd9b04f981 100644
+index 75f9238fd75..d254159c40a 100644
 --- a/src/vs/workbench/browser/layout.ts
 +++ b/src/vs/workbench/browser/layout.ts
 @@ -203,7 +203,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
@@ -3421,7 +3425,7 @@ index 75f9238fd75..bcd9b04f981 100644
  		}
  
  		this._onDidLayoutContainer.fire({ container, dimension });
-@@ -1750,6 +1759,89 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1750,6 +1759,112 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  		}));
  	}
  
@@ -3472,6 +3476,29 @@ index 75f9238fd75..bcd9b04f981 100644
 +	}
 +
 +	private applyingEditorTileBounds = false;
++
++	getSideBarWidth(): number | undefined {
++		if (!this.workbenchGrid || !this.sideBarPartView || !this.isVisible(Parts.SIDEBAR_PART)) {
++			return undefined;
++		}
++		const width = this.workbenchGrid.getViewSize(this.sideBarPartView).width;
++		return Number.isFinite(width) && width > 0 ? width : undefined;
++	}
++
++	setSideBarWidth(width: number): void {
++		if (!this.workbenchGrid || !this.sideBarPartView || !this.isVisible(Parts.SIDEBAR_PART) || !Number.isFinite(width) || width <= 0) {
++			return;
++		}
++		const current = this.workbenchGrid.getViewSize(this.sideBarPartView);
++		const target = Math.round(width);
++		if (Math.abs(current.width - target) <= 1) {
++			return;
++		}
++		this.workbenchGrid.resizeView(this.sideBarPartView, {
++			width: target,
++			height: current.height
++		});
++	}
 +
 +	setEditorTileBounds(bounds: { x: number; y: number; width: number; height: number } | undefined): void {
 +		if (this.applyingEditorTileBounds) {
@@ -5911,10 +5938,10 @@ index b4ffe6831bb..637bc1ffc08 100644
  	get machineId() { return this.configuration.machineId; }
  
 diff --git a/src/vs/workbench/services/layout/browser/layoutService.ts b/src/vs/workbench/services/layout/browser/layoutService.ts
-index 6851c3b584c..8d5707d10e7 100644
+index 6851c3b584c..638ef9820a0 100644
 --- a/src/vs/workbench/services/layout/browser/layoutService.ts
 +++ b/src/vs/workbench/services/layout/browser/layoutService.ts
-@@ -18,6 +18,20 @@ import { IDisposable } from '../../../../base/common/lifecycle.js';
+@@ -18,6 +18,22 @@ import { IDisposable } from '../../../../base/common/lifecycle.js';
  
  export const IWorkbenchLayoutService = refineServiceDecorator<ILayoutService, IWorkbenchLayoutService>(ILayoutService);
  
@@ -5922,6 +5949,8 @@ index 6851c3b584c..8d5707d10e7 100644
 +export interface IWorkbenchTileLayoutService extends IWorkbenchLayoutService {
 +	setEditorTileBounds(bounds: { x: number; y: number; width: number; height: number } | undefined): void;
 +	setViewTileBounds(viewId: string, bounds: { x: number; y: number; width: number; height: number } | undefined): Promise<void>;
++	getSideBarWidth?(): number | undefined;
++	setSideBarWidth?(width: number): void;
 +}
 +
 +export function asTileLayoutService(service: IWorkbenchLayoutService): IWorkbenchTileLayoutService {
@@ -5935,7 +5964,7 @@ index 6851c3b584c..8d5707d10e7 100644
  export const enum Parts {
  	TITLEBAR_PART = 'workbench.parts.titlebar',
  	BANNER_PART = 'workbench.parts.banner',
-@@ -543,6 +557,7 @@ export interface IWorkbenchLayoutService extends ILayoutService {
+@@ -543,6 +559,7 @@ export interface IWorkbenchLayoutService extends ILayoutService {
  	 */
  	layout(): void;
  
@@ -6676,7 +6705,7 @@ diff --git a/src/vs/platform/multiplexer/common/multiplexer.ts b/src/vs/platform
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexer.ts
-@@ -0,0 +1,56 @@
+@@ -0,0 +1,57 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6718,6 +6747,7 @@ new file mode 100644
 +	readonly viewport: { readonly width: number; readonly height: number };
 +	readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 +	readonly generation?: number;
++	readonly sideBarWidth?: number;
 +}
 +
 +export type TileStartupResult =
@@ -8753,7 +8783,7 @@ diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/sr
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,552 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8796,6 +8826,8 @@ new file mode 100644
 +	private readonly lastVisible = new WeakMap<object, boolean>();
 +	private viewOrder: object[] = [];
 +	private presentedActiveTile: TileWorkbenchView | undefined;
++	private sharedSideBarWidth: number | undefined;
++	private sharedSideBarWidthOwner: TileWorkbenchView | undefined;
 +	private activationGeneration = 0;
 +	private pendingActivation: { readonly from: TileWorkbenchView; readonly to: TileWorkbenchView; readonly generation: number; readonly timer: ReturnType<typeof setTimeout> } | undefined;
 +
@@ -8815,15 +8847,26 @@ new file mode 100644
 +			const tile = this.fromSender(event.sender);
 +			if (tile) { this.activate(getHostedSurface(event.sender)?.descriptor.id ?? tile.descriptor.id); }
 +		};
-+		const chrome = (event: { sender: WebContents }, bounds: Rectangle) => {
++		const chrome = (event: { sender: WebContents }, bounds: Rectangle, sideBarWidth?: unknown) => {
 +			const tile = this.fromSender(event.sender);
 +			if (this.overlayOwners.size || !tile || tile !== this.activeTile || !bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) { return; }
 +			const [width, height] = native.getContentSize();
 +			if (bounds.x < 0 || bounds.y < 0 || bounds.width <= 0 || bounds.height <= 0 || bounds.x + bounds.width > width + 1 || bounds.y + bounds.height > height + 1) { return; }
++			let changed = false;
++			if (typeof sideBarWidth === 'number' && Number.isFinite(sideBarWidth) && sideBarWidth > 0 && sideBarWidth < width) {
++				const roundedSideBar = Math.round(sideBarWidth);
++				this.sharedSideBarWidthOwner = tile;
++				if (this.sharedSideBarWidth !== roundedSideBar) {
++					this.sharedSideBarWidth = roundedSideBar;
++				}
++			}
 +			const old = this.contentArea;
 +			const rounded = { x: Math.round(bounds.x), y: Math.round(bounds.y), width: Math.round(bounds.width), height: Math.round(bounds.height) };
 +			if (!old || old.x !== rounded.x || old.y !== rounded.y || old.width !== rounded.width || old.height !== rounded.height) {
 +				this.contentArea = rounded;
++				changed = true;
++			}
++			if (changed) {
 +				this.layout();
 +			}
 +		};
@@ -9223,7 +9266,8 @@ new file mode 100644
 +				const tile = this.tiles.get(rect.id);
 +				if (!tile) { continue; }
 +				if (tile === pending.to) {
-+					tile.setPresentation({ active: true, viewport: { width, height }, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, generation: pending.generation });
++					const syncSideBar = this.sharedSideBarWidth !== undefined && this.sharedSideBarWidthOwner !== tile ? { sideBarWidth: this.sharedSideBarWidth } : {};
++					tile.setPresentation({ active: true, viewport: { width, height }, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, generation: pending.generation, ...syncSideBar });
 +					this.setViewVisible(tile.view, true);
 +				} else if (tile === pending.from) {
 +					this.setViewVisible(tile.view, true);
@@ -9248,7 +9292,8 @@ new file mode 100644
 +					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
 +					inactiveViews.push(tile.view);
 +				}
-+				tile.setPresentation({ active: isActive, viewport: isActive ? { width, height } : { width: rect.width, height: rect.height }, bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height } });
++				const syncSideBar = isActive && this.sharedSideBarWidth !== undefined && this.sharedSideBarWidthOwner !== tile ? { sideBarWidth: this.sharedSideBarWidth } : {};
++				tile.setPresentation({ active: isActive, viewport: isActive ? { width, height } : { width: rect.width, height: rect.height }, bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height }, ...syncSideBar });
 +				this.setViewVisible(tile.view, true);
 +			}
 +			// Preserve existing relative z-order of non-overlapping inactive tiles so Phase 2
@@ -9917,7 +9962,7 @@ diff --git a/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts b/sr
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts
-@@ -0,0 +1,254 @@
+@@ -0,0 +1,255 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -10074,6 +10119,7 @@ new file mode 100644
 +		const unchanged = !!prev
 +			&& prev.active === presentation.active
 +			&& prev.generation === presentation.generation
++			&& prev.sideBarWidth === presentation.sideBarWidth
 +			&& prev.viewport.width === presentation.viewport.width
 +			&& prev.viewport.height === presentation.viewport.height
 +			&& prev.bounds.x === presentation.bounds.x
@@ -11663,10 +11709,9 @@ index 00000000000..45706fb6e7c
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
 new file mode 100644
-index 00000000000..5436809e6a3
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,70 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -11694,7 +11739,8 @@ index 00000000000..5436809e6a3
 +
 +.project-area-utilities > button,
 +.project-area-file > button,
-+.project-area-terminal-controls > button {
++.project-area-terminal-tab,
++.project-area-terminal-add {
 +	font: inherit;
 +	color: var(--vscode-tab-inactiveForeground);
 +	background: transparent;
@@ -11706,7 +11752,8 @@ index 00000000000..5436809e6a3
 +}
 +
 +.project-area-utilities > button[aria-selected="true"],
-+.project-area-file > button[aria-selected="true"] {
++.project-area-file > button[aria-selected="true"],
++.project-area-terminal-tab[aria-selected="true"] {
 +	color: var(--vscode-tab-activeForeground);
 +	background: var(--vscode-tab-activeBackground);
 +	box-shadow: inset 0 -2px var(--vscode-tab-activeBorderTop, var(--vscode-focusBorder));
@@ -11714,12 +11761,17 @@ index 00000000000..5436809e6a3
 +
 +.project-area-utilities > button:hover,
 +.project-area-file > button:hover,
-+.project-area-terminal-controls > button:hover { background: var(--vscode-tab-hoverBackground); }
++.project-area-terminal-tab:hover,
++.project-area-terminal-add:hover { background: var(--vscode-tab-hoverBackground); }
 +.project-area-utilities > button:focus-visible,
 +.project-area-file > button:focus-visible,
-+.project-area-terminal-controls > button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
++.project-area-terminal-tab:focus-visible,
++.project-area-terminal-add:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
 +.project-area-file { display: flex; flex: 0 0 auto; }
 +.project-area-file > .project-area-close { padding: 0 7px; }
++.project-area-terminal-tabs { display: flex; align-items: stretch; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
++.project-area-terminal-tab { flex: 0 0 auto; }
++.project-area-terminal-add { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 28px; padding: 0; }
 +.project-area-body { position: relative; overflow: hidden; }
 +.project-area-child,
 +.project-area-panel,
@@ -11728,7 +11780,7 @@ index 00000000000..5436809e6a3
 +.project-area-utilities[hidden],
 +.project-area-body > [hidden] { display: none !important; }
 +.project-area-empty { padding: 24px; color: var(--vscode-descriptionForeground); }
-+.project-area-terminal-controls { height: 32px; }
++.project-area-terminal-controls { height: 32px; overflow: hidden; }
 +.project-area-terminal-body { height: calc(100% - 32px); }
 diff --git a/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts b/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts
 new file mode 100644
@@ -12478,26 +12530,28 @@ index 00000000000..cc8d64fb834
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
 new file mode 100644
-index 00000000000..40793d3b2cd
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
-@@ -0,0 +1,107 @@
+@@ -0,0 +1,217 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
 +import { $, addDisposableListener, Dimension } from '../../../../base/browser/dom.js';
++import { Action, Separator } from '../../../../base/common/actions.js';
 +import { CancellationToken } from '../../../../base/common/cancellation.js';
-+import { Disposable } from '../../../../base/common/lifecycle.js';
++import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
 +import { localize } from '../../../../nls.js';
 +import { ICommandService } from '../../../../platform/commands/common/commands.js';
++import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 +import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
 +import { INotificationService } from '../../../../platform/notification/common/notification.js';
++import { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 +import { IEditorOpenContext } from '../../../common/editor.js';
 +import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 +import { editorGroupToColumn } from '../../../services/editor/common/editorGroupColumn.js';
-+import { ITerminalEditorService, ITerminalService } from '../../terminal/browser/terminal.js';
++import { ITerminalEditorService, ITerminalInstance, ITerminalService } from '../../terminal/browser/terminal.js';
 +import { TerminalEditor } from '../../terminal/browser/terminalEditor.js';
 +import { TerminalEditorInput } from '../../terminal/browser/terminalEditorInput.js';
 +import { ProjectAreaEditorInput } from '../common/projectAreaEditorInput.js';
@@ -12508,7 +12562,10 @@ index 00000000000..40793d3b2cd
 +	private creating: Promise<TerminalEditorInput> | undefined;
 +	private visible = false;
 +	private initialized = false;
-+	private readonly title: HTMLButtonElement;
++	private pendingFocus = false;
++	private lastDimension: Dimension | undefined;
++	private readonly tabsContainer: HTMLElement;
++	private readonly tabListeners = this._register(new DisposableStore());
 +
 +	constructor(
 +		container: HTMLElement,
@@ -12517,30 +12574,125 @@ index 00000000000..40793d3b2cd
 +		@IInstantiationService instantiationService: IInstantiationService,
 +		@ITerminalService private readonly terminalService: ITerminalService,
 +		@ITerminalEditorService private readonly terminalEditorService: ITerminalEditorService,
-+		@ICommandService commandService: ICommandService,
-+		@INotificationService notificationService: INotificationService,
-+		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService
++		@ICommandService private readonly commandService: ICommandService,
++		@INotificationService private readonly notificationService: INotificationService,
++		@IEditorGroupsService private readonly editorGroupsService: IEditorGroupsService,
++		@IContextMenuService private readonly contextMenuService: IContextMenuService,
++		@IQuickInputService private readonly quickInputService: IQuickInputService
 +	) {
 +		super();
 +		const toolbar = container.appendChild($('.project-area-terminal-controls'));
-+		const button = (label: string, run: () => Promise<unknown>) => {
-+			const element = toolbar.appendChild($('button', { type: 'button' }, label)) as HTMLButtonElement;
-+			this._register(addDisposableListener(element, 'click', () => run().catch(error => notificationService.error(error))));
-+			return element;
-+		};
-+		this.title = button(localize('switchTerminal', "Switch Active Terminal"), () => commandService.executeCommand('workbench.action.quickOpenTerm'));
-+		button(localize('newTerminal', "New Terminal"), async () => {
-+			await this.createInput();
-+			if (!input.isDisposed()) { input.setActiveUtility('terminal'); }
-+		});
-+		button(localize('killTerminal', "Kill Terminal"), async () => {
-+			const terminal = input.terminalInput;
-+			if (terminal instanceof TerminalEditorInput && terminal.terminalInstance) {
-+				await terminalService.safeDisposeTerminal(terminal.terminalInstance);
-+			}
-+		});
++		this.tabsContainer = toolbar.appendChild($('.project-area-terminal-tabs', { role: 'tablist', 'aria-label': localize('openTerminals', "Open Terminals") }));
++		this._register(addDisposableListener(this.tabsContainer, 'keydown', event => this.navigateTabs(event)));
++		const addButton = toolbar.appendChild($('button.project-area-terminal-add', {
++			type: 'button',
++			title: localize('newTerminal', "New Terminal"),
++			'aria-label': localize('newTerminal', "New Terminal")
++		})) as HTMLButtonElement;
++		addButton.appendChild($('span.codicon.codicon-add', { 'aria-hidden': 'true' }));
++		this._register(addDisposableListener(addButton, 'click', () => {
++			void this.createInput().then(() => {
++				if (!this.input.isDisposed()) {
++					this.pendingFocus = true;
++					this.input.setActiveUtility('terminal');
++					this.renderTabs();
++				}
++			}).catch(error => this.notificationService.error(error));
++		}));
 +		this.pane = this._register(instantiationService.createInstance(TerminalEditor, group));
 +		this.pane.create(container.appendChild($('.project-area-terminal-body.editor-instance')));
++		this._register(this.input.onDidChangeState(() => this.renderTabs()));
++		this._register(this.input.onDidChangeLabel(() => this.renderTabs()));
++		this.renderTabs();
++	}
++
++	private navigateTabs(event: KeyboardEvent): void {
++		const buttons = Array.from(this.tabsContainer.querySelectorAll<HTMLButtonElement>('button.project-area-terminal-tab'));
++		const current = buttons.findIndex(button => button === event.target);
++		if (current < 0 || !buttons.length) { return; }
++		let next: number;
++		switch (event.key) {
++			case 'ArrowLeft': next = (current + buttons.length - 1) % buttons.length; break;
++			case 'ArrowRight': next = (current + 1) % buttons.length; break;
++			case 'Home': next = 0; break;
++			case 'End': next = buttons.length - 1; break;
++			default: return;
++		}
++		event.preventDefault();
++		const target = this.input.terminalInputs[next];
++		if (target && !this.input.isDisposed()) {
++			this.input.setTerminalInput(target);
++			this.input.setActiveUtility('terminal');
++			const rendered = this.tabsContainer.querySelectorAll<HTMLButtonElement>('button.project-area-terminal-tab');
++			rendered[next]?.focus();
++		}
++	}
++
++	private showTabContextMenu(event: MouseEvent, instance: ITerminalInstance): void {
++		const run = (fn: () => Promise<unknown> | unknown) => () => {
++			void Promise.resolve().then(fn).catch(error => this.notificationService.error(error));
++		};
++		const actions = [
++			new Action('projectArea.terminal.rename', localize('terminal.rename', "Rename..."), undefined, true, run(async () => {
++				const name = await this.quickInputService.input({
++					value: instance.title,
++					prompt: localize('terminal.renamePrompt', "Enter terminal name")
++				});
++				if (name !== undefined) {
++					await instance.rename(name);
++				}
++			})),
++			new Action('projectArea.terminal.changeColor', localize('terminal.changeColor', "Change Color..."), undefined, true, run(() => instance.changeColor())),
++			new Action('projectArea.terminal.changeIcon', localize('terminal.changeIcon', "Change Icon..."), undefined, true, run(() => instance.changeIcon())),
++			new Separator(),
++			new Action('projectArea.terminal.clear', localize('terminal.clear', "Clear"), undefined, true, run(() => instance.clearBuffer())),
++			new Action('projectArea.terminal.moveToPanel', localize('terminal.moveToPanel', "Move Terminal into Panel"), undefined, true, run(() => this.terminalService.moveToTerminalView(instance))),
++			new Action('projectArea.terminal.moveToWorkingArea', localize('terminal.moveToWorkingArea', "Move Terminal to Working Area"), undefined, true, run(() => this.commandService.executeCommand('workbench.action.workingArea.moveTerminal', instance.resource))),
++			new Separator(),
++			new Action('projectArea.terminal.kill', localize('terminal.kill', "Kill Terminal"), undefined, true, run(() => this.terminalService.safeDisposeTerminal(instance)))
++		];
++		this.contextMenuService.showContextMenu({
++			getAnchor: () => ({ x: event.clientX, y: event.clientY }),
++			getActions: () => actions,
++			onHide: () => {
++				for (const action of actions) { action.dispose(); }
++			}
++		});
++	}
++
++	private renderTabs(): void {
++		this.tabListeners.clear();
++		this.tabsContainer.replaceChildren();
++		if (this.input.isDisposed()) { return; }
++		const active = this.input.terminalInput;
++		for (const terminal of this.input.terminalInputs) {
++			const label = terminal.getName();
++			const tab = this.tabsContainer.appendChild($('button.project-area-terminal-tab', {
++				type: 'button',
++				role: 'tab',
++				title: label,
++				'aria-selected': String(terminal === active)
++			}, label)) as HTMLButtonElement;
++			tab.tabIndex = terminal === active ? 0 : -1;
++			this.tabListeners.add(addDisposableListener(tab, 'click', () => {
++				if (this.input.isDisposed()) { return; }
++				const switching = this.input.terminalInput !== terminal || this.input.activeUtility !== 'terminal';
++				if (switching) {
++					this.pendingFocus = true;
++					this.input.setTerminalInput(terminal);
++					this.input.setActiveUtility('terminal');
++				} else {
++					this.pane.focus();
++				}
++			}));
++			this.tabListeners.add(addDisposableListener(tab, 'contextmenu', event => {
++				event.preventDefault();
++				event.stopPropagation();
++				if (terminal instanceof TerminalEditorInput && terminal.terminalInstance) {
++					this.showTabContextMenu(event, terminal.terminalInstance);
++				}
++			}));
++		}
 +	}
 +
 +	async show(context: IEditorOpenContext, token: CancellationToken): Promise<void> {
@@ -12551,9 +12703,9 @@ index 00000000000..40793d3b2cd
 +			this.creating ??= this.createInput().finally(() => this.creating = undefined);
 +			terminal = await this.creating;
 +		}
++		this.renderTabs();
 +		if (!terminal) {
 +			this.pane.clearInput();
-+			this.title.textContent = localize('switchTerminal', "Switch Active Terminal");
 +			return;
 +		}
 +		if (!(terminal instanceof TerminalEditorInput)) { throw new Error('Project area terminal must be a TerminalEditorInput'); }
@@ -12562,11 +12714,17 @@ index 00000000000..40793d3b2cd
 +			this.pane.clearInput();
 +			terminal.setGroup(this.group);
 +			await this.pane.setInput(terminal, undefined, context, token);
++			if (this.lastDimension) {
++				this.pane.layout(new Dimension(this.lastDimension.width, Math.max(0, this.lastDimension.height - 32)));
++			}
 +		}
-+		this.title.textContent = terminal.getName();
-+		this.title.title = localize('switchTerminal', "Switch Active Terminal");
 +		if (terminal.terminalInstance) { this.terminalEditorService.setActiveInstance(terminal.terminalInstance); }
 +		this.pane.setVisible(this.visible);
++		this.renderTabs();
++		if (this.pendingFocus) {
++			this.pendingFocus = false;
++			this.pane.focus();
++		}
 +	}
 +
 +	private async createInput(): Promise<TerminalEditorInput> {
@@ -12581,7 +12739,10 @@ index 00000000000..40793d3b2cd
 +		this.pane.setVisible(visible);
 +	}
 +
-+	layout(dimension: Dimension): void { this.pane.layout(new Dimension(dimension.width, Math.max(0, dimension.height - 32))); }
++	layout(dimension: Dimension): void {
++		this.lastDimension = dimension;
++		this.pane.layout(new Dimension(dimension.width, Math.max(0, dimension.height - 32)));
++	}
 +	focus(): void { this.pane.focus(); }
 +	override dispose(): void {
 +		this.pane.setVisible(false);
@@ -13796,7 +13957,6 @@ index 00000000000..abc9829f174
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 new file mode 100644
-index 00000000000..8925ed768f2
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 @@ -0,0 +1,446 @@
@@ -13872,7 +14032,7 @@ index 00000000000..8925ed768f2
 +				localize('multiplexer.openFoldersInWorkingArea.off', "Standard folder and workspace opens never route into the Working Area. Opens triggered from a Working Area open a new standalone window without repurposing the Working Area."),
 +				localize('multiplexer.openFoldersInWorkingArea.always', "Standard folder and workspace opens route into the Working Area unless an explicit new-window action or flag is used.")
 +			],
-+			default: 'whenInWorkingArea',
++			default: 'always',
 +			scope: ConfigurationScope.APPLICATION,
 +			markdownDescription: localize('multiplexer.openFoldersInWorkingArea', "Controls whether standard folder and workspace opens (such as File > Open Folder, Open Recent, Welcome, or plain CLI reuse) open inside the Working Area. Explicit New Window actions and `--new-window` always open a standalone window.")
 +		}
@@ -14248,10 +14408,9 @@ index 00000000000..8925ed768f2
 +registerWorkbenchContribution2('workbench.contrib.nativeMultiplexer', MultiplexerContribution, WorkbenchPhase.BlockRestore);
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
 new file mode 100644
-index 00000000000..2d7cd9ffc1d
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
-@@ -0,0 +1,21 @@
+@@ -0,0 +1,25 @@
 +/* Native tile chrome stays above editor content without replacing shared workbench parts. */
 +.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
 +.multiplexer-overlay .native-multiplexer { visibility: hidden; }
@@ -14266,9 +14425,13 @@ index 00000000000..2d7cd9ffc1d
 +.native-multiplexer .multiplexer-pending p { overflow-wrap: anywhere; }
 +.native-multiplexer .multiplexer-pending button { border-color: var(--vscode-button-border, var(--vscode-editorGroup-border)); }
 +.native-multiplexer .multiplexer-sash { position: absolute; z-index: 1; pointer-events: auto; touch-action: none; }
++.native-multiplexer .multiplexer-sash::after { content: ''; position: absolute; pointer-events: none; background: var(--vscode-editorGroup-border, rgba(128, 128, 128, 0.35)); opacity: 0.55; }
 +.native-multiplexer .multiplexer-sash.columns { right: 0; top: 0; width: 4px; cursor: col-resize; }
++.native-multiplexer .multiplexer-sash.columns::after { top: 0; right: 0; bottom: 0; width: 1px; }
 +.native-multiplexer .multiplexer-sash.rows { left: 0; width: 100%; height: 4px; cursor: row-resize; }
++.native-multiplexer .multiplexer-sash.rows::after { left: 0; right: 0; top: 1px; height: 1px; }
 +.native-multiplexer .multiplexer-sash:hover, .native-multiplexer .multiplexer-sash:focus-visible { background: var(--vscode-sash-hoverBorder); }
++.native-multiplexer .multiplexer-sash:hover::after, .native-multiplexer .multiplexer-sash:focus-visible::after { opacity: 0; }
 +
 +.monaco-workbench .part.statusbar > .working-area-project-handle { flex: 0 0 auto; font: inherit; color: inherit; background: transparent; border: 0; padding: 0 6px; cursor: grab; }
 +.monaco-workbench .part.statusbar > .working-area-project-handle:hover { background: var(--vscode-statusBarItem-hoverBackground); }
@@ -15465,7 +15628,7 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.t
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,191 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15491,6 +15654,7 @@ new file mode 100644
 +	private presentation: TilePresentation | undefined;
 +	private viewId: string | undefined;
 +	private lastChrome = '';
++	private lastAppliedSideBarWidth: number | undefined;
 +	private readonly layoutService: IWorkbenchTileLayoutService;
 +	private overlayVisible = false;
 +	private pendingReadyGeneration: number | undefined;
@@ -15584,13 +15748,28 @@ new file mode 100644
 +		const dimension = this.layoutService.mainContainerDimension;
 +		// Ignore stale compact-grid measurements during native expansion; they otherwise shrink the shell repeatedly.
 +		if (!this.overlayVisible && this.presentation.active && Math.abs(dimension.width * zoom - viewport.width) <= 1 && Math.abs(dimension.height * zoom - viewport.height) <= 1) {
++			if (typeof this.presentation.sideBarWidth === 'number' && this.presentation.sideBarWidth > 0 && this.presentation.sideBarWidth !== this.lastAppliedSideBarWidth) {
++				const currentSideBarCss = this.layoutService.getSideBarWidth?.();
++				if (currentSideBarCss !== undefined) {
++					this.lastAppliedSideBarWidth = this.presentation.sideBarWidth;
++					const targetSideBarCss = this.presentation.sideBarWidth / zoom;
++					if (Math.abs(currentSideBarCss - targetSideBarCss) > 1) {
++						this.layoutService.setSideBarWidth?.(targetSideBarCss);
++					}
++				}
++			}
 +			const naturalBounds = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART)?.parentElement?.getBoundingClientRect();
 +			if (naturalBounds) {
 +				const chrome = { x: Math.round(naturalBounds.x * zoom), y: Math.round(naturalBounds.y * zoom), width: Math.round(naturalBounds.width * zoom), height: Math.round(naturalBounds.height * zoom) };
-+				const key = JSON.stringify(chrome);
++				const rawSideBarWidth = this.layoutService.getSideBarWidth?.();
++				const sideBarWidth = typeof rawSideBarWidth === 'number' && rawSideBarWidth > 0 ? Math.round(rawSideBarWidth * zoom) : undefined;
++				if (sideBarWidth !== undefined) {
++					this.lastAppliedSideBarWidth = sideBarWidth;
++				}
++				const key = JSON.stringify({ chrome, sideBarWidth });
 +				if (key !== this.lastChrome) {
 +					this.lastChrome = key;
-+					ipcRenderer.send('vscode:multiplexerChrome', chrome);
++					ipcRenderer.send('vscode:multiplexerChrome', chrome, sideBarWidth);
 +				}
 +			}
 +		}
@@ -16274,7 +16453,7 @@ diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.t
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,267 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16529,6 +16708,18 @@ new file mode 100644
 +		assert.strictEqual(first.state.bg, '#252526');
 +		assert.strictEqual(second.state.bg, '#000000');
 +	});
++
++	test('sidebar width reported by active tile syncs to newly activated tile without echoing back to reporting tile', () => {
++		const { window, first, second, ready } = readyFixture();
++		ipcMain.emit('vscode:multiplexerChrome', { sender: first.contents }, { x: 340, y: 40, width: 660, height: 638 }, 292);
++		assert.strictEqual(first.state.presentation?.sideBarWidth, undefined);
++
++		window.activate('second');
++		assert.strictEqual(second.state.presentation?.sideBarWidth, 292);
++		ready(second.contents, second.state.presentation!.generation!);
++		assert.strictEqual(second.state.presentation?.sideBarWidth, 292);
++		assert.strictEqual(first.state.presentation?.sideBarWidth, undefined);
++	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts
 new file mode 100644
@@ -16619,10 +16810,9 @@ index 00000000000..66e2b62fc47
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/workingAreaFolderRouting.test.ts b/src/vs/platform/multiplexer/test/electron-main/workingAreaFolderRouting.test.ts
 new file mode 100644
-index 00000000000..767cb0520df
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/workingAreaFolderRouting.test.ts
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,345 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16742,7 +16932,7 @@ index 00000000000..767cb0520df
 +}
 +
 +suite('Working Area default folder routing and host guard', () => {
-+	test('default mode (whenInWorkingArea) routes from embedded tile and multiplexer host, but not from standalone window', async () => {
++	test('default mode (always) routes folder opens from tiles, host, CLI, and standalone windows into Working Area', async () => {
 +		const h = createHarness();
 +		const targetFolder = { workspace: { id: 'folder-a', uri: URI.file('C:/work/proj-a') }, remoteAuthority: undefined };
 +
@@ -16755,6 +16945,38 @@ index 00000000000..767cb0520df
 +		assert.strictEqual(h.routedRequests.length, 1);
 +		assert.strictEqual(h.routedRequests[0].targets[0].workspaceUri, targetFolder.workspace.uri.toString());
 +		assert.strictEqual(h.routedRequests[0].focus, 'activate');
++		assert.strictEqual(h.browserWindowOpens.length, 0);
++
++		// 2. From standalone window -> also routes into Working Area under default mode (always)
++		h.setLastActive(h.standaloneWindow);
++		await (h.service as unknown as { doOpen: (...args: unknown[]) => Promise<{ windows: ICodeWindow[] }> }).doOpen(
++			baseOpenConfig({ contextWindowId: h.standaloneWindow.id }),
++			[], [targetFolder], [], false, undefined, [], []
++		);
++		assert.strictEqual(h.routedRequests.length, 2);
++		assert.strictEqual(h.browserWindowOpens.length, 0);
++
++		// 3. Cold-start CLI folder open (initialStartup with explicit CLI arg) -> routes into Working Area
++		await (h.service as unknown as { doOpen: (...args: unknown[]) => Promise<{ windows: ICodeWindow[] }> }).doOpen(
++			baseOpenConfig({ context: OpenContext.CLI, initialStartup: true, cli: { _: ['C:/work/proj-a'] } }),
++			[], [targetFolder], [], false, undefined, [], []
++		);
++		assert.strictEqual(h.routedRequests.length, 3);
++		assert.strictEqual(h.browserWindowOpens.length, 0);
++	});
++
++	test('mode=whenInWorkingArea routes from embedded tile and multiplexer host, but not from standalone window', async () => {
++		const h = createHarness();
++		h.setMode('whenInWorkingArea');
++		const targetFolder = { workspace: { id: 'folder-a', uri: URI.file('C:/work/proj-a') }, remoteAuthority: undefined };
++
++		// 1. From embedded tile
++		const tileRes = await (h.service as unknown as { doOpen: (...args: unknown[]) => Promise<{ windows: ICodeWindow[] }> }).doOpen(
++			baseOpenConfig({ contextWindowId: h.tileWindow.id }),
++			[], [targetFolder], [], false, undefined, [], []
++		);
++		assert.deepStrictEqual(tileRes.windows, [h.hostWindow]);
++		assert.strictEqual(h.routedRequests.length, 1);
 +		assert.strictEqual(h.browserWindowOpens.length, 0);
 +
 +		// 2. From multiplexer host window
@@ -16864,6 +17086,7 @@ index 00000000000..767cb0520df
 +
 +	test('unloading Working Area falls back cleanly without hijacking host window', async () => {
 +		const h = createHarness();
++		h.setMode('whenInWorkingArea');
 +		h.setUnloading(true);
 +		const targetFolder = { workspace: { id: 'folder-e', uri: URI.file('C:/work/proj-e') }, remoteAuthority: undefined };
 +
