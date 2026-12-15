@@ -2606,7 +2606,7 @@ index fed0318cc1c..9a0b7313696 100644
  	readonly forceReuseWindow?: boolean;
  	readonly forceEmpty?: boolean;
 diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/vs/platform/windows/electron-main/windowsMainService.ts
-index 52a7cb59a1e..ea61f657151 100644
+index 52a7cb59a1e..da43e766cc6 100644
 --- a/src/vs/platform/windows/electron-main/windowsMainService.ts
 +++ b/src/vs/platform/windows/electron-main/windowsMainService.ts
 @@ -9,12 +9,13 @@ import { addUNCHostToAllowlist } from '../../../base/node/unc.js';
@@ -2673,7 +2673,35 @@ index 52a7cb59a1e..ea61f657151 100644
  
  	private readonly windowsStateHandler: WindowsStateHandler;
  
-@@ -423,7 +433,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -269,6 +279,27 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+ 				}
+ 			}
+ 		}));
++
++		// Keep multiplexer WebContentsView backings in sync with theme background colors
++		this._register(this.themeMainService.onDidChangeBackgroundColor(({ windowId, color }) => {
++			if (windowId !== undefined) {
++				const embedded = this.embeddedWindows.get(windowId);
++				if (embedded) {
++					embedded.setBackgroundColor(color);
++					const hostMultiplexer = embedded.config.multiplexerTile ? this.multiplexers.get(embedded.config.multiplexerTile.hostWindowId) : undefined;
++					hostMultiplexer?.setTileBackgroundColor(embedded.descriptor.id, color);
++					return;
++				}
++				const multiplexer = this.multiplexers.get(windowId);
++				if (multiplexer) {
++					multiplexer.setBackgroundColor(color);
++				}
++				return;
++			}
++			for (const multiplexer of this.multiplexers.values()) {
++				multiplexer.setBackgroundColor(color);
++			}
++		}));
+ 	}
+ 
+ 	openEmptyWindow(openConfig: IOpenEmptyConfiguration, options?: IOpenEmptyWindowOptions): Promise<ICodeWindow[]> {
+@@ -423,7 +454,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		this.logService.trace(`windowsManager#open used window count ${usedWindows.length} (workspacesToOpen: ${workspacesToOpen.length}, foldersToOpen: ${foldersToOpen.length}, emptyToRestore: ${emptyWindowsWithBackupsToRestore.length}, maybeOpenEmptyWindow: ${maybeOpenEmptyWindow})`);
  
  		// Make sure to pass focus to the most relevant of the windows if we open multiple
@@ -2682,7 +2710,7 @@ index 52a7cb59a1e..ea61f657151 100644
  
  			// 1.) focus window we opened files in always with highest priority
  			if (filesOpenedInWindow) {
-@@ -565,6 +575,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -565,6 +596,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		// Settings can decide if files/folders open in new window or not
  		let { openFolderInNewWindow, openFilesInNewWindow } = this.shouldOpenNewWindow(openConfig);
  
@@ -2692,7 +2720,7 @@ index 52a7cb59a1e..ea61f657151 100644
  		// Handle folders to add/remove by looking for the last active workspace (not on initial startup)
  		if (!openConfig.initialStartup && (foldersToAdd.length > 0 || foldersToRemove.length > 0)) {
  			const authority = foldersToAdd.at(0)?.remoteAuthority ?? foldersToRemove.at(0)?.remoteAuthority;
-@@ -625,6 +638,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -625,6 +659,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  				addUsedWindow(await this.openInBrowserWindow({
  					userEnv: openConfig.userEnv,
  					cli: openConfig.cli,
@@ -2700,7 +2728,7 @@ index 52a7cb59a1e..ea61f657151 100644
  					initialStartup: openConfig.initialStartup,
  					filesToOpen,
  					forceNewWindow: true,
-@@ -636,12 +650,56 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -636,12 +671,56 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			}
  		}
  
@@ -2758,7 +2786,7 @@ index 52a7cb59a1e..ea61f657151 100644
  			if (windowsOnWorkspace.length > 0) {
  				const windowOnWorkspace = windowsOnWorkspace[0];
  				const filesToOpenInWindow = isEqualAuthority(filesToOpen?.remoteAuthority, windowOnWorkspace.remoteAuthority) ? filesToOpen : undefined;
-@@ -673,7 +731,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -673,7 +752,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		if (allFoldersToOpen.length > 0) {
  
  			// Check for existing instances
@@ -2767,7 +2795,7 @@ index 52a7cb59a1e..ea61f657151 100644
  			if (windowsOnFolderPath.length > 0) {
  				const windowOnFolderPath = windowsOnFolderPath[0];
  				const filesToOpenInWindow = isEqualAuthority(filesToOpen?.remoteAuthority, windowOnFolderPath.remoteAuthority) ? filesToOpen : undefined;
-@@ -701,7 +759,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -701,7 +780,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		}
  
  		// Handle empty to restore
@@ -2776,7 +2804,7 @@ index 52a7cb59a1e..ea61f657151 100644
  		if (allEmptyToRestore.length > 0) {
  			for (const emptyWindowBackupInfo of allEmptyToRestore) {
  				const remoteAuthority = emptyWindowBackupInfo.remoteAuthority;
-@@ -774,6 +832,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -774,6 +853,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			if (contextWindow?.config?.isSessionsWindow) {
  				return { windowToUse: undefined, forceNewWindow: true }; // do not replace the agents window
  			}
@@ -2786,7 +2814,7 @@ index 52a7cb59a1e..ea61f657151 100644
  			return { windowToUse: contextWindow, forceNewWindow };
  		}
  		return { windowToUse: undefined, forceNewWindow };
-@@ -787,6 +848,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -787,6 +869,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		return this.openInBrowserWindow({
  			userEnv: openConfig.userEnv,
  			cli: openConfig.cli,
@@ -2794,7 +2822,7 @@ index 52a7cb59a1e..ea61f657151 100644
  			initialStartup: openConfig.initialStartup,
  			remoteAuthority,
  			forceNewWindow: resolved.forceNewWindow,
-@@ -812,6 +874,8 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -812,6 +895,8 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			workspace: folderOrWorkspace.workspace,
  			userEnv: openConfig.userEnv,
  			cli: openConfig.cli,
@@ -2803,7 +2831,7 @@ index 52a7cb59a1e..ea61f657151 100644
  			initialStartup: openConfig.initialStartup,
  			remoteAuthority: folderOrWorkspace.remoteAuthority,
  			forceNewWindow,
-@@ -1361,6 +1425,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1361,6 +1446,9 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	private shouldOpenNewWindow(openConfig: IOpenConfiguration): { openFolderInNewWindow: boolean; openFilesInNewWindow: boolean } {
@@ -2813,7 +2841,7 @@ index 52a7cb59a1e..ea61f657151 100644
  
  		// let the user settings override how folders are open in a new window or same window unless we are forced
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
-@@ -1509,6 +1576,198 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1509,6 +1597,199 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		return this.open(openArgs);
  	}
  
@@ -2889,7 +2917,7 @@ index 52a7cb59a1e..ea61f657151 100644
 +		if (!multiplexer) {
 +			const host = this.windows.get(hostId);
 +			if (!host?.config) { throw new Error('Multiplexer host has not loaded'); }
-+			multiplexer = new MultiplexerWindow(host, this.dialogMainService);
++			multiplexer = new MultiplexerWindow(host, this.dialogMainService, this.themeMainService.getBackgroundColor());
 +			this.multiplexers.set(hostId, multiplexer);
 +			this._register(host.onDidClose(() => this.multiplexers.delete(hostId)));
 +		}
@@ -2963,7 +2991,8 @@ index 52a7cb59a1e..ea61f657151 100644
 +				const current = tile.profile ?? canonicalProfile;
 +				this.userDataProfilesMainService.resolveProfileForTile(configuration.workspace!, current.id);
 +				return this.userDataProfilesMainService.getProfileForWorkspace(configuration.workspace!) ?? current;
-+			}
++			},
++			this.themeMainService.getBackgroundColor()
 +		);
 +		this.embeddedWindows.set(tile.id, tile);
 +		const subscriptions = new DisposableStore();
@@ -3012,7 +3041,7 @@ index 52a7cb59a1e..ea61f657151 100644
  	private async openInBrowserWindow(options: IOpenBrowserWindowOptions): Promise<ICodeWindow> {
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
  
-@@ -1520,7 +1779,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1520,7 +1801,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		let window: ICodeWindow | undefined;
  		if (!options.forceNewWindow && !options.forceNewTabbedWindow) {
  			window = options.windowToUse || (lastActiveWindow?.config?.isSessionsWindow ? undefined : lastActiveWindow);
@@ -3024,7 +3053,7 @@ index 52a7cb59a1e..ea61f657151 100644
  				window.focus();
  			}
  		}
-@@ -1541,6 +1803,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1541,6 +1825,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			windowId: -1,	// Will be filled in by the window once loaded later
  
  			mainPid: process.pid,
@@ -3032,7 +3061,7 @@ index 52a7cb59a1e..ea61f657151 100644
  
  			appRoot: this.environmentMainService.appRoot,
  			execPath: process.execPath,
-@@ -1607,6 +1870,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1607,6 +1892,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			mark('code/willCreateCodeWindow');
  			const createdWindow = window = this.instantiationService.createInstance(CodeWindow, {
  				state,
@@ -3040,7 +3069,7 @@ index 52a7cb59a1e..ea61f657151 100644
  				extensionDevelopmentPath: configuration.extensionDevelopmentPath,
  				isExtensionTestHost: !!configuration.extensionTestsPath,
  				isSessionsWindow: configuration.isSessionsWindow
-@@ -1689,13 +1953,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1689,13 +1975,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	private async doOpenInBrowserWindow(window: ICodeWindow, configuration: INativeWindowConfiguration, options: IOpenBrowserWindowOptions, defaultProfile: IUserDataProfile): Promise<void> {
@@ -3062,7 +3091,7 @@ index 52a7cb59a1e..ea61f657151 100644
  				configuration.backupPath = this.backupMainService.registerWorkspaceBackup({
  					workspace: configuration.workspace,
  					remoteAuthority: configuration.remoteAuthority
-@@ -1726,14 +1997,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1726,14 +2019,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		if (configuration.isSessionsWindow) {
  			configuration.profiles.profile = this.userDataProfilesMainService.profiles.find(p => p.isAgentsWindowProfile) ?? await this.userDataProfilesMainService.createAgentsWindowProfile();
  		} else {
@@ -3080,7 +3109,7 @@ index 52a7cb59a1e..ea61f657151 100644
  				await this.userDataProfilesMainService.setProfileForWorkspace(workspace, profile);
  			}
  		}
-@@ -1778,14 +2048,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1778,14 +2070,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	getFocusedWindow(): ICodeWindow | undefined {
  		const window = BrowserWindow.getFocusedWindow();
  		if (window) {
@@ -3098,7 +3127,7 @@ index 52a7cb59a1e..ea61f657151 100644
  	}
  
  	private getLastActiveWindowForAuthority(remoteAuthority: string | undefined): ICodeWindow | undefined {
-@@ -1827,10 +2098,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1827,10 +2120,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	getWindowById(windowId: number): ICodeWindow | undefined {
@@ -6645,10 +6674,9 @@ index 00000000000..c48cb2f12ad
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexer.ts b/src/vs/platform/multiplexer/common/multiplexer.ts
 new file mode 100644
-index 00000000000..75dbf3350d7
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexer.ts
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,56 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6689,6 +6717,7 @@ index 00000000000..75dbf3350d7
 +	readonly active: boolean;
 +	readonly viewport: { readonly width: number; readonly height: number };
 +	readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
++	readonly generation?: number;
 +}
 +
 +export type TileStartupResult =
@@ -7774,10 +7803,9 @@ index 00000000000..603681e10ac
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/hostedSurface.ts b/src/vs/platform/multiplexer/electron-main/hostedSurface.ts
 new file mode 100644
-index 00000000000..7d1b2bf702d
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/hostedSurface.ts
-@@ -0,0 +1,44 @@
+@@ -0,0 +1,53 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -7797,18 +7825,27 @@ index 00000000000..7d1b2bf702d
 +		readonly descriptor: TileDescriptor,
 +		options: WebContentsViewConstructorOptions,
 +		readonly activate: () => void,
-+		readonly closeSurface: () => void
++		readonly closeSurface: () => void,
++		initialBackgroundColor?: string
 +	) {
 +		super();
 +		// Electron supplied this exact WebContents for window.open's WindowProxy.
 +		// Dropping it would break opener identity and the shared service runtime.
 +		if (!options.webContents) { throw new Error('Missing auxiliary surface WebContents'); }
 +		this.view = new WebContentsView(options);
++		if (initialBackgroundColor) {
++			this.view.setBackgroundColor(initialBackgroundColor);
++		}
 +		this.contents = this.view.webContents;
 +		hosted.set(this.view.webContents, this);
 +		this.view.setVisible(false);
 +		this.view.webContents.on('focus', activate);
 +		this.view.webContents.once('destroyed', closeSurface);
++	}
++	setBackgroundColor(color: string): void {
++		if (!this.contents.isDestroyed() && color) {
++			this.view.setBackgroundColor(color);
++		}
 +	}
 +	override dispose(): void {
 +		const contents = this.contents;
@@ -8714,10 +8751,9 @@ index 00000000000..919df8c1ce5
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
 new file mode 100644
-index 00000000000..f4ee6519bb0
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,537 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8755,15 +8791,23 @@ index 00000000000..f4ee6519bb0
 +	// Insertion order keeps an existing modal owner visible until it releases.
 +	// Optional surfaceId tracks modals opened inside a HostedSurface owned by that tile.
 +	private readonly overlayOwners = new Map<TileWorkbenchView, string | undefined>();
++	private backgroundColor: string | undefined;
++	private readonly lastBounds = new WeakMap<object, Rectangle>();
++	private readonly lastVisible = new WeakMap<object, boolean>();
++	private viewOrder: object[] = [];
++	private presentedActiveTile: TileWorkbenchView | undefined;
++	private activationGeneration = 0;
++	private pendingActivation: { readonly from: TileWorkbenchView; readonly to: TileWorkbenchView; readonly generation: number; readonly timer: ReturnType<typeof setTimeout> } | undefined;
 +
 +	get isUnloading(): boolean { return this.unloadTransactions.size > 0 || this.committedUnloads.size > 0; }
 +	get isPreparingUnload(): boolean { return this.unloadTransactions.size > 0; }
 +
-+	constructor(readonly host: ICodeWindow, private readonly dialogs: IDialogMainService) {
++	constructor(readonly host: ICodeWindow, private readonly dialogs: IDialogMainService, initialBackgroundColor?: string) {
 +		super();
++		this.backgroundColor = initialBackgroundColor;
 +		const native = host.win;
 +		if (!native || native.isDestroyed()) { throw new Error('Multiplexer host is unavailable'); }
-+		this._register(Event.fromNodeEventEmitter(native, 'resize')(() => this.layout()));
++		this._register(Event.fromNodeEventEmitter(native, 'resize')(() => { this.cancelPendingActivation(); this.layout(); }));
 +		this._register(host.onDidClose(() => this.dispose()));
 +		const contents = host.getWebContents();
 +		if (contents) { this.registerNavigation(contents); }
@@ -8822,15 +8866,22 @@ index 00000000000..f4ee6519bb0
 +			if (visible) { this.overlayOwners.set(tile, surfaceId); } else { this.overlayOwners.delete(tile); }
 +			this.layout();
 +		};
++		const presentationReady = (event: { sender: WebContents }, generation: unknown) => {
++			if (typeof generation !== 'number' || !this.pendingActivation || this.pendingActivation.generation !== generation) { return; }
++			if (!this.pendingActivation.to.matches(event.sender)) { return; }
++			this.commitPendingActivation();
++		};
 +		validatedIpcMain.on('vscode:multiplexerOverlay', overlay);
 +		validatedIpcMain.on('vscode:workingAreaSurfaceState', surfaceState);
 +		validatedIpcMain.on('vscode:multiplexerActivate', activate);
 +		validatedIpcMain.on('vscode:multiplexerChrome', chrome);
++		validatedIpcMain.on('vscode:multiplexerPresentationReady', presentationReady);
 +		this._register(toDisposable(() => {
 +			validatedIpcMain.removeListener('vscode:multiplexerActivate', activate);
 +			validatedIpcMain.removeListener('vscode:multiplexerChrome', chrome);
 +			validatedIpcMain.removeListener('vscode:workingAreaSurfaceState', surfaceState);
 +			validatedIpcMain.removeListener('vscode:multiplexerOverlay', overlay);
++			validatedIpcMain.removeListener('vscode:multiplexerPresentationReady', presentationReady);
 +		}));
 +	}
 +
@@ -8847,17 +8898,35 @@ index 00000000000..f4ee6519bb0
 +	hasHostedSurface(tileId: string): boolean { return this.surfaces.has(tileId); }
 +	getHostedSurfaceState(tileId: string): { readonly status: 'connecting' | 'ready' | 'failed'; readonly message?: string } | undefined { return this.surfaceStates.get(tileId); }
 +
++	setBackgroundColor(color: string): void {
++		if (!color || this.closed) { return; }
++		this.backgroundColor = color;
++		for (const tile of this.tiles.values()) { tile.setBackgroundColor(color); }
++		for (const surface of this.surfaces.values()) { surface.setBackgroundColor(color); }
++	}
++
++	setTileBackgroundColor(tileId: string, color: string): void {
++		if (!color || this.closed) { return; }
++		this.tiles.get(tileId)?.setBackgroundColor(color);
++		for (const surface of this.surfaces.values()) {
++			if (surface.descriptor.ownerTileId === tileId) {
++				surface.setBackgroundColor(color);
++			}
++		}
++	}
++
 +	createHostedSurface(descriptor: TileDescriptor, options: WebContentsViewConstructorOptions): WebContents {
 +		if (this.closed || this.isUnloading || !descriptor.ownerTileId || !this.tiles.has(descriptor.ownerTileId) || this.surfaces.has(descriptor.id)) { throw new Error('Invalid or duplicate hosted surface owner'); }
 +		const surface = new HostedSurface(descriptor, options, () => this.activate(descriptor.id), () => {
 +			if (!this.host.win?.isDestroyed()) { this.host.win?.contentView.removeChildView(surface.view); }
++			this.forgetView(surface.view);
 +			this.surfaces.delete(descriptor.id);
 +			for (const [owner, targetSurface] of this.overlayOwners) {
 +				if (targetSurface === descriptor.id) { this.overlayOwners.set(owner, undefined); }
 +			}
 +			surface.dispose();
 +			if (this.state?.tiles.some(tile => tile.id === descriptor.id)) { this.removeTile(descriptor.id); }
-+		});
++		}, this.backgroundColor);
 +		this.surfaceStates.set(descriptor.id, { status: 'connecting' });
 +		this.surfaces.set(descriptor.id, surface);
 +		this.registerNavigation(surface.contents, surface.lifetime);
@@ -8966,9 +9035,18 @@ index 00000000000..f4ee6519bb0
 +		const subscriptions = new DisposableStore();
 +		this.registerNavigation(tile.getWebContents(), subscriptions);
 +		const releaseOverlay = () => {
-+			if (this.overlayOwners.delete(tile)) { this.layout(); }
++			let needsLayout = false;
++			if (this.pendingActivation && (this.pendingActivation.from === tile || this.pendingActivation.to === tile)) {
++				this.cancelPendingActivation();
++				needsLayout = true;
++			}
++			if (this.presentedActiveTile === tile) {
++				this.presentedActiveTile = undefined;
++			}
++			if (this.overlayOwners.delete(tile)) { needsLayout = true; }
++			if (needsLayout && !this.closed) { this.layout(); }
 +		};
-+		subscriptions.add(tile.onDidClose(() => { this.tiles.delete(tile.descriptor.id); releaseOverlay(); subscriptions.dispose(); }));
++		subscriptions.add(tile.onDidClose(() => { this.tiles.delete(tile.descriptor.id); this.forgetView(tile.view); releaseOverlay(); subscriptions.dispose(); }));
 +		subscriptions.add(tile.onDidDestroy(releaseOverlay));
 +		subscriptions.add(tile.onWillLoad(releaseOverlay));
 +		const navigation = (_event: ElectronEvent, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
@@ -8994,12 +9072,12 @@ index 00000000000..f4ee6519bb0
 +		for (const tile of this.overlayOwners.keys()) {
 +			if (!state?.tiles.some(item => item.id === tile.descriptor.id)) {
 +				this.overlayOwners.delete(tile);
-+				tile.view.setVisible(false);
++				this.setViewVisible(tile.view, false);
 +			}
 +		}
 +		for (const id of this.surfaceStates.keys()) { if (!state?.tiles.some(tile => tile.id === id)) { this.surfaceStates.delete(id); } }
 +		for (const [id, surface] of this.surfaces) {
-+			if (!state?.tiles.some(tile => tile.id === id)) { this.host.win?.contentView.removeChildView(surface.view); this.surfaces.delete(id); surface.dispose(); }
++			if (!state?.tiles.some(tile => tile.id === id)) { this.host.win?.contentView.removeChildView(surface.view); this.forgetView(surface.view); this.surfaces.delete(id); surface.dispose(); }
 +		}
 +		this.layout();
 +		this.changeEmitter.fire(state);
@@ -9018,6 +9096,62 @@ index 00000000000..f4ee6519bb0
 +		if (target && !target.isDestroyed()) { target.focus(); }
 +	}
 +
++	private forgetView(view: object): void {
++		this.lastBounds.delete(view);
++		this.lastVisible.delete(view);
++		const index = this.viewOrder.indexOf(view);
++		if (index >= 0) { this.viewOrder.splice(index, 1); }
++	}
++
++	private setViewBounds(view: { setBounds(bounds: Rectangle): void }, bounds: Rectangle): void {
++		const previous = this.lastBounds.get(view);
++		if (previous && previous.x === bounds.x && previous.y === bounds.y && previous.width === bounds.width && previous.height === bounds.height) {
++			return;
++		}
++		this.lastBounds.set(view, { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
++		view.setBounds(bounds);
++	}
++
++	private setViewVisible(view: { setVisible(visible: boolean): void }, visible: boolean): void {
++		if (this.lastVisible.get(view) === visible) {
++			return;
++		}
++		this.lastVisible.set(view, visible);
++		view.setVisible(visible);
++	}
++
++	private syncViewOrder(native: Electron.BrowserWindow, desired: object[]): void {
++		if (desired.length === this.viewOrder.length && desired.every((view, index) => view === this.viewOrder[index])) {
++			return;
++		}
++		if (desired.length > this.viewOrder.length && this.viewOrder.every((view, index) => desired[index] === view)) {
++			for (let i = this.viewOrder.length; i < desired.length; i++) {
++				native.contentView.addChildView(desired[i] as Electron.View);
++			}
++		} else {
++			for (const view of desired) {
++				native.contentView.addChildView(view as Electron.View);
++			}
++		}
++		this.viewOrder = desired.slice();
++	}
++
++	private cancelPendingActivation(): void {
++		if (!this.pendingActivation) { return; }
++		clearTimeout(this.pendingActivation.timer);
++		this.pendingActivation = undefined;
++	}
++
++	private commitPendingActivation(): void {
++		if (!this.pendingActivation) { return; }
++		const { to } = this.pendingActivation;
++		this.cancelPendingActivation();
++		if (this.activeTile === to) {
++			this.presentedActiveTile = to;
++		}
++		this.layout();
++	}
++
 +	private layout(): void {
 +		const native = this.host.win;
 +		if (this.closed || !native || native.isDestroyed() || !this.state) { return; }
@@ -9030,18 +9164,19 @@ index 00000000000..f4ee6519bb0
 +		const bounds = getTileBounds(this.state, content);
 +		const overlayEntry = this.overlayOwners.entries().next().value as [TileWorkbenchView, string | undefined] | undefined;
 +		if (overlayEntry) {
++			this.cancelPendingActivation();
 +			const [overlayOwner, overlaySurfaceId] = overlayEntry;
 +			const overlaySurface = overlaySurfaceId ? this.surfaces.get(overlaySurfaceId) : undefined;
 +			if (overlaySurface) {
-+				for (const tile of this.tiles.values()) { tile.view.setVisible(false); }
-+				for (const surface of this.surfaces.values()) { surface.view.setVisible(surface === overlaySurface); }
-+				overlaySurface.view.setBounds({ x: 0, y: 0, width, height });
-+				native.contentView.addChildView(overlaySurface.view);
++				for (const tile of this.tiles.values()) { this.setViewVisible(tile.view, false); }
++				for (const surface of this.surfaces.values()) { this.setViewVisible(surface.view, surface === overlaySurface); }
++				this.setViewBounds(overlaySurface.view, { x: 0, y: 0, width, height });
++				this.syncViewOrder(native, [overlaySurface.view]);
 +			} else {
-+				for (const tile of this.tiles.values()) { tile.view.setVisible(tile === overlayOwner); }
-+				for (const surface of this.surfaces.values()) { surface.view.setVisible(false); }
-+				overlayOwner.view.setBounds({ x: 0, y: 0, width, height });
-+				native.contentView.addChildView(overlayOwner.view);
++				for (const tile of this.tiles.values()) { this.setViewVisible(tile.view, tile === overlayOwner); }
++				for (const surface of this.surfaces.values()) { this.setViewVisible(surface.view, false); }
++				this.setViewBounds(overlayOwner.view, { x: 0, y: 0, width, height });
++				this.syncViewOrder(native, [overlayOwner.view]);
 +				const ownerBounds = bounds.find(rect => rect.id === overlayOwner.descriptor.id)!;
 +				overlayOwner.setPresentation({ active: true, viewport: { width, height }, bounds: ownerBounds });
 +			}
@@ -9049,34 +9184,102 @@ index 00000000000..f4ee6519bb0
 +			return;
 +		}
 +		const active = this.activeTile;
-+		if (active) {
-+			active.view.setBounds({ x: 0, y: 0, width, height });
-+			native.contentView.addChildView(active.view);
-+		}
-+		for (const rect of bounds) {
-+			const tile = this.tiles.get(rect.id);
-+			if (!tile) { continue; }
-+			const isActive = tile === active;
-+			if (!isActive) {
-+				tile.view.setBounds({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
-+				native.contentView.addChildView(tile.view);
++		const fullBounds: Rectangle = { x: 0, y: 0, width, height };
++		// Two-phase activation: when switching between two live, ready tiles, keep the
++		// previous active tile as the full-window backdrop while the newly active tile
++		// expands and paints behind it (z-index 0), then atomically commit on ack or timeout.
++		if (active && this.presentedActiveTile && this.presentedActiveTile !== active) {
++			const previousActive = this.presentedActiveTile;
++			const previousStillAlive = this.tiles.get(previousActive.descriptor.id) === previousActive && bounds.some(rect => rect.id === previousActive.descriptor.id);
++			const nextHasBounds = bounds.some(rect => rect.id === active.descriptor.id);
++			if (previousStillAlive && nextHasBounds && active.isReady && !boundsChanged) {
++				if (!this.pendingActivation || this.pendingActivation.to !== active || this.pendingActivation.from !== previousActive) {
++					this.cancelPendingActivation();
++					const generation = ++this.activationGeneration;
++					const timer = setTimeout(() => {
++						if (this.pendingActivation?.generation === generation) {
++							this.commitPendingActivation();
++						}
++					}, 120);
++					this.pendingActivation = { from: previousActive, to: active, generation, timer };
++				}
++			} else {
++				this.cancelPendingActivation();
++				this.presentedActiveTile = active;
 +			}
-+			tile.setPresentation({ active: isActive, viewport: isActive ? { width, height } : { width: rect.width, height: rect.height }, bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height } });
-+			tile.view.setVisible(true);
++		} else {
++			this.cancelPendingActivation();
++			this.presentedActiveTile = active;
++		}
++
++		const pending = this.pendingActivation;
++		const desiredOrder: object[] = [];
++		if (pending) {
++			// Phase 1: new active at bottom (preparing full-window frame), old active right above it (keeping chrome solid).
++			this.setViewBounds(pending.to.view, fullBounds);
++			this.setViewBounds(pending.from.view, fullBounds);
++			desiredOrder.push(pending.to.view, pending.from.view);
++			for (const rect of bounds) {
++				const tile = this.tiles.get(rect.id);
++				if (!tile) { continue; }
++				if (tile === pending.to) {
++					tile.setPresentation({ active: true, viewport: { width, height }, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, generation: pending.generation });
++					this.setViewVisible(tile.view, true);
++				} else if (tile === pending.from) {
++					this.setViewVisible(tile.view, true);
++				} else {
++					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++					desiredOrder.push(tile.view);
++					tile.setPresentation({ active: false, viewport: { width: rect.width, height: rect.height }, bounds: { x: 0, y: 0, width: rect.width, height: rect.height } });
++					this.setViewVisible(tile.view, true);
++				}
++			}
++		} else {
++			if (active) {
++				this.setViewBounds(active.view, fullBounds);
++				desiredOrder.push(active.view);
++			}
++			const inactiveViews: object[] = [];
++			for (const rect of bounds) {
++				const tile = this.tiles.get(rect.id);
++				if (!tile) { continue; }
++				const isActive = tile === active;
++				if (!isActive) {
++					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++					inactiveViews.push(tile.view);
++				}
++				tile.setPresentation({ active: isActive, viewport: isActive ? { width, height } : { width: rect.width, height: rect.height }, bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height } });
++				this.setViewVisible(tile.view, true);
++			}
++			// Preserve existing relative z-order of non-overlapping inactive tiles so Phase 2
++			// commit (and steady-state layouts) avoid unnecessary addChildView reorder calls.
++			inactiveViews.sort((a, b) => {
++				const ia = this.viewOrder.indexOf(a);
++				const ib = this.viewOrder.indexOf(b);
++				if (ia === -1 && ib === -1) { return 0; }
++				if (ia === -1) { return 1; }
++				if (ib === -1) { return -1; }
++				return ia - ib;
++			});
++			desiredOrder.push(...inactiveViews);
 +		}
 +		for (const rect of bounds) {
 +			const surface = this.surfaces.get(rect.id);
 +			if (!surface) { continue; }
-+			surface.view.setBounds({ x: rect.x, y: rect.y, width: rect.width, height: rect.height });
-+			native.contentView.addChildView(surface.view);
-+			surface.view.setVisible(this.surfaceStates.get(rect.id)?.status === 'ready');
++			this.setViewBounds(surface.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++			desiredOrder.push(surface.view);
++			this.setViewVisible(surface.view, this.surfaceStates.get(rect.id)?.status === 'ready');
 +		}
++		this.syncViewOrder(native, desiredOrder);
 +		if (boundsChanged) { this.changeEmitter.fire(this.state); }
 +	}
 +
 +	override dispose(): void {
 +		if (this.closed) { return; }
 +		this.closed = true;
++		this.cancelPendingActivation();
++		this.presentedActiveTile = undefined;
++		this.viewOrder = [];
 +		this.overlayOwners.clear();
 +		for (const surface of this.surfaces.values()) { surface.dispose(); }
 +		this.surfaces.clear();
@@ -9712,10 +9915,9 @@ index 00000000000..a61f42ecec2
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts b/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts
 new file mode 100644
-index 00000000000..6051c506269
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts
-@@ -0,0 +1,234 @@
+@@ -0,0 +1,254 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -9783,7 +9985,8 @@ index 00000000000..6051c506269
 +		private readonly requestPrepareUnload: (tileId: string) => Promise<boolean>,
 +		private readonly requestCancelUnload: (tileId: string) => void,
 +		private readonly requestCommitUnload: (tileId: string) => void,
-+		private readonly resolveProfile?: () => IUserDataProfile
++		private readonly resolveProfile?: () => IUserDataProfile,
++		initialBackgroundColor?: string
 +	) {
 +		super();
 +		this.configuration = configuration;
@@ -9796,6 +9999,9 @@ index 00000000000..6051c506269
 +			sandbox: true,
 +			backgroundThrottling: false
 +		} });
++		if (initialBackgroundColor) {
++			this.view.setBackgroundColor(initialBackgroundColor);
++		}
 +		this.view.setBounds({ x: 0, y: 0, width: 1, height: 1 });
 +		this.view.setVisible(false);
 +		this.getWebContents().on('focus', () => { this.focusTime = Date.now(); });
@@ -9864,8 +10070,24 @@ index 00000000000..6051c506269
 +	}
 +
 +	setPresentation(presentation: TilePresentation): void {
++		const prev = this.presentation;
++		const unchanged = !!prev
++			&& prev.active === presentation.active
++			&& prev.generation === presentation.generation
++			&& prev.viewport.width === presentation.viewport.width
++			&& prev.viewport.height === presentation.viewport.height
++			&& prev.bounds.x === presentation.bounds.x
++			&& prev.bounds.y === presentation.bounds.y
++			&& prev.bounds.width === presentation.bounds.width
++			&& prev.bounds.height === presentation.bounds.height;
 +		this.presentation = presentation;
-+		if (this.readyState) { this.send('vscode:multiplexerPresentation', presentation); }
++		if (this.readyState && !unchanged) { this.send('vscode:multiplexerPresentation', presentation); }
++	}
++
++	setBackgroundColor(color: string): void {
++		if (!this.closed && color) {
++			this.view.setBackgroundColor(color);
++		}
 +	}
 +
 +	load(configuration: INativeWindowConfiguration, options?: { isReload?: boolean }): void {
@@ -15241,10 +15463,9 @@ index 00000000000..8f6f5c2ce82
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
 new file mode 100644
-index 00000000000..6bbc97cea91
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,175 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15272,6 +15493,9 @@ index 00000000000..6bbc97cea91
 +	private lastChrome = '';
 +	private readonly layoutService: IWorkbenchTileLayoutService;
 +	private overlayVisible = false;
++	private pendingReadyGeneration: number | undefined;
++	private pendingReadyRaf1: number | undefined;
++	private pendingReadyRaf2: number | undefined;
 +
 +	constructor(
 +		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
@@ -15314,6 +15538,8 @@ index 00000000000..6bbc97cea91
 +				return;
 +			}
 +			this.presentation = presentation;
++			this.cancelPendingReadyAck();
++			this.pendingReadyGeneration = typeof presentation.generation === 'number' ? presentation.generation : undefined;
 +			mainWindow.document.body.classList.toggle('multiplexer-compact', !presentation.active);
 +			this.layout();
 +		};
@@ -15368,10 +15594,47 @@ index 00000000000..6bbc97cea91
 +				}
 +			}
 +		}
++		this.maybeAcknowledgePresentation();
++	}
++
++	private cancelPendingReadyAck(): void {
++		if (this.pendingReadyRaf1 !== undefined) {
++			mainWindow.cancelAnimationFrame(this.pendingReadyRaf1);
++			this.pendingReadyRaf1 = undefined;
++		}
++		if (this.pendingReadyRaf2 !== undefined) {
++			mainWindow.cancelAnimationFrame(this.pendingReadyRaf2);
++			this.pendingReadyRaf2 = undefined;
++		}
++	}
++
++	private maybeAcknowledgePresentation(): void {
++		const generation = this.pendingReadyGeneration;
++		if (generation === undefined || !this.presentation || this.pendingReadyRaf1 !== undefined || this.pendingReadyRaf2 !== undefined) {
++			return;
++		}
++		const zoom = getZoomFactor(mainWindow);
++		const dimension = this.layoutService.mainContainerDimension;
++		const viewport = this.presentation.viewport;
++		if (this.presentation.active && (Math.abs(dimension.width * zoom - viewport.width) > 2 || Math.abs(dimension.height * zoom - viewport.height) > 2)) {
++			return;
++		}
++		this.pendingReadyRaf1 = mainWindow.requestAnimationFrame(() => {
++			this.pendingReadyRaf1 = undefined;
++			this.pendingReadyRaf2 = mainWindow.requestAnimationFrame(() => {
++				this.pendingReadyRaf2 = undefined;
++				if (this.pendingReadyGeneration === generation) {
++					this.pendingReadyGeneration = undefined;
++					ipcRenderer.send('vscode:multiplexerPresentationReady', generation);
++				}
++			});
++		});
 +	}
 +
 +	override dispose(): void {
 +		super.dispose();
++		this.cancelPendingReadyAck();
++		this.pendingReadyGeneration = undefined;
 +		mainWindow.document.body.classList.remove('multiplexer-overlay');
 +		mainWindow.document.body.classList.remove('multiplexer-compact');
 +		this.layoutService.setEditorTileBounds(undefined);
@@ -16009,10 +16272,9 @@ index 00000000000..56299d2ce5b
 +registerSingleton(IWorkingAreaSurfaces, WorkingAreaSurfaces, InstantiationType.Eager);
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
 new file mode 100644
-index 00000000000..42611f8abf4
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,112 @@
+@@ -0,0 +1,255 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16123,6 +16385,149 @@ index 00000000000..42611f8abf4
 +		overlay(second.contents, false);
 +		window.focusTile('first');
 +		assert.strictEqual(focused, true);
++	});
++});
++
++suite('Multiplexer activation transitions and background color', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	function readyFixture(initialBg = '#1e1e1e') {
++		const order: object[] = [];
++		let addChildCalls = 0;
++		const native = Object.assign(new EventEmitter(), {
++			isDestroyed: () => false,
++			getContentSize: () => [1000, 700],
++			contentView: {
++				addChildView: (view: object) => {
++					addChildCalls++;
++					const index = order.indexOf(view);
++					if (index >= 0) { order.splice(index, 1); }
++					order.push(view);
++				}
++			}
++		});
++		const host = { win: native, onDidClose: Event.None, getWebContents: () => undefined } as unknown as ICodeWindow;
++		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService, initialBg));
++		const tile = (id: string) => {
++			const close = store.add(new Emitter<void>());
++			const destroy = store.add(new Emitter<void>());
++			const load = store.add(new Emitter<ILoadEvent>());
++			const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, isCrashed: () => false }) as unknown as WebContents;
++			const state = { visible: false, bounds: {} as Rectangle, boundsCalls: 0, bg: initialBg, presentation: undefined as TilePresentation | undefined };
++			const view = {
++				setBounds: (bounds: Rectangle) => { state.bounds = bounds; state.boundsCalls++; },
++				setVisible: (visible: boolean) => { state.visible = visible; }
++			};
++			const runtime = {
++				isReady: true,
++				descriptor: { id, content: { kind: 'project' }, runtimeTarget: { id, label: id, workspace: URI.file('/' + id) } },
++				view, getWebContents: () => contents, matches: (sender: WebContents) => sender === contents,
++				onDidClose: close.event, onDidDestroy: destroy.event, onWillLoad: load.event, onDidChangeProfile: Event.None,
++				setPresentation: (presentation: TilePresentation) => { state.presentation = presentation; },
++				setBackgroundColor: (color: string) => { state.bg = color; },
++				dispose: () => close.fire()
++			} as unknown as TileWorkbenchView;
++			window.addTile(runtime);
++			return { runtime, contents, state, view, close, destroy, load };
++		};
++		const first = tile('first');
++		const second = tile('second');
++		const third = tile('third');
++		window.activate('first');
++		// Wait/ack initial activation if pending
++		const ready = (sender: WebContents, generation: unknown) => ipcMain.emit('vscode:multiplexerPresentationReady', { sender }, generation);
++		if (first.state.presentation?.generation !== undefined) {
++			ready(first.contents, first.state.presentation.generation);
++		}
++		const resetCounters = () => {
++			addChildCalls = 0;
++			first.state.boundsCalls = 0;
++			second.state.boundsCalls = 0;
++			third.state.boundsCalls = 0;
++		};
++		return { window, first, second, third, order, ready, resetCounters, getAddChildCalls: () => addChildCalls };
++	}
++
++	test('two-phase activation keeps old active chrome intact until new tile acks, then commits with zero z-order churn', () => {
++		const { window, first, second, third, order, ready, resetCounters, getAddChildCalls } = readyFixture();
++		const full = { x: 0, y: 0, width: 1000, height: 700 };
++		assert.deepStrictEqual(first.state.bounds, full);
++		assert.strictEqual(order[0], first.view);
++
++		resetCounters();
++		window.activate('second');
++
++		// Phase 1: second expanded at bottom (z-index 0), first still full-window right above it (z-index 1), third untouched
++		assert.deepStrictEqual(second.state.bounds, full);
++		assert.deepStrictEqual(first.state.bounds, full);
++		assert.strictEqual(first.state.presentation?.active, true);
++		assert.strictEqual(second.state.presentation?.active, true);
++		assert.strictEqual(typeof second.state.presentation?.generation, 'number');
++		assert.deepStrictEqual(order, [second.view, first.view, third.view]);
++		assert.strictEqual(third.state.boundsCalls, 0);
++
++		// Wrong sender or stale generation is ignored
++		const gen = second.state.presentation!.generation!;
++		ready(first.contents, gen);
++		ready(second.contents, gen + 99);
++		assert.deepStrictEqual(first.state.bounds, full);
++
++		// Phase 2 commit: ack from second shrinks first with ZERO addChildView calls and ZERO setBounds on second/third
++		resetCounters();
++		ready(second.contents, gen);
++		assert.strictEqual(getAddChildCalls(), 0);
++		assert.strictEqual(second.state.boundsCalls, 0);
++		assert.strictEqual(third.state.boundsCalls, 0);
++		assert.strictEqual(first.state.boundsCalls, 1);
++		assert.notDeepStrictEqual(first.state.bounds, full);
++		assert.strictEqual(first.state.presentation?.active, false);
++		assert.deepStrictEqual(order, [second.view, first.view, third.view]);
++	});
++
++	test('activating back to previous tile during Phase 1 cancels cleanly without resizing old active', () => {
++		const { window, first, second, resetCounters } = readyFixture();
++		const full = { x: 0, y: 0, width: 1000, height: 700 };
++		window.activate('second');
++		assert.deepStrictEqual(first.state.bounds, full);
++
++		resetCounters();
++		window.activate('first');
++		assert.strictEqual(first.state.boundsCalls, 0);
++		assert.deepStrictEqual(first.state.bounds, full);
++		assert.strictEqual(second.state.presentation?.active, false);
++		assert.notDeepStrictEqual(second.state.bounds, full);
++	});
++
++	test('two-phase activation falls back cleanly on timeout when renderer does not ack', async () => {
++		const { window, first, second } = readyFixture();
++		const full = { x: 0, y: 0, width: 1000, height: 700 };
++		window.activate('second');
++		assert.deepStrictEqual(first.state.bounds, full);
++		await new Promise(resolve => setTimeout(resolve, 180));
++		assert.notDeepStrictEqual(first.state.bounds, full);
++		assert.strictEqual(first.state.presentation?.active, false);
++		assert.deepStrictEqual(second.state.bounds, full);
++	});
++
++	test('crashing previous active tile during Phase 1 immediately commits layout to new active tile', () => {
++		const { window, first, second } = readyFixture();
++		const full = { x: 0, y: 0, width: 1000, height: 700 };
++		window.activate('second');
++		assert.deepStrictEqual(first.state.bounds, full);
++		first.destroy.fire();
++		assert.notDeepStrictEqual(first.state.bounds, full);
++		assert.strictEqual(first.state.presentation?.active, false);
++		assert.deepStrictEqual(second.state.bounds, full);
++	});
++
++	test('setBackgroundColor and setTileBackgroundColor propagate theme colors to tiles', () => {
++		const { window, first, second } = readyFixture('#1e1e1e');
++		window.setBackgroundColor('#252526');
++		assert.strictEqual(first.state.bg, '#252526');
++		assert.strictEqual(second.state.bg, '#252526');
++		window.setTileBackgroundColor('second', '#000000');
++		assert.strictEqual(first.state.bg, '#252526');
++		assert.strictEqual(second.state.bg, '#000000');
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts
@@ -16836,3 +17241,47 @@ index 00000000000..f203661da33
 +		assert.strictEqual(prepared[0].transfer?.operationId, 'op-fresh-2:42');
 +	});
 +});
+diff --git a/src/vs/platform/theme/electron-main/themeMainService.ts b/src/vs/platform/theme/electron-main/themeMainService.ts
+index c2146132485..432a04b6885 100644
+--- a/src/vs/platform/theme/electron-main/themeMainService.ts
++++ b/src/vs/platform/theme/electron-main/themeMainService.ts
+@@ -16,6 +16,7 @@ export interface IThemeMainService {
+ 	readonly _serviceBrand: undefined;
+ 
+ 	readonly onDidChangeColorScheme: Event<IColorScheme>;
++	readonly onDidChangeBackgroundColor: Event<{ readonly windowId: number | undefined; readonly color: string }>;
+ 
+ 	getBackgroundColor(): string;
+ 
+diff --git a/src/vs/platform/theme/electron-main/themeMainServiceImpl.ts b/src/vs/platform/theme/electron-main/themeMainServiceImpl.ts
+index 0009eb39c87..84ca7a7609a 100644
+--- a/src/vs/platform/theme/electron-main/themeMainServiceImpl.ts
++++ b/src/vs/platform/theme/electron-main/themeMainServiceImpl.ts
+@@ -75,6 +75,9 @@ export class ThemeMainService extends Disposable implements IThemeMainService {
+ 	private readonly _onDidChangeColorScheme = this._register(new Emitter<IColorScheme>());
+ 	readonly onDidChangeColorScheme = this._onDidChangeColorScheme.event;
+ 
++	private readonly _onDidChangeBackgroundColor = this._register(new Emitter<{ readonly windowId: number | undefined; readonly color: string }>());
++	readonly onDidChangeBackgroundColor = this._onDidChangeBackgroundColor.event;
++
+ 	constructor(
+ 		@IStateService private stateService: IStateService,
+ 		@IConfigurationService private configurationService: IConfigurationService,
+@@ -98,6 +101,7 @@ export class ThemeMainService extends Disposable implements IThemeMainService {
+ 		this._register(Event.fromNodeEventEmitter(electron.nativeTheme, 'updated')(() => {
+ 			this.logThemeSettings();
+ 			this._onDidChangeColorScheme.fire(this.getColorScheme());
++			this._onDidChangeBackgroundColor.fire({ windowId: undefined, color: this.getBackgroundColor() });
+ 		}));
+ 	}
+ 
+@@ -236,6 +240,9 @@ export class ThemeMainService extends Disposable implements IThemeMainService {
+ 		if (typeof windowId === 'number') {
+ 			this.updateBackgroundColor(windowId, splash);
+ 		}
++		if (splash.colorInfo.background) {
++			this._onDidChangeBackgroundColor.fire({ windowId, color: splash.colorInfo.background });
++		}
+ 
+ 		// Update system theme
+ 		this.updateSystemColorTheme();
