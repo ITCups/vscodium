@@ -285,10 +285,52 @@ def find_phub() -> str:
     return "phub"
 
 
+def find_git() -> str:
+    if os.name == "nt":
+        for env_key in ("ProgramFiles", "ProgramFiles(x86)"):
+            base = os.environ.get(env_key)
+            if base:
+                candidate = Path(base) / "Git" / "cmd" / "git.exe"
+                if candidate.is_file():
+                    return str(candidate)
+    found = shutil.which("git")
+    return found or "git"
+
+
+def _resolve_upstream_ref(git_bin: str, repo_root: Path) -> str | None:
+    """Resolve the upstream tracking ref for HEAD without using `@{u}` braces.
+
+    MSYS2's `git.exe` applies brace expansion to raw Windows argv (`HEAD..@{u}` -> `HEAD..@u`).
+    Using `symbolic-ref` + `for-each-ref --format=%(upstream)` avoids `{}` completely.
+    """
+    sym_r = subprocess.run(
+        [git_bin, "-C", str(repo_root), "symbolic-ref", "-q", "HEAD"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=GIT_TIMEOUT_SECONDS,
+    )
+    head_ref = (sym_r.stdout or "").strip()
+    if sym_r.returncode != 0 or not head_ref:
+        return None
+    up_r = subprocess.run(
+        [git_bin, "-C", str(repo_root), "for-each-ref", "--format=%(upstream)", head_ref],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=GIT_TIMEOUT_SECONDS,
+    )
+    if up_r.returncode != 0:
+        return None
+    upstream = (up_r.stdout or "").strip()
+    return upstream or None
+
+
 def check_git_upstream(repo_root: Path, *, fetch: bool = True) -> tuple[str, int]:
     """Return (HEAD sha, commits behind upstream)."""
+    git_bin = find_git()
     head_r = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-parse", "HEAD"],
+        [git_bin, "-C", str(repo_root), "rev-parse", "HEAD"],
         capture_output=True,
         text=True,
         check=True,
@@ -297,7 +339,7 @@ def check_git_upstream(repo_root: Path, *, fetch: bool = True) -> tuple[str, int
     head_sha = head_r.stdout.strip()
     if fetch:
         fetch_r = subprocess.run(
-            ["git", "-C", str(repo_root), "fetch", "--quiet"],
+            [git_bin, "-C", str(repo_root), "fetch", "--quiet"],
             capture_output=True,
             text=True,
             check=False,
@@ -308,8 +350,16 @@ def check_git_upstream(repo_root: Path, *, fetch: bool = True) -> tuple[str, int
             raise RuntimeError(
                 f"git fetch failed ({detail}); fix upstream connectivity or pass --skip-git-fetch."
             )
+    upstream_ref = _resolve_upstream_ref(git_bin, repo_root)
+    if not upstream_ref:
+        if fetch:
+            raise RuntimeError(
+                "Could not compare HEAD against upstream (no upstream tracking branch configured); "
+                "configure an upstream tracking branch or pass --skip-git-fetch."
+            )
+        return head_sha, 0
     rev_r = subprocess.run(
-        ["git", "-C", str(repo_root), "rev-list", "--count", "HEAD..@{u}"],
+        [git_bin, "-C", str(repo_root), "rev-list", "--count", f"HEAD..{upstream_ref}"],
         capture_output=True,
         text=True,
         check=False,
@@ -319,7 +369,7 @@ def check_git_upstream(repo_root: Path, *, fetch: bool = True) -> tuple[str, int
         if fetch:
             detail = (rev_r.stderr or rev_r.stdout or "").strip() or f"exit {rev_r.returncode}"
             raise RuntimeError(
-                f"Could not compare HEAD against upstream @{{u}} ({detail}); "
+                f"Could not compare HEAD against upstream {upstream_ref} ({detail}); "
                 "configure an upstream tracking branch or pass --skip-git-fetch."
             )
         return head_sha, 0

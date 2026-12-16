@@ -369,11 +369,12 @@ class PublishHubReleaseTests(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "git fetch failed"):
                     pub.check_git_upstream(root, fetch=True)
 
-            # Missing upstream @{u} raises when fetch=True, returns behind=0 when fetch=False
+            # Missing upstream tracking ref raises when fetch=True, returns behind=0 when fetch=False
             seq_no_upstream = [
                 mock.Mock(returncode=0, stdout="deadbeef1234\n", stderr=""),
                 mock.Mock(returncode=0, stdout="", stderr=""),
-                mock.Mock(returncode=128, stdout="", stderr="fatal: no upstream configured"),
+                mock.Mock(returncode=0, stdout="refs/heads/master\n", stderr=""),
+                mock.Mock(returncode=0, stdout="\n", stderr=""),
             ]
             with mock.patch.object(pub.subprocess, "run", side_effect=seq_no_upstream):
                 with self.assertRaisesRegex(RuntimeError, "Could not compare HEAD"):
@@ -381,10 +382,32 @@ class PublishHubReleaseTests(unittest.TestCase):
 
             seq_skip_fetch = [
                 mock.Mock(returncode=0, stdout="deadbeef1234\n", stderr=""),
-                mock.Mock(returncode=128, stdout="", stderr="fatal: no upstream"),
+                mock.Mock(returncode=1, stdout="", stderr=""),
             ]
             with mock.patch.object(pub.subprocess, "run", side_effect=seq_skip_fetch):
                 self.assertEqual(pub.check_git_upstream(root, fetch=False), ("deadbeef1234", 0))
+
+            # Upstream comparison avoids `@{u}` braces (immune to MSYS2 argv brace expansion)
+            recorded_cmds: list[list[str]] = []
+            seq_ok = [
+                mock.Mock(returncode=0, stdout="deadbeef1234\n", stderr=""),
+                mock.Mock(returncode=0, stdout="", stderr=""),
+                mock.Mock(returncode=0, stdout="refs/heads/master\n", stderr=""),
+                mock.Mock(returncode=0, stdout="refs/remotes/origin/master\n", stderr=""),
+                mock.Mock(returncode=0, stdout="3\n", stderr=""),
+            ]
+
+            def _record_run(cmd: list[str], **_kwargs: object) -> mock.Mock:
+                recorded_cmds.append(list(cmd))
+                return seq_ok[len(recorded_cmds) - 1]
+
+            with mock.patch.object(pub.subprocess, "run", side_effect=_record_run):
+                self.assertEqual(pub.check_git_upstream(root, fetch=True), ("deadbeef1234", 3))
+            self.assertEqual(recorded_cmds[-1][-1], "HEAD..refs/remotes/origin/master")
+            for cmd in recorded_cmds:
+                for arg in cmd:
+                    self.assertNotIn("{", arg)
+                    self.assertNotIn("}", arg)
 
             # fetch_server_manifest distinguishes HTTP 404 from unrelated stderr containing "404"
             with mock.patch.object(
