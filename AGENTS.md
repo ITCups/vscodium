@@ -41,6 +41,8 @@ vscodium/
 
 ## Publishing Releases to Project Hub
 
+**Standard rollout rule:** After rebuilding `VSCode-win32-x64`, publish the new desktop build to Project Hub (`python scripts/publish_hub_release.py --package-win32-zip --auto-bump-patch`) so installed VSCodium instances fetch and apply it via the Project Hub auto-updater extension. Do not recommend manual local directory swaps (`_review/swap-multiplexer-install.ps1`) as the default update path unless the user explicitly requests a manual local swap.
+
 VSCodium Insiders client and remote-server builds are published to Project Hub (`slug: vscodium`) via `scripts/publish_hub_release.py`:
 
 - **Artifact mapping (3-part SemVer `X.Y.Z`):**
