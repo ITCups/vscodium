@@ -85,12 +85,12 @@ codium --project-multiplexer /path/to/project-a /path/to/project-b
 codium --project-multiplexer
 ```
 
-The second command restores the saved layout. By default, opening any project folder or workspace routes into the Working Area (`multiplexer.openFoldersInWorkingArea: "always"`).
+The second command restores the saved layout. Multiple independent Working Area windows are supported and persisted per host window. By default, standard folder/workspace opens route into the active Working Area when triggered from a Working Area window and stay standalone from standalone windows (`multiplexer.openFoldersInWorkingArea: "whenInWorkingArea"`).
 
 - Append projects with **+ Project** or **Add Projects to Working Area**. Select recent folders or Browse for multiple folders. Opening an existing workspace reuses its runtime when URI, remote authority and profile match; **Open another instance** is explicit.
 - Standard folder and workspace opens (**File → Open Folder**, **Open Recent**, Welcome, `vscode.openFolder`, plain CLI opens) are controlled by the application-scoped setting `multiplexer.openFoldersInWorkingArea`:
-  - `"always"` *(default)*: routes standard folder/workspace opens into the Working Area regardless of caller window (including cold-start CLI folder opens).
-  - `"whenInWorkingArea"`: routes standard folder/workspace opens into the active Working Area when triggered from a Working Area tile or host, while keeping standard standalone behavior from standalone windows.
+  - `"whenInWorkingArea"` *(default)*: routes standard folder/workspace opens into the active Working Area when triggered from a Working Area tile or host, while keeping standard standalone behavior from standalone windows.
+  - `"always"`: routes standard folder/workspace opens into the Working Area regardless of caller window (including cold-start CLI folder opens), except explicit standalone reuse (`forceReuseWindow`).
   - `"off"`: never routes standard opens into the Working Area (opens triggered from a Working Area create a new standalone window without repurposing the Working Area host or tiles).
   - Explicit **New Window** actions (`forceNewWindow` / `forceNewWindowForWorkspace` / `--new-window`) always open a standalone window under all modes.
 - Drag headers to rearrange tiles. Placement controls accept one-based row, column, minimum row span and minimum column span, then ask which direction to move neighbors. Neighbors grow to fill gaps; larger minimum spans may add tracks. Drag sashes to redistribute adjacent track widths/heights.
@@ -115,7 +115,7 @@ Inside a working-area project:
 - **Open Active Editor as Working Tile** promotes the existing file input and dirty model. **Return to Project** returns its contents before removing the surface.
 - **Move View to Working Area** selects a native or extension-contributed view. When the interface must be recreated, the warning explains the state risk; Cancel leaves it in place. The owning extension host is retained.
 
-Project Hub in a capable build appends/reuses on ordinary Open. Ctrl-click appends without taking focus, allowing repeated project opens; Shift-click repeats the complete last menu action; Alt-click opens a standalone window. OMP/AGY actions require the selected executable on the target machine and never fall back to another provider. Hub Notifier exposes equivalent explicit launch choices; phone relays require a connected desktop advertising version 1 launch capabilities. Acceptance acknowledges dispatch, not completed remote connection or agent startup.
+Project Hub in a capable build is caller-aware: if the exact project (URI, remote authority and profile) is already open in any window or Working Area tile, clicking focuses it; otherwise, clicks inside a Working Area add a tile to *that* Working Area, clicks in an empty window adopt *that* empty window in-place as a new independent Working Area, and clicks in a workspace-bearing standalone window replace the workspace in-place (with Ctrl-click opening a new background standalone window and Shift-click opening a new standalone window). Alt-click always opens a standalone window. OMP/AGY actions require the selected executable on the target machine and never fall back to another provider. Hub Notifier exposes equivalent explicit launch choices; phone relays require a connected desktop advertising version 1 launch capabilities. Acceptance acknowledges dispatch, not completed remote connection or agent startup.
 
 External working-area links disclose the registered project and any different exact requested file/directory before opening. If that path is a directory it becomes the project folder; agent approval names both targets. Standalone opening creates a distinct window rather than reusing a matching existing project window.
 

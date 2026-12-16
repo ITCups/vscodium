@@ -2533,7 +2533,7 @@ index 484851fc08e..3db78d2b1ae 100644
  				if (this._win && !this._win.isVisible() && !this._win.isMinimized()) {
  					this._win.show();
 diff --git a/src/vs/platform/windows/electron-main/windows.ts b/src/vs/platform/windows/electron-main/windows.ts
-index fed0318cc1c..9a0b7313696 100644
+index fed0318cc1c..05e23fd6620 100644
 --- a/src/vs/platform/windows/electron-main/windows.ts
 +++ b/src/vs/platform/windows/electron-main/windows.ts
 @@ -6,6 +6,8 @@
@@ -2545,7 +2545,7 @@ index fed0318cc1c..9a0b7313696 100644
  import { join } from '../../../base/common/path.js';
  import { IProcessEnvironment, isLinux, isMacintosh, isWindows } from '../../../base/common/platform.js';
  import { URI } from '../../../base/common/uri.js';
-@@ -19,6 +21,25 @@ import { IProductService } from '../../product/common/productService.js';
+@@ -19,6 +21,26 @@ import { IProductService } from '../../product/common/productService.js';
  import { IThemeMainService } from '../../theme/electron-main/themeMainService.js';
  import { AgentsWindowOpenSource, IAgentsWindowDraft, IOpenEmptyWindowOptions, IWindowOpenable, IWindowSettings, TitlebarStyle, WindowMinimumSize, hasNativeTitlebar, useNativeFullScreen, useWindowControlsOverlay, zoomLevelToZoomFactor } from '../../window/common/window.js';
  import { ICodeWindow, IWindowState, WindowMode, defaultWindowState } from '../../window/electron-main/window.js';
@@ -2565,13 +2565,14 @@ index fed0318cc1c..9a0b7313696 100644
 +export interface IWorkingAreaFolderOpenRequest {
 +	readonly targets: readonly IWorkingAreaFolderOpenTarget[];
 +	readonly focus: 'activate' | 'preserve';
++	readonly contextWindowId?: number;
 +}
 +
 +export type WorkingAreaFolderOpener = (request: IWorkingAreaFolderOpenRequest) => Promise<ICodeWindow[] | undefined>;
  
  export const IWindowsMainService = createDecorator<IWindowsMainService>('windowsMainService');
  
-@@ -40,6 +61,13 @@ export interface IWindowsMainService {
+@@ -40,6 +62,13 @@ export interface IWindowsMainService {
  	openEmptyWindow(openConfig: IOpenEmptyConfiguration, options?: IOpenEmptyWindowOptions): Promise<ICodeWindow[]>;
  	openExtensionDevelopmentHostWindow(extensionDevelopmentPath: string[], openConfig: IOpenConfiguration): Promise<ICodeWindow[]>;
  	openExistingWindow(window: ICodeWindow, openConfig: IOpenConfiguration): void;
@@ -2585,7 +2586,7 @@ index fed0318cc1c..9a0b7313696 100644
  
  	openAgentsWindow(openConfig: IOpenConfiguration, folderUri?: URI, reveal?: URI | 'new', source?: AgentsWindowOpenSource, folderUriIsDefault?: boolean, draft?: IAgentsWindowDraft, onboardingSessionResource?: URI): Promise<ICodeWindow[]>;
  
-@@ -89,6 +117,8 @@ export const enum OpenContext {
+@@ -89,6 +118,8 @@ export const enum OpenContext {
  export interface IBaseOpenConfiguration {
  	readonly context: OpenContext;
  	readonly contextWindowId?: number;
@@ -2594,7 +2595,7 @@ index fed0318cc1c..9a0b7313696 100644
  }
  
  export interface IOpenConfiguration extends IBaseOpenConfiguration {
-@@ -98,6 +128,10 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
+@@ -98,6 +129,10 @@ export interface IOpenConfiguration extends IBaseOpenConfiguration {
  	readonly waitMarkerFileURI?: URI;
  	readonly preferNewWindow?: boolean;
  	readonly forceNewWindow?: boolean;
@@ -2606,7 +2607,7 @@ index fed0318cc1c..9a0b7313696 100644
  	readonly forceReuseWindow?: boolean;
  	readonly forceEmpty?: boolean;
 diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/vs/platform/windows/electron-main/windowsMainService.ts
-index 52a7cb59a1e..9673726ff45 100644
+index 52a7cb59a1e..308b4fe15f5 100644
 --- a/src/vs/platform/windows/electron-main/windowsMainService.ts
 +++ b/src/vs/platform/windows/electron-main/windowsMainService.ts
 @@ -9,12 +9,13 @@ import { addUNCHostToAllowlist } from '../../../base/node/unc.js';
@@ -2764,7 +2765,7 @@ index 52a7cb59a1e..9673726ff45 100644
 +					targets.push({ workspaceUri: folderToOpen.workspace.uri.toString(), resourceUri, profileId: resolvedProfile?.id });
 +				}
 +				const openedInWorkingArea = targets.length > 0
-+					? await this.workingAreaFolderOpener!({ targets, focus: openConfig.preserveFocus ? 'preserve' : 'activate' })
++					? await this.workingAreaFolderOpener!({ targets, focus: openConfig.preserveFocus ? 'preserve' : 'activate', contextWindowId: openConfig.contextWindowId })
 +					: undefined;
 +				if (openedInWorkingArea && openedInWorkingArea.length > 0) {
 +					for (let i = 0; i < openedInWorkingArea.length; i++) {
@@ -2841,7 +2842,7 @@ index 52a7cb59a1e..9673726ff45 100644
  
  		// let the user settings override how folders are open in a new window or same window unless we are forced
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
-@@ -1509,6 +1597,203 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1509,6 +1597,207 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		return this.open(openArgs);
  	}
  
@@ -2886,8 +2887,12 @@ index 52a7cb59a1e..9673726ff45 100644
 +			return false;
 +		}
 +
++		if (openConfig.forceReuseWindow && typeof openConfig.contextWindowId === 'number' && !this.isWorkingAreaWindowId(openConfig.contextWindowId)) {
++			return false;
++		}
++
 +		const rawMode = this.configurationService.getValue<string | undefined>('multiplexer.openFoldersInWorkingArea');
-+		const mode: OpenFoldersInWorkingAreaMode = rawMode === 'off' || rawMode === 'always' || rawMode === 'whenInWorkingArea' ? rawMode : 'always';
++		const mode: OpenFoldersInWorkingAreaMode = rawMode === 'off' || rawMode === 'always' || rawMode === 'whenInWorkingArea' ? rawMode : 'whenInWorkingArea';
 +		if (mode === 'off') {
 +			return false;
 +		}
@@ -3045,7 +3050,7 @@ index 52a7cb59a1e..9673726ff45 100644
  	private async openInBrowserWindow(options: IOpenBrowserWindowOptions): Promise<ICodeWindow> {
  		const windowConfig = this.configurationService.getValue<IWindowSettings | undefined>('window');
  
-@@ -1520,7 +1805,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1520,7 +1809,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		let window: ICodeWindow | undefined;
  		if (!options.forceNewWindow && !options.forceNewTabbedWindow) {
  			window = options.windowToUse || (lastActiveWindow?.config?.isSessionsWindow ? undefined : lastActiveWindow);
@@ -3057,7 +3062,7 @@ index 52a7cb59a1e..9673726ff45 100644
  				window.focus();
  			}
  		}
-@@ -1541,6 +1829,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1541,6 +1833,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			windowId: -1,	// Will be filled in by the window once loaded later
  
  			mainPid: process.pid,
@@ -3065,7 +3070,7 @@ index 52a7cb59a1e..9673726ff45 100644
  
  			appRoot: this.environmentMainService.appRoot,
  			execPath: process.execPath,
-@@ -1607,6 +1896,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1607,6 +1900,7 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  			mark('code/willCreateCodeWindow');
  			const createdWindow = window = this.instantiationService.createInstance(CodeWindow, {
  				state,
@@ -3073,7 +3078,7 @@ index 52a7cb59a1e..9673726ff45 100644
  				extensionDevelopmentPath: configuration.extensionDevelopmentPath,
  				isExtensionTestHost: !!configuration.extensionTestsPath,
  				isSessionsWindow: configuration.isSessionsWindow
-@@ -1689,13 +1979,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1689,13 +1983,20 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	private async doOpenInBrowserWindow(window: ICodeWindow, configuration: INativeWindowConfiguration, options: IOpenBrowserWindowOptions, defaultProfile: IUserDataProfile): Promise<void> {
@@ -3095,7 +3100,7 @@ index 52a7cb59a1e..9673726ff45 100644
  				configuration.backupPath = this.backupMainService.registerWorkspaceBackup({
  					workspace: configuration.workspace,
  					remoteAuthority: configuration.remoteAuthority
-@@ -1726,14 +2023,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1726,14 +2027,13 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  		if (configuration.isSessionsWindow) {
  			configuration.profiles.profile = this.userDataProfilesMainService.profiles.find(p => p.isAgentsWindowProfile) ?? await this.userDataProfilesMainService.createAgentsWindowProfile();
  		} else {
@@ -3113,7 +3118,7 @@ index 52a7cb59a1e..9673726ff45 100644
  				await this.userDataProfilesMainService.setProfileForWorkspace(workspace, profile);
  			}
  		}
-@@ -1778,14 +2074,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1778,14 +2078,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	getFocusedWindow(): ICodeWindow | undefined {
  		const window = BrowserWindow.getFocusedWindow();
  		if (window) {
@@ -3131,7 +3136,7 @@ index 52a7cb59a1e..9673726ff45 100644
  	}
  
  	private getLastActiveWindowForAuthority(remoteAuthority: string | undefined): ICodeWindow | undefined {
-@@ -1827,10 +2124,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+@@ -1827,10 +2128,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
  	}
  
  	getWindowById(windowId: number): ICodeWindow | undefined {
@@ -7936,10 +7941,10 @@ new file mode 100644
 +export function getHostedSurface(contents: WebContents): HostedSurface | undefined { return hosted.get(contents); }
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerLayoutStore.ts b/src/vs/platform/multiplexer/electron-main/multiplexerLayoutStore.ts
 new file mode 100644
-index 00000000000..0fdfb0726cb
+index 00000000000..6490f9faf5e
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerLayoutStore.ts
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,93 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -7955,35 +7960,90 @@ index 00000000000..0fdfb0726cb
 +
 +/** StateService owns delayed atomic disk writes; this store never persists transient runtime state. */
 +export class MultiplexerLayoutStore {
-+	private static readonly key = 'multiplexer.layout.v1';
++	private static readonly legacyKey = 'multiplexer.layout.v1';
++	private static readonly multiKey = 'multiplexer.layouts.v2';
 +
 +	constructor(@IStateService private readonly stateService: IStateService) { }
 +
++	private normalizeHostKey(hostKey: string | undefined): string {
++		const trimmed = hostKey?.trim();
++		return trimmed ? trimmed : 'default';
++	}
++
++	private readMap(): Record<string, unknown> {
++		const raw = this.stateService.getItem<unknown>(MultiplexerLayoutStore.multiKey);
++		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
++			return {};
++		}
++		return { ...(raw as Record<string, unknown>) };
++	}
++
 +	read(): StoredMultiplexerLayout {
-+		const raw = this.stateService.getItem<unknown>(MultiplexerLayoutStore.key);
-+		if (raw === undefined) { return { kind: 'missing' }; }
++		return this.readForHost(undefined);
++	}
++
++	readForHost(hostKey: string | undefined): StoredMultiplexerLayout {
++		const key = this.normalizeHostKey(hostKey);
++		const map = this.readMap();
++		if (Object.prototype.hasOwnProperty.call(map, key)) {
++			const raw = map[key];
++			try {
++				return { kind: 'valid', layout: reviveLayout(raw) };
++			} catch (error) {
++				// Preserve the rejected bytes in application state before any new layout can replace them.
++				this.stateService.setItem('multiplexer.layout.rejected', { capturedAt: Date.now(), hostKey: key, value: raw });
++				return { kind: 'invalid', error };
++			}
++		}
++		const legacyRaw = this.stateService.getItem<unknown>(MultiplexerLayoutStore.legacyKey);
++		if (legacyRaw === undefined) { return { kind: 'missing' }; }
 +		try {
-+			return { kind: 'valid', layout: reviveLayout(raw) };
++			const layout = reviveLayout(legacyRaw);
++			map[key] = layout;
++			this.stateService.setItem(MultiplexerLayoutStore.multiKey, map);
++			this.stateService.removeItem(MultiplexerLayoutStore.legacyKey);
++			return { kind: 'valid', layout };
 +		} catch (error) {
-+			// Preserve the rejected bytes in application state before any new layout can replace them.
-+			this.stateService.setItem('multiplexer.layout.rejected', { capturedAt: Date.now(), value: raw });
++			// Preserve the rejected bytes in application state before removing the legacy key so later hosts are unaffected.
++			this.stateService.setItem('multiplexer.layout.rejected', { capturedAt: Date.now(), hostKey: key, value: legacyRaw });
++			this.stateService.removeItem(MultiplexerLayoutStore.legacyKey);
 +			return { kind: 'invalid', error };
 +		}
 +	}
 +
 +	write(layout: MultiplexerLayout): void {
-+		const valid = reviveLayout(layout);
-+		this.stateService.setItem(MultiplexerLayoutStore.key, valid);
++		this.writeForHost(undefined, layout);
 +	}
 +
-+	clear(): void { this.stateService.removeItem(MultiplexerLayoutStore.key); }
++	writeForHost(hostKey: string | undefined, layout: MultiplexerLayout): void {
++		const valid = reviveLayout(layout);
++		const map = this.readMap();
++		map[this.normalizeHostKey(hostKey)] = valid;
++		this.stateService.setItem(MultiplexerLayoutStore.multiKey, map);
++	}
++
++	clear(): void {
++		this.clearForHost(undefined);
++	}
++
++	clearForHost(hostKey: string | undefined): void {
++		const key = this.normalizeHostKey(hostKey);
++		const map = this.readMap();
++		if (!Object.prototype.hasOwnProperty.call(map, key)) { return; }
++		delete map[key];
++		if (Object.keys(map).length === 0) {
++			this.stateService.removeItem(MultiplexerLayoutStore.multiKey);
++		} else {
++			this.stateService.setItem(MultiplexerLayoutStore.multiKey, map);
++		}
++	}
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
-index 00000000000..919df8c1ce5
+index 00000000000..82a530ec426
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,840 @@
+@@ -0,0 +1,1071 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8040,7 +8100,7 @@ index 00000000000..919df8c1ce5
 +	execute(windowId: number | undefined, command: MultiplexerCommand): Promise<MultiplexerSnapshot>;
 +	openFromCLI(args: NativeParsedArgs): Promise<ICodeWindow[]>;
 +	restoreWindows(windows: readonly ICodeWindow[]): Promise<void>;
-+	launch(request: unknown): Promise<WorkingAreaLaunchResult>;
++	launch(request: unknown, callerWindowId?: number): Promise<WorkingAreaLaunchResult>;
 +	canCreateSurface(owner: WebContents, surfaceId: string): boolean;
 +	createSurface(owner: WebContents, surfaceId: string, options: WebContentsViewConstructorOptions): WebContents;
 +}
@@ -8057,12 +8117,14 @@ index 00000000000..919df8c1ce5
 +	lastSavedLayout?: MultiplexerLayout;
 +}
 +
-+/** One explicit multiplexer shell; ordinary native windows retain their existing behavior. */
++/** Multi-host multiplexer coordinator; ordinary native windows retain their existing behavior. */
 +export class MultiplexerMainService extends Disposable implements IMultiplexerMainService {
 +	declare readonly _serviceBrand: undefined;
 +	private readonly store: MultiplexerLayoutStore;
-+	private session: ShellSession | undefined;
-+	private opening: Promise<ShellSession> | undefined;
++	private readonly sessions = new Map<number, ShellSession>();
++	private readonly openingByHost = new Map<number, Promise<ShellSession>>();
++	private openingNew: Promise<ShellSession> | undefined;
++	private lastFocusedHostId: number | undefined;
 +	private readonly journal: CrossRuntimeFileJournal;
 +	private readonly hostIdentity: SshRestoreHostIdentity;
 +	private readonly retryCleanup = new RetainedTileRetry();
@@ -8107,8 +8169,8 @@ index 00000000000..919df8c1ce5
 +			}
 +			if (command.type === 'recoverTileBackup' && command.confirmUnknownAuthority !== undefined && typeof command.confirmUnknownAuthority !== 'boolean') { throw new Error('Invalid runtime ownership confirmation'); }
 +			if (command.type === 'transfer' || command.type === 'cancelTransfer' || command.type === 'recoveries') {
-+				const tile = this.session && [...this.session.shell.runtimeTiles].find(tile => tile.getWebContents() === event.sender);
-+				if (!tile || tile.id !== window.id) { throw new Error('Only an exact tile sender may request file transfers'); }
++				const found = this.getSessionForWebContents(event.sender);
++				if (!found || found.runtime.id !== window.id) { throw new Error('Only an exact tile sender may request file transfers'); }
 +				if (command.type !== 'recoveries' && (typeof command.operationId !== 'string' || !/^[0-9a-f-]{36}$/i.test(command.operationId))) { throw new Error('Invalid transfer operation identifier'); }
 +				if (command.type === 'transfer' && (typeof command.destinationTileId !== 'string' || !['Copy', 'Move'].includes(command.action))) { throw new Error('Invalid transfer command'); }
 +			}
@@ -8116,10 +8178,14 @@ index 00000000000..919df8c1ce5
 +		});
 +		this._register(toDisposable(() => validatedIpcMain.removeHandler('vscode:multiplexerCommand')));
 +		this._register(this.windowsService.registerWorkingAreaFolderOpener(async request => {
-+			if (this.session?.shell.isUnloading) {
++			const caller = request.contextWindowId !== undefined ? this.windowsService.getWindowById(request.contextWindowId) : undefined;
++			const callerSession = this.getSessionForWindow(request.contextWindowId);
++			const effectiveCallerId = caller && !callerSession && caller.openedWorkspace ? undefined : request.contextWindowId;
++			const targetSession = this.getSessionForWindow(effectiveCallerId) ?? this.getMostRecentSession();
++			if (targetSession?.shell.isUnloading) {
 +				return undefined;
 +			}
-+			await this.launch({
++			const result = await this.launch({
 +				version: 1,
 +				requestId: generateUuid(),
 +				targets: request.targets.map(target => ({
@@ -8129,25 +8195,126 @@ index 00000000000..919df8c1ce5
 +				})),
 +				destination: 'workingArea',
 +				focus: request.focus
-+			});
-+			return this.session ? [this.session.shell.host] : undefined;
++			}, effectiveCallerId);
++			const matchedTileId = result.targets.find(t => t.tileId)?.tileId;
++			const resolvedSession = (matchedTileId ? this.getSessionForTileId(matchedTileId) : undefined)
++				?? this.getSessionForWindow(effectiveCallerId)
++				?? this.getMostRecentSession();
++			if (resolvedSession) {
++				return [resolvedSession.shell.host];
++			}
++			const firstTarget = request.targets[0];
++			if (firstTarget) {
++				const existing = this.findExistingProjectMatch(URI.parse(firstTarget.workspaceUri), firstTarget.profileId ?? this.profilesService.defaultProfile.id);
++				if (existing?.kind === 'standalone') {
++					return [existing.window];
++				}
++			}
++			return undefined;
 +		}));
 +	}
 +
++	private getSessionForWindow(windowId: number | undefined): ShellSession | undefined {
++		if (windowId === undefined) { return undefined; }
++		const direct = this.sessions.get(windowId);
++		if (direct) { return direct; }
++		const caller = this.windowsService.getWindowById(windowId);
++		if (caller?.win) {
++			const byHost = this.sessions.get(caller.win.id);
++			if (byHost) { return byHost; }
++		}
++		for (const session of this.sessions.values()) {
++			if (session.shell.host.id === windowId) { return session; }
++			for (const tile of session.shell.runtimeTiles) {
++				if (tile.id === windowId) { return session; }
++			}
++		}
++		return undefined;
++	}
++
++	private getSessionForTileId(tileId: string): ShellSession | undefined {
++		for (const session of this.sessions.values()) {
++			if (session.shell.layoutState?.tiles.some(tile => tile.id === tileId)) {
++				return session;
++			}
++		}
++		return undefined;
++	}
++
++	private getSessionForWebContents(owner: WebContents): { session: ShellSession; runtime: ReturnType<MultiplexerWindow['getTile']> & {} } | undefined {
++		for (const session of this.sessions.values()) {
++			const runtime = [...session.shell.runtimeTiles].find(tile => tile.getWebContents() === owner);
++			if (runtime) { return { session, runtime }; }
++		}
++		return undefined;
++	}
++
++	private getMostRecentSession(): ShellSession | undefined {
++		if (this.lastFocusedHostId !== undefined) {
++			const recent = this.sessions.get(this.lastFocusedHostId);
++			if (recent) { return recent; }
++		}
++		for (const session of this.sessions.values()) {
++			if (!session.shell.isUnloading) { return session; }
++		}
++		return this.sessions.values().next().value;
++	}
++
++	private ensureSession(existingHost?: ICodeWindow, preserveFocus = false): Promise<ShellSession> {
++		if (existingHost) {
++			const existing = this.sessions.get(existingHost.id);
++			if (existing) { return Promise.resolve(existing); }
++			let pending = this.openingByHost.get(existingHost.id);
++			if (!pending) {
++				pending = this.openShell(existingHost, preserveFocus).finally(() => { this.openingByHost.delete(existingHost.id); });
++				this.openingByHost.set(existingHost.id, pending);
++			}
++			return pending;
++		}
++		const recent = this.getMostRecentSession();
++		if (recent) { return Promise.resolve(recent); }
++		return this.openingNew ??= this.openShell(undefined, preserveFocus).finally(() => { this.openingNew = undefined; });
++	}
++
 +	canCreateSurface(owner: WebContents, surfaceId: string): boolean {
-+		const session = this.session;
-+		const runtime = session && [...session.shell.runtimeTiles].find(tile => tile.getWebContents() === owner);
-+		const descriptor = session?.shell.layoutState?.tiles.find(tile => tile.id === surfaceId);
-+		return !!runtime && descriptor?.ownerTileId === runtime.descriptor.id && !session!.shell.isUnloading && !session!.shell.hasHostedSurface(surfaceId);
++		const found = this.getSessionForWebContents(owner);
++		const descriptor = found?.session.shell.layoutState?.tiles.find(tile => tile.id === surfaceId);
++		return !!found && descriptor?.ownerTileId === found.runtime.descriptor.id && !found.session.shell.isUnloading && !found.session.shell.hasHostedSurface(surfaceId);
 +	}
 +
 +	createSurface(owner: WebContents, surfaceId: string, options: WebContentsViewConstructorOptions): WebContents {
 +		if (!this.canCreateSurface(owner, surfaceId)) { throw new Error('Surface does not belong to this exact project renderer'); }
-+		const descriptor = this.session!.shell.layoutState!.tiles.find(tile => tile.id === surfaceId)!;
-+		return this.session!.shell.createHostedSurface(descriptor, options);
++		const found = this.getSessionForWebContents(owner)!;
++		const descriptor = found.session.shell.layoutState!.tiles.find(tile => tile.id === surfaceId)!;
++		return found.session.shell.createHostedSurface(descriptor, options);
 +	}
 +
-+	launch(value: unknown): Promise<WorkingAreaLaunchResult> {
++	private findExistingProjectMatch(workspace: URI, profileId: string): { kind: 'tile'; session: ShellSession; tile: TileDescriptor } | { kind: 'standalone'; window: ICodeWindow } | undefined {
++		const remoteAuthority = workspace.scheme === 'vscode-remote' ? workspace.authority.toLowerCase() : undefined;
++		for (const session of this.sessions.values()) {
++			const tile = session.shell.layoutState?.tiles.find(candidate =>
++				candidate.content.kind === 'project'
++				&& this.launchUriIdentity.isEqual(URI.revive(candidate.runtimeTarget.workspace), workspace)
++				&& (candidate.runtimeTarget.remoteAuthority?.toLowerCase() ?? undefined) === remoteAuthority
++				&& (candidate.profileId ?? this.profilesService.defaultProfile.id) === profileId
++			);
++			if (tile) { return { kind: 'tile', session, tile }; }
++		}
++		for (const window of this.windowsService.getWindows()) {
++			if (this.sessions.has(window.id) || !window.openedWorkspace) { continue; }
++			const openedUri = 'uri' in window.openedWorkspace ? window.openedWorkspace.uri : window.openedWorkspace.configPath;
++			if (
++				this.launchUriIdentity.isEqual(openedUri, workspace)
++				&& (window.remoteAuthority?.toLowerCase() ?? undefined) === remoteAuthority
++				&& (window.profile?.id ?? this.profilesService.defaultProfile.id) === profileId
++			) {
++				return { kind: 'standalone', window };
++			}
++		}
++		return undefined;
++	}
++
++	launch(value: unknown, callerWindowId?: number): Promise<WorkingAreaLaunchResult> {
 +		const request = parseWorkingAreaLaunch(value);
 +		const operation = this.launchQueue.then(async (): Promise<WorkingAreaLaunchResult> => {
 +			for (const target of request.targets) {
@@ -8162,10 +8329,12 @@ index 00000000000..919df8c1ce5
 +					? { ...target, workspaceUri: resource.toString(), resourceUri: undefined } : target);
 +			}
 +			const targets: { workspaceUri: string; tileId?: string }[] = [];
-+			for (const target of resolvedTargets) {
++			for (let targetIndex = 0; targetIndex < resolvedTargets.length; targetIndex++) {
++				const target = resolvedTargets[targetIndex];
 +				const workspace = URI.parse(target.workspaceUri);
++				const profileId = target.profileId ?? this.profilesService.defaultProfile.id;
 +				if (request.destination === 'newWindow') {
-+					const profile = this.profilesService.profiles.find(profile => profile.id === (target.profileId ?? this.profilesService.defaultProfile.id));
++					const profile = this.profilesService.profiles.find(profile => profile.id === profileId);
 +					if (!profile) { throw new Error('The selected working-area profile is unavailable'); }
 +					const existingWindows = new Set(this.windowsService.getWindows());
 +					const windows = await this.windowsService.open({ context: OpenContext.API, cli: { _: [] }, urisToOpen: [hasWorkspaceFileExtension(workspace) ? { workspaceUri: workspace } : { folderUri: workspace }], forceNewWindow: true, forceNewWindowForWorkspace: true, forceProfile: profile.name, preserveFocus: request.focus === 'preserve' });
@@ -8180,23 +8349,113 @@ index 00000000000..919df8c1ce5
 +					targets.push({ workspaceUri: target.workspaceUri });
 +					continue;
 +				}
-+				const session = await (this.opening ??= this.openShell(undefined, request.focus === 'preserve').finally(() => { this.opening = undefined; }));
-+				if (session.shell.isUnloading) { throw new Error('The working area is unloading'); }
-+				const profileId = target.profileId ?? this.profilesService.defaultProfile.id;
-+				let tile: TileDescriptor | undefined = request.destination === 'workingArea' ? session.shell.layoutState?.tiles.find(tile => tile.content.kind === 'project' && this.launchUriIdentity.isEqual(URI.revive(tile.runtimeTarget.workspace), workspace) && (tile.profileId ?? this.profilesService.defaultProfile.id) === profileId) : undefined;
-+				if (!tile) {
-+					tile = { id: generateUuid(), runtimeTarget: { id: generateUuid(), label: workspace.path.split('/').filter(Boolean).at(-1) ?? workspace.path, workspace, remoteAuthority: workspace.scheme === 'vscode-remote' ? workspace.authority : undefined }, profileId, content: { kind: 'project' } };
-+					this.add(session, tile, 'right', request.focus === 'preserve');
-+					if (target.resourceUri) { this.pendingResourceLaunches.set(tile.id, { requestId: request.requestId, tileId: tile.id }); }
-+				} else { this.pendingResourceLaunches.delete(tile.id); }
-+				const tileId = tile.id;
-+				const existingRuntime = session.shell.getTile(tileId);
-+				for (const operation of this.projectOperations.values()) {
-+					if (existingRuntime && operation.destination === existingRuntime && operation.backup.phase !== 'closed' && operation.backup.phase !== 'rolledBack') {
-+						throw new Error('This project copy is being verified. Finish or recover its handoff before opening more content.');
++				if (request.destination === 'workingArea') {
++					const existingMatch = this.findExistingProjectMatch(workspace, profileId);
++					if (existingMatch?.kind === 'tile') {
++						const { session, tile } = existingMatch;
++						if (session.shell.isUnloading) { throw new Error('The working area is unloading'); }
++						this.pendingResourceLaunches.delete(tile.id);
++						const tileId = tile.id;
++						const existingRuntime = session.shell.getTile(tileId);
++						for (const op of this.projectOperations.values()) {
++							if (existingRuntime && op.destination === existingRuntime && op.backup.phase !== 'closed' && op.backup.phase !== 'rolledBack') {
++								throw new Error('This project copy is being verified. Finish or recover its handoff before opening more content.');
++							}
++						}
++						if (request.focus === 'activate') {
++							session.shell.activate(tileId);
++							session.shell.host.focus();
++							this.lastFocusedHostId = session.shell.host.id;
++						}
++						targets.push({ workspaceUri: target.workspaceUri, tileId });
++						if (target.resourceUri || request.agent) {
++							const started = session.operations.get(tileId);
++							void Promise.resolve(started?.result).then(() => {
++								const runtime = session.shell.getTile(tileId);
++								if (!runtime?.isReady) { throw new Error('The target runtime did not become ready'); }
++								const pending = this.pendingResourceLaunches.get(tileId);
++								if (pending?.requestId === request.requestId) { pending.windowId = runtime.id; }
++								runtime.send('vscode:workingAreaLaunchContent', { resourceUri: target.resourceUri, agent: request.agent, focus: request.focus, destination: request.destination, requestId: request.requestId, profileId });
++							}).catch(error => session.shell.host.send('vscode:showInfoMessage', `Working-area launch failed: ${String(error)}`));
++						}
++						this.broadcast(session);
++						continue;
++					}
++					if (existingMatch?.kind === 'standalone') {
++						const window = existingMatch.window;
++						if (request.focus === 'activate') { window.focus(); }
++						if (target.resourceUri || request.agent) {
++							await window.ready();
++							window.send('vscode:workingAreaLaunchContent', { resourceUri: target.resourceUri, agent: request.agent, focus: request.focus, destination: request.destination, requestId: request.requestId, profileId: window.profile?.id });
++						}
++						targets.push({ workspaceUri: target.workspaceUri });
++						continue;
 +					}
 +				}
-+				if (request.focus === 'activate') { session.shell.activate(tileId); session.shell.host.focus(); }
++				const caller = callerWindowId !== undefined ? this.windowsService.getWindowById(callerWindowId) : undefined;
++				const callerSession = this.getSessionForWindow(callerWindowId);
++				if (caller && !callerSession && caller.openedWorkspace) {
++					const profile = this.profilesService.profiles.find(profile => profile.id === profileId);
++					if (!profile) { throw new Error('The selected working-area profile is unavailable'); }
++					const openNewStandalone = request.destination === 'newInstance' || request.focus === 'preserve' || targetIndex > 0;
++					const needsContentDelivery = !!(target.resourceUri || request.agent);
++					let reloadPromise: Promise<boolean> | undefined;
++					if (!openNewStandalone && needsContentDelivery) {
++						reloadPromise = new Promise<boolean>(resolve => {
++							const disposables = new DisposableStore();
++							const finish = (reloaded: boolean) => {
++								clearTimeout(timer);
++								disposables.dispose();
++								resolve(reloaded);
++							};
++							const timer = setTimeout(() => finish(false), 30000);
++							disposables.add(caller.onWillLoad(() => finish(true)));
++							disposables.add(caller.onDidClose(() => finish(false)));
++						});
++					}
++					const windows = await this.windowsService.open(openNewStandalone
++						? { context: OpenContext.API, cli: { _: [] }, urisToOpen: [hasWorkspaceFileExtension(workspace) ? { workspaceUri: workspace } : { folderUri: workspace }], forceNewWindow: true, forceNewWindowForWorkspace: request.destination === 'newInstance', forceProfile: profile.name, preserveFocus: request.focus === 'preserve' }
++						: { context: OpenContext.API, contextWindowId: caller.id, cli: { _: [] }, urisToOpen: [hasWorkspaceFileExtension(workspace) ? { workspaceUri: workspace } : { folderUri: workspace }], forceReuseWindow: true, forceProfile: profile.name, preserveFocus: false });
++					const window = windows[0];
++					if (!window) { throw new Error('VSCodium could not open the requested window'); }
++					if (needsContentDelivery) {
++						const deliver = async () => {
++							if (reloadPromise) {
++								const reloaded = await reloadPromise;
++								if (!reloaded) { return; }
++							}
++							await window.ready();
++							const actualWorkspace = window.openedWorkspace;
++							const matchesWorkspace = !!actualWorkspace && this.launchUriIdentity.isEqual('uri' in actualWorkspace ? actualWorkspace.uri : actualWorkspace.configPath, workspace)
++								&& (window.remoteAuthority?.toLowerCase() ?? undefined) === (workspace.scheme === 'vscode-remote' ? workspace.authority.toLowerCase() : undefined);
++							if (matchesWorkspace) {
++								if (target.resourceUri && openNewStandalone) {
++									this.pendingResourceLaunches.set(`window-${window.id}`, { requestId: request.requestId, windowId: window.id, ownsWindow: true });
++								}
++								window.send('vscode:workingAreaLaunchContent', { resourceUri: target.resourceUri, agent: request.agent, focus: request.focus, destination: request.destination, requestId: request.requestId, profileId: window.profile?.id });
++							}
++						};
++						if (openNewStandalone) {
++							await deliver();
++						} else {
++							void deliver().catch(() => undefined);
++						}
++					}
++					targets.push({ workspaceUri: target.workspaceUri });
++					continue;
++				}
++				const adoptHost = !callerSession && caller && !caller.openedWorkspace ? caller : undefined;
++				const session = callerSession ?? await this.ensureSession(adoptHost, request.focus === 'preserve');
++				if (session.shell.isUnloading) { throw new Error('The working area is unloading'); }
++				const tile: TileDescriptor = { id: generateUuid(), runtimeTarget: { id: generateUuid(), label: workspace.path.split('/').filter(Boolean).at(-1) ?? workspace.path, workspace, remoteAuthority: workspace.scheme === 'vscode-remote' ? workspace.authority : undefined }, profileId, content: { kind: 'project' } };
++				this.add(session, tile, 'right', request.focus === 'preserve');
++				if (target.resourceUri) { this.pendingResourceLaunches.set(tile.id, { requestId: request.requestId, tileId: tile.id }); }
++				const tileId = tile.id;
++				if (request.focus === 'activate') {
++					session.shell.activate(tileId);
++					session.shell.host.focus();
++					this.lastFocusedHostId = session.shell.host.id;
++				}
 +				targets.push({ workspaceUri: target.workspaceUri, tileId });
 +				if (target.resourceUri || request.agent) {
 +					const started = session.operations.get(tileId);
@@ -8219,14 +8478,16 @@ index 00000000000..919df8c1ce5
 +	async openFromCLI(args: NativeParsedArgs): Promise<ICodeWindow[]> {
 +		const targets = multiplexerTargetsFromArgs(args);
 +		await this.execute(undefined, { type: 'open', targets, restore: targets.length === 0 });
-+		return this.session ? [this.session.shell.host] : [];
++		const session = this.getMostRecentSession();
++		return session ? [session.shell.host] : [];
 +	}
 +
 +	async restoreWindows(windows: readonly ICodeWindow[]): Promise<void> {
-+		const host = windows.find(window => this.windowsService.shouldRestoreMultiplexer(window.id));
-+		if (!host || this.session) { return; }
-+		await (this.opening ??= this.openShell(host).finally(() => { this.opening = undefined; }));
-+		await this.execute(host.id, { type: 'open', targets: [], restore: true });
++		for (const host of windows) {
++			if (!this.windowsService.shouldRestoreMultiplexer(host.id) || this.sessions.has(host.id)) { continue; }
++			await this.ensureSession(host);
++			await this.execute(host.id, { type: 'open', targets: [], restore: true });
++		}
 +	}
 +
 +	async execute(windowId: number | undefined, command: MultiplexerCommand): Promise<MultiplexerSnapshot> {
@@ -8262,8 +8523,9 @@ index 00000000000..919df8c1ce5
 +					if (approval.response !== 0) { throw new Error('Working-area launch was cancelled'); }
 +				}
 +			}
-+			const launchResult = await this.launch(parsed);
-+			return { schemaVersion: 1, enabled: !!this.session, runtimes: [], launchResult };
++			const launchResult = await this.launch(parsed, windowId);
++			const callerSession = this.getSessionForWindow(windowId);
++			return { schemaVersion: 1, enabled: !!callerSession, runtimes: [], launchResult };
 +		}
 +		if (command.type === 'completeResourceLaunch') {
 +			if (typeof command.requestId !== 'string' || typeof command.retain !== 'boolean') { throw new Error('Invalid resource launch completion'); }
@@ -8275,13 +8537,17 @@ index 00000000000..919df8c1ce5
 +					else if (pending[1].ownsWindow) { this.windowsService.getWindowById(windowId!)?.close(); }
 +				}
 +			}
-+			return this.session ? this.snapshot(this.session, windowId) : { schemaVersion: 1, enabled: false, runtimes: [] };
++			const session = this.getSessionForWindow(windowId);
++			return session ? this.snapshot(session, windowId) : { schemaVersion: 1, enabled: false, runtimes: [] };
 +		}
 +		if (command.type === 'open') {
-+			const session = await (this.opening ??= this.openShell().finally(() => { this.opening = undefined; }));
++			const caller = windowId === undefined ? undefined : this.windowsService.getWindowById(windowId);
++			const existingCallerSession = this.getSessionForWindow(windowId);
++			const adoptHost = !existingCallerSession && caller && !caller.openedWorkspace ? caller : undefined;
++			const session = existingCallerSession ?? await this.ensureSession(adoptHost);
 +			if (session.shell.isUnloading) { throw new Error('The multiplexer is unloading. Recover or close unavailable tiles before adding projects.'); }
 +			if (command.restore && !session.shell.layoutState) {
-+				const stored = this.store.read();
++				const stored = this.store.readForHost(session.shell.host.backupPath);
 +				if (stored.kind === 'valid') {
 +					session.shell.setLayout(stored.layout);
 +					for (const tile of stored.layout.tiles) { if (!tile.ownerTileId) { this.start(session, tile); } }
@@ -8294,11 +8560,12 @@ index 00000000000..919df8c1ce5
 +				}
 +			}
 +			session.shell.host.focus();
++			this.lastFocusedHostId = session.shell.host.id;
 +			this.broadcast(session);
 +			return this.snapshot(session);
 +		}
 +
-+		const session = this.session;
++		const session = this.getSessionForWindow(windowId);
 +		const caller = windowId === undefined ? undefined : this.windowsService.getWindowById(windowId);
 +		if (!session || caller?.win?.id !== session.shell.host.id) {
 +			if (command.type === 'snapshot') { return { schemaVersion: 1, enabled: false, runtimes: [] }; }
@@ -8312,11 +8579,16 @@ index 00000000000..919df8c1ce5
 +		switch (command.type) {
 +			case 'profiles':
 +				return { ...this.snapshot(session, windowId), profiles: this.profilesService.profiles.map(({ id, name }) => ({ id, name })) };
-+			case 'tileBackups':
-+				return { ...this.snapshot(session, windowId), retainedTileBackups: this.windowsService.getTileBackups().filter(backup => !layout?.tiles.some(tile => tile.id === backup.tileId)) };
++			case 'tileBackups': {
++				const attachedTileIds = new Set<string>();
++				for (const activeSession of this.sessions.values()) {
++					for (const tile of activeSession.shell.layoutState?.tiles ?? []) { attachedTileIds.add(tile.id); }
++				}
++				return { ...this.snapshot(session, windowId), retainedTileBackups: this.windowsService.getTileBackups().filter(backup => !attachedTileIds.has(backup.tileId)) };
++			}
 +			case 'recoverTileBackup': {
 +				const backup = this.windowsService.getTileBackups().find(backup => backup.tileId === command.tileId);
-+				if (!backup || layout?.tiles.some(tile => tile.id === backup.tileId)) { throw new Error('Unknown or already attached tile backup'); }
++				if (!backup || !!this.getSessionForTileId(backup.tileId)) { throw new Error('Unknown or already attached tile backup'); }
 +				let descriptor = resolveTileBackupDescriptor(backup, command);
 +				if (command.profileId !== undefined) { descriptor = selectTileProfile(descriptor, command.profileId, this.profilesService.profiles); }
 +				this.backupService.registerTileBackup(descriptor);
@@ -8458,7 +8730,8 @@ index 00000000000..919df8c1ce5
 +	private async projectCommand(windowId: number | undefined, command: Extract<MultiplexerCommand, { type: 'projectWindows' | 'prepareProject' | 'commitProject' | 'cancelProject' | 'recoverProject' | 'projectRecoveries' }>): Promise<MultiplexerSnapshot> {
 +		const caller = windowId === undefined ? undefined : this.windowsService.getWindowById(windowId);
 +		if (!caller) { throw new Error('Unknown project handoff caller'); }
-+		const snapshot = (): MultiplexerSnapshot => this.session ? this.snapshot(this.session, windowId) : { schemaVersion: 1, enabled: false, runtimes: [] };
++		const callerSession = this.getSessionForWindow(windowId);
++		const snapshot = (): MultiplexerSnapshot => callerSession ? this.snapshot(callerSession, windowId) : { schemaVersion: 1, enabled: false, runtimes: [] };
 +		if (command.type === 'projectRecoveries') {
 +			return { ...snapshot(), projectRecoveries: (await this.projectJournal.read()).filter(record => record.phase !== 'closed' && record.phase !== 'rolledBack').map(record => ({ operationId: record.operationId, state: record.phase, message: 'Private editor backup retained; terminal processes are never substituted.' })) };
 +		}
@@ -8469,16 +8742,16 @@ index 00000000000..919df8c1ce5
 +			finally { this.combiningProject = false; }
 +		}
 +		if (command.type === 'projectWindows') {
-+			const tiles = this.session ? [...this.session.shell.runtimeTiles] : [];
-+			return { ...snapshot(), projectWindows: [...this.windowsService.getWindows(), ...tiles].filter(window => window.openedWorkspace && window !== this.session?.shell.host).map(window => ({ windowId: window.id, label: ('uri' in window.openedWorkspace! ? window.openedWorkspace!.uri : window.openedWorkspace!.configPath).toString(), processId: this.combinations.processId, tileId: tiles.find(tile => tile === window)?.descriptor.id })) };
++			const tiles = [...this.sessions.values()].flatMap(activeSession => [...activeSession.shell.runtimeTiles]);
++			return { ...snapshot(), projectWindows: [...this.windowsService.getWindows(), ...tiles].filter(window => window.openedWorkspace && !this.sessions.has(window.id)).map(window => ({ windowId: window.id, label: ('uri' in window.openedWorkspace! ? window.openedWorkspace!.uri : window.openedWorkspace!.configPath).toString(), processId: this.combinations.processId, tileId: tiles.find(tile => tile === window)?.descriptor.id })) };
 +		}
 +		if (command.type === 'prepareProject') {
 +			if (!Number.isSafeInteger(command.sourceWindowId) || (command.detach !== undefined && typeof command.detach !== 'boolean')) { throw new Error('Invalid project handoff selection'); }
 +			if (command.processId !== this.combinations.processId) { throw new Error('Projects from another process or installation cannot be combined. Open both windows in this instance.'); }
 +			const source = this.windowsService.getWindowById(command.sourceWindowId);
-+			if (!source?.isReady || !source.openedWorkspace || source === this.session?.shell.host) { throw new Error('The source project is unavailable or is a working-area host'); }
++			if (!source?.isReady || !source.openedWorkspace || this.sessions.has(source.id)) { throw new Error('The source project is unavailable or is a working-area host'); }
 +			if (source.profile && !this.profilesService.profiles.some(profile => profile.id === source.profile!.id)) { throw new Error('The source profile is unavailable; project recreation cannot substitute another profile'); }
-+			const tile = this.session && [...this.session.shell.runtimeTiles].find(tile => tile === source);
++			const tile = [...this.sessions.values()].flatMap(activeSession => [...activeSession.shell.runtimeTiles]).find(tile => tile === source);
 +			if (command.detach && !tile) { throw new Error('Only a working-area project can be detached'); }
 +			if (!command.detach && tile) { throw new Error('This project is already in the working area. Move its project handle to rearrange it without recreation.'); }
 +			const workspace = 'uri' in source.openedWorkspace ? source.openedWorkspace.uri : source.openedWorkspace.configPath;
@@ -8518,7 +8791,7 @@ index 00000000000..919df8c1ce5
 +				destination = windows[0];
 +				if (!await raceTimeout(destination.ready(), 60000)) { throw new Error('Destination readiness timed out; source remains open'); }
 +			} else {
-+				const session = await (this.opening ??= this.openShell(undefined, true).finally(() => { this.opening = undefined; }));
++				const session = callerSession ?? await this.ensureSession(undefined, true);
 +				this.assertProjectNotAttached(descriptor);
 +				this.add(session, descriptor, 'right', true, { projectTransferPending: true });
 +				if (!await raceTimeout(Promise.resolve(session.operations.get(descriptor.id)?.result).then(() => true), 60000)) { throw new Error('Destination readiness timed out; source remains open'); }
@@ -8649,8 +8922,10 @@ index 00000000000..919df8c1ce5
 +	}
 +
 +	private assertProjectNotAttached(descriptor: TileDescriptor): void {
-+		if (this.session?.shell.layoutState?.tiles.some(tile => !tile.ownerTileId && this.launchUriIdentity.isEqual(URI.revive(tile.runtimeTarget.workspace), descriptor.runtimeTarget.workspace) && tile.runtimeTarget.remoteAuthority === descriptor.runtimeTarget.remoteAuthority && (tile.profileId ?? this.profilesService.defaultProfile.id) === (descriptor.profileId ?? this.profilesService.defaultProfile.id))) {
-+			throw new Error('This exact workspace, remote authority and profile is already attached. Neither project was changed.');
++		for (const session of this.sessions.values()) {
++			if (session.shell.layoutState?.tiles.some(tile => !tile.ownerTileId && this.launchUriIdentity.isEqual(URI.revive(tile.runtimeTarget.workspace), descriptor.runtimeTarget.workspace) && tile.runtimeTarget.remoteAuthority === descriptor.runtimeTarget.remoteAuthority && (tile.profileId ?? this.profilesService.defaultProfile.id) === (descriptor.profileId ?? this.profilesService.defaultProfile.id))) {
++				throw new Error('This exact workspace, remote authority and profile is already attached. Neither project was changed.');
++			}
 +		}
 +	}
 +
@@ -8659,10 +8934,15 @@ index 00000000000..919df8c1ce5
 +	}
 +
 +	private async openShell(existingHost?: ICodeWindow, preserveFocus = false): Promise<ShellSession> {
-+		if (this.session) { return this.session; }
++		if (existingHost) {
++			const existing = this.sessions.get(existingHost.id);
++			if (existing) { return existing; }
++		}
 +		const host = existingHost ?? (await this.windowsService.openEmptyWindow({ context: OpenContext.API, preserveFocus }))[0];
 +		if (!host) { throw new Error('Multiplexer host could not be created'); }
 +		await host.ready();
++		const existingAfterReady = this.sessions.get(host.id);
++		if (existingAfterReady) { return existingAfterReady; }
 +		const shell = this.windowsService.createMultiplexerWindow(host.id);
 +		const scope = this._register(new DisposableStore());
 +		const transfers = scope.add(new CrossRuntimeFileTransfer(tileId => shell.getTile(tileId), receipt => this.journal.persist(receipt)));
@@ -8685,7 +8965,15 @@ index 00000000000..919df8c1ce5
 +			}
 +			catch (error) { lease.dispose(); host.send('vscode:showInfoMessage', `File transfer prevented closing: ${String(error)}`); return true; }
 +		}));
-+		this.session = session;
++		this.sessions.set(host.id, session);
++		if (!preserveFocus || this.lastFocusedHostId === undefined) {
++			this.lastFocusedHostId = host.id;
++		}
++		if (host.win) {
++			const onFocus = () => { this.lastFocusedHostId = host.id; };
++			host.win.on('focus', onFocus);
++			scope.add(toDisposable(() => host.win?.removeListener('focus', onFocus)));
++		}
 +		scope.add(host.onDidSignalReady(() => this.broadcast(session)));
 +		scope.add(host.onWillLoad(event => {
 +			if (event.reason !== LoadReason.RELOAD) { return; }
@@ -8704,27 +8992,30 @@ index 00000000000..919df8c1ce5
 +				const attempt = session.states.get(id)?.attempt ?? 0;
 +				this.publishState(session, id, { status: 'connecting', attempt });
 +				const failed = (error: unknown) => {
-+					if (this.session === session && generation === session.reloadGeneration && shell.getTile(id) === tile) {
++					if (this.sessions.get(host.id) === session && generation === session.reloadGeneration && shell.getTile(id) === tile) {
 +						this.publishState(session, id, { status: 'failed', attempt, failure: { category: 'unknown', error } });
 +					}
 +				};
 +				try {
 +					tile.reload();
 +					void tile.whenStarted.then(result => {
-+						if (this.session !== session || generation !== session.reloadGeneration || shell.getTile(id) !== tile) { return; }
++						if (this.sessions.get(host.id) !== session || generation !== session.reloadGeneration || shell.getTile(id) !== tile) { return; }
 +						this.publishState(session, id, result.ready ? { status: 'ready', attempt } : { status: 'failed', attempt, failure: { category: result.category, error: new Error(result.message) } });
 +					}, failed);
 +				} catch (error) { failed(error); }
 +			}
 +		}));
 +		scope.add(host.onDidClose(() => {
-+			if (this.session === session) { this.session = undefined; }
++			if (this.sessions.get(host.id) === session) { this.sessions.delete(host.id); }
++			if (this.lastFocusedHostId === host.id) {
++				this.lastFocusedHostId = this.sessions.keys().next().value;
++			}
 +			for (const operation of session.operations.values()) { operation.dispose(); }
 +			scope.dispose();
 +		}));
 +		scope.add(shell.onDidChangeLayout(layout => {
 +			if (layout !== session.lastSavedLayout) {
-+				if (layout) { this.store.write(layout); } else { this.store.clear(); }
++				if (layout) { this.store.writeForHost(host.backupPath, layout); } else { this.store.clearForHost(host.backupPath); }
 +				session.lastSavedLayout = layout;
 +			}
 +			for (const [tileId, operation] of session.operations) {
@@ -8798,7 +9089,7 @@ index 00000000000..919df8c1ce5
 +	}
 +
 +	private publishState(session: ShellSession, tileId: string, state: ProjectRestoreState): void {
-+		if (this.session !== session || !session.shell.layoutState?.tiles.some(tile => tile.id === tileId)) { return; }
++		if (this.sessions.get(session.shell.host.id) !== session || !session.shell.layoutState?.tiles.some(tile => tile.id === tileId)) { return; }
 +		const failure = 'failure' in state ? state.failure : undefined;
 +		session.states.set(tileId, { tileId, status: state.status, attempt: state.attempt, failureCategory: failure?.category, message: failure ? failure.error instanceof Error ? failure.error.message : String(failure.error) : undefined });
 +		this.broadcast(session);
@@ -8816,7 +9107,7 @@ index 00000000000..919df8c1ce5
 +	}
 +
 +	private broadcast(session: ShellSession): void {
-+		if (this.session !== session || session.shell.host.win?.isDestroyed()) { return; }
++		if (this.sessions.get(session.shell.host.id) !== session || session.shell.host.win?.isDestroyed()) { return; }
 +		const snapshot = this.snapshot(session);
 +		session.shell.host.send('vscode:multiplexerSnapshot', snapshot);
 +		for (const tile of session.shell.runtimeTiles) {
@@ -14025,6 +14316,7 @@ index 00000000000..abc9829f174
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 new file mode 100644
+index 00000000000..8925ed768f2
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 @@ -0,0 +1,446 @@
@@ -14100,7 +14392,7 @@ new file mode 100644
 +				localize('multiplexer.openFoldersInWorkingArea.off', "Standard folder and workspace opens never route into the Working Area. Opens triggered from a Working Area open a new standalone window without repurposing the Working Area."),
 +				localize('multiplexer.openFoldersInWorkingArea.always', "Standard folder and workspace opens route into the Working Area unless an explicit new-window action or flag is used.")
 +			],
-+			default: 'always',
++			default: 'whenInWorkingArea',
 +			scope: ConfigurationScope.APPLICATION,
 +			markdownDescription: localize('multiplexer.openFoldersInWorkingArea', "Controls whether standard folder and workspace opens (such as File > Open Folder, Open Recent, Welcome, or plain CLI reuse) open inside the Working Area. Explicit New Window actions and `--new-window` always open a standalone window.")
 +		}
@@ -17003,9 +17295,10 @@ index 00000000000..66e2b62fc47
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/workingAreaFolderRouting.test.ts b/src/vs/platform/multiplexer/test/electron-main/workingAreaFolderRouting.test.ts
 new file mode 100644
+index 00000000000..af0480a4c62
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/workingAreaFolderRouting.test.ts
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,363 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -17125,11 +17418,11 @@ new file mode 100644
 +}
 +
 +suite('Working Area default folder routing and host guard', () => {
-+	test('default mode (always) routes folder opens from tiles, host, CLI, and standalone windows into Working Area', async () => {
++	test('default mode (whenInWorkingArea) routes folder opens from tiles and host, but keeps standalone windows standalone', async () => {
 +		const h = createHarness();
 +		const targetFolder = { workspace: { id: 'folder-a', uri: URI.file('C:/work/proj-a') }, remoteAuthority: undefined };
 +
-+		// 1. From embedded tile
++		// 1. From embedded tile -> routes into Working Area and forwards contextWindowId
 +		const tileRes = await (h.service as unknown as { doOpen: (...args: unknown[]) => Promise<{ windows: ICodeWindow[] }> }).doOpen(
 +			baseOpenConfig({ contextWindowId: h.tileWindow.id }),
 +			[], [targetFolder], [], false, undefined, [], []
@@ -17138,24 +17431,42 @@ new file mode 100644
 +		assert.strictEqual(h.routedRequests.length, 1);
 +		assert.strictEqual(h.routedRequests[0].targets[0].workspaceUri, targetFolder.workspace.uri.toString());
 +		assert.strictEqual(h.routedRequests[0].focus, 'activate');
++		assert.strictEqual(h.routedRequests[0].contextWindowId, h.tileWindow.id);
 +		assert.strictEqual(h.browserWindowOpens.length, 0);
 +
-+		// 2. From standalone window -> also routes into Working Area under default mode (always)
++		// 2. From standalone window -> stays in standalone window under default mode (whenInWorkingArea)
 +		h.setLastActive(h.standaloneWindow);
 +		await (h.service as unknown as { doOpen: (...args: unknown[]) => Promise<{ windows: ICodeWindow[] }> }).doOpen(
 +			baseOpenConfig({ contextWindowId: h.standaloneWindow.id }),
 +			[], [targetFolder], [], false, undefined, [], []
 +		);
-+		assert.strictEqual(h.routedRequests.length, 2);
-+		assert.strictEqual(h.browserWindowOpens.length, 0);
++		assert.strictEqual(h.routedRequests.length, 1);
++		assert.strictEqual(h.browserWindowOpens.length, 1);
++		assert.strictEqual(h.browserWindowOpens[0].windowToUse, h.standaloneWindow);
 +
-+		// 3. Cold-start CLI folder open (initialStartup with explicit CLI arg) -> routes into Working Area
++		// 3. Cold-start CLI folder open when last active is Working Area -> routes into Working Area
++		h.setLastActive(h.hostWindow);
 +		await (h.service as unknown as { doOpen: (...args: unknown[]) => Promise<{ windows: ICodeWindow[] }> }).doOpen(
 +			baseOpenConfig({ context: OpenContext.CLI, initialStartup: true, cli: { _: ['C:/work/proj-a'] } }),
 +			[], [targetFolder], [], false, undefined, [], []
 +		);
-+		assert.strictEqual(h.routedRequests.length, 3);
-+		assert.strictEqual(h.browserWindowOpens.length, 0);
++		assert.strictEqual(h.routedRequests.length, 2);
++		assert.strictEqual(h.browserWindowOpens.length, 1);
++	});
++
++	test('standalone forceReuseWindow is never hijacked into Working Area even under mode=always', async () => {
++		const h = createHarness();
++		h.setMode('always');
++		h.setLastActive(h.standaloneWindow);
++		const targetFolder = { workspace: { id: 'folder-reuse', uri: URI.file('C:/work/proj-reuse') }, remoteAuthority: undefined };
++
++		await (h.service as unknown as { doOpen: (...args: unknown[]) => Promise<unknown> }).doOpen(
++			baseOpenConfig({ contextWindowId: h.standaloneWindow.id, forceReuseWindow: true }),
++			[], [targetFolder], [], false, undefined, [], []
++		);
++		assert.strictEqual(h.routedRequests.length, 0);
++		assert.strictEqual(h.browserWindowOpens.length, 1);
++		assert.strictEqual(h.browserWindowOpens[0].windowToUse, h.standaloneWindow);
 +	});
 +
 +	test('mode=whenInWorkingArea routes from embedded tile and multiplexer host, but not from standalone window', async () => {
@@ -17756,3 +18067,89 @@ index e4be42a0667..ee950d9c732 100644
  				}
  
  				const menuDisposables = new DisposableStore();
+diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerLayoutStore.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerLayoutStore.test.ts
+new file mode 100644
+index 00000000000..241e2905542
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerLayoutStore.test.ts
+@@ -0,0 +1,80 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { URI } from '../../../../base/common/uri.js';
++import type { IStateService } from '../../../state/node/state.js';
++import { createLayout } from '../../common/multiplexerLayout.js';
++import { MultiplexerLayoutStore } from '../../electron-main/multiplexerLayoutStore.js';
++
++function createMemoryState(): { service: IStateService; items: Map<string, unknown> } {
++	const items = new Map<string, unknown>();
++	const service = {
++		getItem: <T>(key: string, defaultValue?: T) => (items.has(key) ? items.get(key) as T : defaultValue),
++		setItem: (key: string, data?: object | string | number | boolean) => { items.set(key, data); },
++		removeItem: (key: string) => { items.delete(key); }
++	} as unknown as IStateService;
++	return { service, items };
++}
++
++function sampleLayout(id: string, folder: string) {
++	return createLayout({
++		id,
++		runtimeTarget: { id: `rt-${id}`, label: folder, workspace: URI.file(`C:/work/${folder}`) },
++		content: { kind: 'project' }
++	});
++}
++
++suite('MultiplexerLayoutStore multi-host persistence', () => {
++	test('stores, reads, and clears layouts independently per host key', () => {
++		const { service, items } = createMemoryState();
++		const store = new MultiplexerLayoutStore(service);
++		const layoutA = sampleLayout('tile-a', 'proj-a');
++		const layoutB = sampleLayout('tile-b', 'proj-b');
++
++		store.writeForHost('host-a', layoutA);
++		store.writeForHost('host-b', layoutB);
++
++		const readA = store.readForHost('host-a');
++		const readB = store.readForHost('host-b');
++		assert.strictEqual(readA.kind, 'valid');
++		assert.strictEqual(readB.kind, 'valid');
++		assert.strictEqual(readA.layout.tiles[0].id, 'tile-a');
++		assert.strictEqual(readB.layout.tiles[0].id, 'tile-b');
++
++		store.clearForHost('host-a');
++		assert.strictEqual(store.readForHost('host-a').kind, 'missing');
++		assert.strictEqual(store.readForHost('host-b').kind, 'valid');
++
++		store.clearForHost('host-b');
++		assert.strictEqual(items.has('multiplexer.layouts.v2'), false);
++	});
++
++	test('migrates legacy multiplexer.layout.v1 once for the first restored host only', () => {
++		const { service, items } = createMemoryState();
++		const legacy = sampleLayout('legacy-tile', 'legacy-proj');
++		items.set('multiplexer.layout.v1', legacy);
++
++		const store = new MultiplexerLayoutStore(service);
++		const first = store.readForHost('host-1');
++		assert.strictEqual(first.kind, 'valid');
++		assert.strictEqual(first.layout.tiles[0].id, 'legacy-tile');
++		assert.strictEqual(items.has('multiplexer.layout.v1'), false);
++
++		// A second independent Working Area host must not re-inherit the migrated legacy layout.
++		const second = store.readForHost('host-2');
++		assert.strictEqual(second.kind, 'missing');
++	});
++
++	test('preserves rejected bytes on invalid host layout', () => {
++		const { service, items } = createMemoryState();
++		items.set('multiplexer.layouts.v2', { 'host-bad': { schemaVersion: 999 } });
++
++		const store = new MultiplexerLayoutStore(service);
++		const res = store.readForHost('host-bad');
++		assert.strictEqual(res.kind, 'invalid');
++		assert.ok(items.has('multiplexer.layout.rejected'));
++	});
++});
