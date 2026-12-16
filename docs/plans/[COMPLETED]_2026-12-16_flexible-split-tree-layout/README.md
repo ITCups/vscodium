@@ -49,8 +49,8 @@ Both surfaces will share the same pure TypeScript layout engine (`splitTreeLayou
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [Shared Split-Tree Layout Engine](phase01_shared-split-tree-engine.md) | pending |
-| 02 | [Working Area Layout v2, IPC & v1 Migration](phase02_working-area-layout-and-migration.md) | pending |
-| 03 | [Working Area Drag Preview, Per-Branch Sashes, Layout Menu & Unified Docking](phase03_working-area-drag-preview-sashes-and-docking.md) | pending |
-| 04 | [Project Area Nested Terminal Split-Tree Multiplexing](phase04_project-area-terminal-multiplexing.md) | pending |
-| 05 | [Patch Sync, Documentation & End-to-End Verification](phase05_patch-sync-docs-and-verification.md) | pending |
+| 01 | [Shared Split-Tree Layout Engine]([COMPLETED]_phase01_shared-split-tree-engine.md) | done |
+| 02 | [Working Area Layout v2, IPC & v1 Migration]([COMPLETED]_phase02_working-area-layout-and-migration.md) | done |
+| 03 | [Working Area Drag Preview, Per-Branch Sashes, Layout Menu & Unified Docking]([COMPLETED]_phase03_working-area-drag-preview-sashes-and-docking.md) | done |
+| 04 | [Project Area Nested Terminal Split-Tree Multiplexing]([COMPLETED]_phase04_project-area-terminal-multiplexing.md) | done |
+| 05 | [Patch Sync, Documentation & End-to-End Verification]([COMPLETED]_phase05_patch-sync-docs-and-verification.md) | done |
