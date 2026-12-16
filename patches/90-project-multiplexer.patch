@@ -3388,10 +3388,10 @@ index c0dedd3814b..83c8c0fc0a7 100644
  		const modalGroup = new class extends mock<IEditorGroup>() {
  			override readonly id = 2;
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
-index 75f9238fd75..d254159c40a 100644
+index 75f9238fd75..3650785c4ad 100644
 --- a/src/vs/workbench/browser/layout.ts
 +++ b/src/vs/workbench/browser/layout.ts
-@@ -203,7 +203,15 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -203,7 +203,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  	//#region Properties
  
  	readonly mainContainer = document.createElement('div');
@@ -3401,31 +3401,37 @@ index 75f9238fd75..d254159c40a 100644
 +	private viewTileGeneration = 0;
 +	private viewTileReady: Promise<boolean> | undefined;
 +	get activeContainer() {
-+		return (this.viewTile || this.editorTileBounds) && getActiveDocument() === mainWindow.document
-+			? this.getPart(this.viewTile ? Parts.AUXILIARYBAR_PART : Parts.EDITOR_PART).getContainer()!
-+			: this.getContainerFromDocument(getActiveDocument());
++		return this.getContainerFromDocument(getActiveDocument());
 +	}
  	get containers(): Iterable<HTMLElement> {
  		const containers: HTMLElement[] = [];
  		for (const { window } of getWindows()) {
-@@ -247,6 +255,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
- 	}
- 
- 	get activeContainerOffset() {
-+		if ((this.viewTile || this.editorTileBounds) && getActiveDocument() === mainWindow.document) { return { top: 0, quickPickTop: 0 }; }
- 		return this.computeContainerOffset(getWindow(this.activeContainer));
- 	}
- 
-@@ -541,7 +550,7 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
- 		}
- 
- 		if (isActiveDocument(container)) {
--			this._onDidLayoutActiveContainer.fire(dimension);
-+			this._onDidLayoutActiveContainer.fire(this.editorTileBounds && container === this.mainContainer ? this.activeContainerDimension : dimension);
- 		}
- 
- 		this._onDidLayoutContainer.fire({ container, dimension });
-@@ -1750,6 +1759,112 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1656,7 +1662,23 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 		this.bannerPartView = bannerPart;
+ 		this.sideBarPartView = sideBar;
+ 		this.activityBarPartView = activityBar;
+-		this.editorPartView = editorPart;
++		this.editorPartView = {
++			get element() { return editorPart.element; },
++			get minimumWidth() { return editorPart.minimumWidth; },
++			get maximumWidth() { return editorPart.maximumWidth; },
++			get minimumHeight() { return editorPart.minimumHeight; },
++			get maximumHeight() { return editorPart.maximumHeight; },
++			get onDidChange() { return editorPart.onDidChange; },
++			get priority() { return editorPart.priority; },
++			get snap() { return editorPart.snap; },
++			layout: (width: number, height: number, top: number, left: number) => {
++				if (this.editorTileBounds && !this.applyingEditorTileBounds) {
++					return;
++				}
++				editorPart.layout(width, height, top, left);
++			},
++			toJSON: () => editorPart.toJSON()
++		};
+ 		this.panelPartView = panelPart;
+ 		this.auxiliaryBarPartView = auxiliaryBarPart;
+ 		this.statusBarPartView = statusBar;
+@@ -1750,6 +1772,134 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  		}));
  	}
  
@@ -3441,7 +3447,6 @@ index 75f9238fd75..d254159c40a 100644
 +			const container = this.getPart(Parts.AUXILIARYBAR_PART).getContainer();
 +			for (const property of ['position', 'left', 'top', 'z-index']) { container?.style.removeProperty(property); }
 +			this.mainContainer.classList.remove('multiplexer-view-tile');
-+			this._onDidChangeActiveContainer.fire();
 +			this.layout();
 +			return;
 +		}
@@ -3471,8 +3476,6 @@ index 75f9238fd75..d254159c40a 100644
 +		container.style.top = `${current.bounds.y}px`;
 +		container.style.zIndex = '3';
 +		part.layout(current.bounds.width, current.bounds.height, current.bounds.y, current.bounds.x);
-+		if (!previous) { this._onDidChangeActiveContainer.fire(); }
-+		this._onDidLayoutActiveContainer.fire({ width: current.bounds.width, height: current.bounds.height });
 +	}
 +
 +	private applyingEditorTileBounds = false;
@@ -3500,6 +3503,29 @@ index 75f9238fd75..d254159c40a 100644
 +		});
 +	}
 +
++	getAuxiliaryBarWidth(): number | undefined {
++		if (!this.workbenchGrid || !this.auxiliaryBarPartView || !this.isVisible(Parts.AUXILIARYBAR_PART)) {
++			return undefined;
++		}
++		const size = this.workbenchGrid.getViewSize(this.auxiliaryBarPartView);
++		return Number.isFinite(size.width) && size.width > 0 ? size.width : undefined;
++	}
++
++	setAuxiliaryBarWidth(width: number): void {
++		if (!this.workbenchGrid || !this.auxiliaryBarPartView || !this.isVisible(Parts.AUXILIARYBAR_PART) || !Number.isFinite(width) || width <= 0) {
++			return;
++		}
++		const current = this.workbenchGrid.getViewSize(this.auxiliaryBarPartView);
++		const target = Math.round(width);
++		if (Math.abs(current.width - target) <= 1) {
++			return;
++		}
++		this.workbenchGrid.resizeView(this.auxiliaryBarPartView, {
++			width: target,
++			height: current.height
++		});
++	}
++
 +	setEditorTileBounds(bounds: { x: number; y: number; width: number; height: number } | undefined): void {
 +		if (this.applyingEditorTileBounds) {
 +			return;
@@ -3513,31 +3539,46 @@ index 75f9238fd75..d254159c40a 100644
 +			throw new Error('Invalid embedded editor bounds');
 +		}
 +		this.applyingEditorTileBounds = true;
-+		const changedContainer = !!this.editorTileBounds !== !!bounds;
++		const previousBounds = this.editorTileBounds;
 +		this.editorTileBounds = bounds;
 +		try {
 +			if (bounds) {
 +				container.style.position = 'fixed';
 +				container.style.left = `${bounds.x}px`;
 +				container.style.top = `${bounds.y}px`;
++				container.style.width = `${bounds.width}px`;
++				container.style.height = `${bounds.height}px`;
 +				container.style.zIndex = '2';
-+				editor.layout(bounds.width, bounds.height, bounds.y, bounds.x);
++				if (!previousBounds || previousBounds.x !== bounds.x || previousBounds.y !== bounds.y || previousBounds.width !== bounds.width || previousBounds.height !== bounds.height) {
++					editor.layout(bounds.width, bounds.height, bounds.y, bounds.x);
++				}
 +			} else {
-+				for (const property of ['position', 'left', 'top', 'z-index']) {
++				for (const property of ['position', 'left', 'top', 'width', 'height', 'z-index']) {
 +					container.style.removeProperty(property);
 +				}
 +				this.layout();
 +			}
 +		} finally {
 +			this.applyingEditorTileBounds = false;
-+			if (changedContainer) { this._onDidChangeActiveContainer.fire(); }
-+			if (bounds) { this._onDidLayoutActiveContainer.fire({ width: bounds.width, height: bounds.height }); }
 +		}
 +	}
 +
  	layout(): void {
  		if (!this.disposed) {
  			this._mainContainerDimension = getClientArea(this.state.runtime.mainWindowFullscreen ?
+@@ -1762,8 +1912,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+ 
+ 			size(this.mainContainer, this._mainContainerDimension.width, this._mainContainerDimension.height);
+ 
+-			// Layout the grid widget
+-			this.workbenchGrid.layout(this._mainContainerDimension.width, this._mainContainerDimension.height);
++			// Layout the grid widget (skip while compact so hidden sidebars are not crushed to minimum width)
++			if (!(this.editorTileBounds && mainWindow.document.body.classList.contains('multiplexer-compact'))) {
++				this.workbenchGrid.layout(this._mainContainerDimension.width, this._mainContainerDimension.height);
++			}
+ 			this.initialized = true;
+ 
+ 			// Emit as event
 diff --git a/src/vs/workbench/browser/parts/editor/editorCommands.ts b/src/vs/workbench/browser/parts/editor/editorCommands.ts
 index 0cb56b53506..dde93a48a5d 100644
 --- a/src/vs/workbench/browser/parts/editor/editorCommands.ts
@@ -5938,10 +5979,10 @@ index b4ffe6831bb..637bc1ffc08 100644
  	get machineId() { return this.configuration.machineId; }
  
 diff --git a/src/vs/workbench/services/layout/browser/layoutService.ts b/src/vs/workbench/services/layout/browser/layoutService.ts
-index 6851c3b584c..638ef9820a0 100644
+index 6851c3b584c..8fd911a53c7 100644
 --- a/src/vs/workbench/services/layout/browser/layoutService.ts
 +++ b/src/vs/workbench/services/layout/browser/layoutService.ts
-@@ -18,6 +18,22 @@ import { IDisposable } from '../../../../base/common/lifecycle.js';
+@@ -18,6 +18,24 @@ import { IDisposable } from '../../../../base/common/lifecycle.js';
  
  export const IWorkbenchLayoutService = refineServiceDecorator<ILayoutService, IWorkbenchLayoutService>(ILayoutService);
  
@@ -5951,6 +5992,8 @@ index 6851c3b584c..638ef9820a0 100644
 +	setViewTileBounds(viewId: string, bounds: { x: number; y: number; width: number; height: number } | undefined): Promise<void>;
 +	getSideBarWidth?(): number | undefined;
 +	setSideBarWidth?(width: number): void;
++	getAuxiliaryBarWidth?(): number | undefined;
++	setAuxiliaryBarWidth?(width: number): void;
 +}
 +
 +export function asTileLayoutService(service: IWorkbenchLayoutService): IWorkbenchTileLayoutService {
@@ -5964,7 +6007,7 @@ index 6851c3b584c..638ef9820a0 100644
  export const enum Parts {
  	TITLEBAR_PART = 'workbench.parts.titlebar',
  	BANNER_PART = 'workbench.parts.banner',
-@@ -543,6 +559,7 @@ export interface IWorkbenchLayoutService extends ILayoutService {
+@@ -543,6 +561,7 @@ export interface IWorkbenchLayoutService extends ILayoutService {
  	 */
  	layout(): void;
  
@@ -6703,9 +6746,10 @@ index 00000000000..c48cb2f12ad
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexer.ts b/src/vs/platform/multiplexer/common/multiplexer.ts
 new file mode 100644
+index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexer.ts
-@@ -0,0 +1,57 @@
+@@ -0,0 +1,58 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6748,6 +6792,7 @@ new file mode 100644
 +	readonly bounds: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 +	readonly generation?: number;
 +	readonly sideBarWidth?: number;
++	readonly auxiliaryBarWidth?: number;
 +}
 +
 +export type TileStartupResult =
@@ -8781,9 +8826,10 @@ index 00000000000..919df8c1ce5
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
 new file mode 100644
+index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,552 @@
+@@ -0,0 +1,567 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8828,6 +8874,8 @@ new file mode 100644
 +	private presentedActiveTile: TileWorkbenchView | undefined;
 +	private sharedSideBarWidth: number | undefined;
 +	private sharedSideBarWidthOwner: TileWorkbenchView | undefined;
++	private sharedAuxiliaryBarWidth: number | undefined;
++	private sharedAuxiliaryBarWidthOwner: TileWorkbenchView | undefined;
 +	private activationGeneration = 0;
 +	private pendingActivation: { readonly from: TileWorkbenchView; readonly to: TileWorkbenchView; readonly generation: number; readonly timer: ReturnType<typeof setTimeout> } | undefined;
 +
@@ -8847,7 +8895,7 @@ new file mode 100644
 +			const tile = this.fromSender(event.sender);
 +			if (tile) { this.activate(getHostedSurface(event.sender)?.descriptor.id ?? tile.descriptor.id); }
 +		};
-+		const chrome = (event: { sender: WebContents }, bounds: Rectangle, sideBarWidth?: unknown) => {
++		const chrome = (event: { sender: WebContents }, bounds: Rectangle, sideBarWidth?: unknown, auxiliaryBarWidth?: unknown) => {
 +			const tile = this.fromSender(event.sender);
 +			if (this.overlayOwners.size || !tile || tile !== this.activeTile || !bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)) { return; }
 +			const [width, height] = native.getContentSize();
@@ -8858,6 +8906,13 @@ new file mode 100644
 +				this.sharedSideBarWidthOwner = tile;
 +				if (this.sharedSideBarWidth !== roundedSideBar) {
 +					this.sharedSideBarWidth = roundedSideBar;
++				}
++			}
++			if (typeof auxiliaryBarWidth === 'number' && Number.isFinite(auxiliaryBarWidth) && auxiliaryBarWidth > 0 && auxiliaryBarWidth < width) {
++				const roundedAuxBar = Math.round(auxiliaryBarWidth);
++				this.sharedAuxiliaryBarWidthOwner = tile;
++				if (this.sharedAuxiliaryBarWidth !== roundedAuxBar) {
++					this.sharedAuxiliaryBarWidth = roundedAuxBar;
 +				}
 +			}
 +			const old = this.contentArea;
@@ -9266,8 +9321,11 @@ new file mode 100644
 +				const tile = this.tiles.get(rect.id);
 +				if (!tile) { continue; }
 +				if (tile === pending.to) {
-+					const syncSideBar = this.sharedSideBarWidth !== undefined && this.sharedSideBarWidthOwner !== tile ? { sideBarWidth: this.sharedSideBarWidth } : {};
-+					tile.setPresentation({ active: true, viewport: { width, height }, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, generation: pending.generation, ...syncSideBar });
++					const syncChrome = {
++						...(this.sharedSideBarWidth !== undefined && this.sharedSideBarWidthOwner !== tile ? { sideBarWidth: this.sharedSideBarWidth } : {}),
++						...(this.sharedAuxiliaryBarWidth !== undefined && this.sharedAuxiliaryBarWidthOwner !== tile ? { auxiliaryBarWidth: this.sharedAuxiliaryBarWidth } : {})
++					};
++					tile.setPresentation({ active: true, viewport: { width, height }, bounds: { x: rect.x, y: rect.y, width: rect.width, height: rect.height }, generation: pending.generation, ...syncChrome });
 +					this.setViewVisible(tile.view, true);
 +				} else if (tile === pending.from) {
 +					this.setViewVisible(tile.view, true);
@@ -9288,12 +9346,15 @@ new file mode 100644
 +				const tile = this.tiles.get(rect.id);
 +				if (!tile) { continue; }
 +				const isActive = tile === active;
++				const syncChrome = isActive ? {
++					...(this.sharedSideBarWidth !== undefined && this.sharedSideBarWidthOwner !== tile ? { sideBarWidth: this.sharedSideBarWidth } : {}),
++					...(this.sharedAuxiliaryBarWidth !== undefined && this.sharedAuxiliaryBarWidthOwner !== tile ? { auxiliaryBarWidth: this.sharedAuxiliaryBarWidth } : {})
++				} : {};
++				tile.setPresentation({ active: isActive, viewport: isActive ? { width, height } : { width: rect.width, height: rect.height }, bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height }, ...syncChrome });
 +				if (!isActive) {
 +					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
 +					inactiveViews.push(tile.view);
 +				}
-+				const syncSideBar = isActive && this.sharedSideBarWidth !== undefined && this.sharedSideBarWidthOwner !== tile ? { sideBarWidth: this.sharedSideBarWidth } : {};
-+				tile.setPresentation({ active: isActive, viewport: isActive ? { width, height } : { width: rect.width, height: rect.height }, bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height }, ...syncSideBar });
 +				this.setViewVisible(tile.view, true);
 +			}
 +			// Preserve existing relative z-order of non-overlapping inactive tiles so Phase 2
@@ -12530,9 +12591,10 @@ index 00000000000..cc8d64fb834
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
 new file mode 100644
+index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
-@@ -0,0 +1,217 @@
+@@ -0,0 +1,223 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12655,7 +12717,11 @@ new file mode 100644
 +			getAnchor: () => ({ x: event.clientX, y: event.clientY }),
 +			getActions: () => actions,
 +			onHide: () => {
-+				for (const action of actions) { action.dispose(); }
++				for (const action of actions) {
++					if (action instanceof Action) {
++						action.dispose();
++					}
++				}
 +			}
 +		});
 +	}
@@ -12714,12 +12780,14 @@ new file mode 100644
 +			this.pane.clearInput();
 +			terminal.setGroup(this.group);
 +			await this.pane.setInput(terminal, undefined, context, token);
++			this.pane.setVisible(this.visible);
 +			if (this.lastDimension) {
 +				this.pane.layout(new Dimension(this.lastDimension.width, Math.max(0, this.lastDimension.height - 32)));
 +			}
++		} else {
++			this.pane.setVisible(this.visible);
 +		}
 +		if (terminal.terminalInstance) { this.terminalEditorService.setActiveInstance(terminal.terminalInstance); }
-+		this.pane.setVisible(this.visible);
 +		this.renderTabs();
 +		if (this.pendingFocus) {
 +			this.pendingFocus = false;
@@ -15626,9 +15694,10 @@ index 00000000000..8f6f5c2ce82
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
 new file mode 100644
+index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,310 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15647,14 +15716,19 @@ new file mode 100644
 +import { IWorkbenchLayoutService, IWorkbenchTileLayoutService, asTileLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
 +import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
++import { IContextMenuService, IContextViewService } from '../../../platform/contextview/browser/contextView.js';
++import { MultiplexerSnapshot } from '../../../platform/multiplexer/common/multiplexerCommands.js';
 +import { DialogService } from '../../services/dialogs/common/dialogService.js';
 +
 +/** Geometry is owned by the native shell, never by another renderer's workbench services. */
 +export class TileWorkbenchLayout extends Disposable {
 +	private presentation: TilePresentation | undefined;
 +	private viewId: string | undefined;
++	private lastSnapshot: MultiplexerSnapshot | undefined;
 +	private lastChrome = '';
 +	private lastAppliedSideBarWidth: number | undefined;
++	private lastAppliedAuxiliaryBarWidth: number | undefined;
++	private pendingChromeSync = false;
 +	private readonly layoutService: IWorkbenchTileLayoutService;
 +	private overlayVisible = false;
 +	private pendingReadyGeneration: number | undefined;
@@ -15665,7 +15739,9 @@ new file mode 100644
 +		@IWorkbenchLayoutService layoutService: IWorkbenchLayoutService,
 +		@IEditorGroupsService editorGroupsService: IEditorGroupsService,
 +		@IDialogService dialogService: IDialogService,
-+		@IQuickInputService quickInputService: IQuickInputService
++		@IQuickInputService quickInputService: IQuickInputService,
++		@IContextMenuService contextMenuService: IContextMenuService,
++		@IContextViewService contextViewService: IContextViewService
 +	) {
 +		super();
 +		this.layoutService = asTileLayoutService(layoutService);
@@ -15673,9 +15749,11 @@ new file mode 100644
 +		// boolean dialog, and startup may have already enqueued a trust prompt.
 +		const dialogs = (dialogService as DialogService).model;
 +		let quickInputVisible = !!quickInputService.currentQuickInput;
++		let contextMenuOverlay = false;
++		let menubarOverlay = false;
 +		let lastOverlaySurface: string | undefined;
 +		const updateOverlay = () => {
-+			const visible = dialogs.dialogs.length > 0 || quickInputVisible;
++			const visible = dialogs.dialogs.length > 0 || quickInputVisible || contextMenuOverlay || menubarOverlay;
 +			const surfaceId = visible ? this.layoutService.activeContainer.ownerDocument?.body?.dataset?.workingAreaSurface : undefined;
 +			if (visible === this.overlayVisible && surfaceId === lastOverlaySurface) { return; }
 +			this.overlayVisible = visible;
@@ -15684,10 +15762,64 @@ new file mode 100644
 +			ipcRenderer.send('vscode:multiplexerOverlay', surfaceId ? { visible, surfaceId } : visible);
 +			if (!visible) { this.lastChrome = ''; }
 +		};
++		const hasSiblingTiles = (): boolean => (this.lastSnapshot?.layout?.tiles.length ?? 0) > 1;
++		const contextMenuOverlapsSibling = (): boolean => {
++			if (!this.presentation?.active || !hasSiblingTiles()) { return false; }
++			const viewEl = contextViewService.getContextViewElement();
++			if (!viewEl || viewEl.ownerDocument !== mainWindow.document) { return false; }
++			const rect = viewEl.getBoundingClientRect();
++			if (rect.width <= 0 || rect.height <= 0) { return false; }
++			const zoom = getZoomFactor(mainWindow);
++			const left = rect.left * zoom;
++			const top = rect.top * zoom;
++			const right = rect.right * zoom;
++			const bottom = rect.bottom * zoom;
++			const snapshot = this.lastSnapshot;
++			if (snapshot?.layout && snapshot.contentBounds && snapshot.tileId) {
++				for (const tileRect of getTileBounds(snapshot.layout, snapshot.contentBounds)) {
++					if (tileRect.id === snapshot.tileId) { continue; }
++					if (left < tileRect.x + tileRect.width && right > tileRect.x && top < tileRect.y + tileRect.height && bottom > tileRect.y) {
++						return true;
++					}
++				}
++				// Also protect menus opened from shared chrome (sidebar/titlebar/activitybar)
++				// whose submenus or borders may cross into adjacent tiles.
++				const own = this.presentation.bounds;
++				if (left < own.x || top < own.y) {
++					return true;
++				}
++				return false;
++			}
++			const own = this.presentation.bounds;
++			return left < own.x || top < own.y || right > own.x + own.width || bottom > own.y + own.height;
++		};
 +		this._register(dialogs.onWillShowDialog(updateOverlay));
 +		this._register(dialogs.onDidShowDialog(updateOverlay));
 +		this._register(quickInputService.onShow(() => { quickInputVisible = true; updateOverlay(); }));
 +		this._register(quickInputService.onHide(() => { quickInputVisible = false; updateOverlay(); }));
++		this._register(contextMenuService.onDidShowContextMenu(() => {
++			contextMenuOverlay = contextMenuOverlapsSibling();
++			updateOverlay();
++		}));
++		this._register(contextMenuService.onDidHideContextMenu(() => {
++			if (contextMenuOverlay) {
++				contextMenuOverlay = false;
++				updateOverlay();
++			}
++		}));
++		const syncMenubarOverlay = () => {
++			const next = !!this.presentation?.active && hasSiblingTiles() && !!mainWindow.document.querySelector('.menubar-menu-button.open');
++			if (next !== menubarOverlay) {
++				menubarOverlay = next;
++				updateOverlay();
++			}
++		};
++		if (typeof MutationObserver === 'function') {
++			const menubarObserver = new MutationObserver(syncMenubarOverlay);
++			const titlebar = mainWindow.document.querySelector('.part.titlebar') ?? mainWindow.document.body;
++			menubarObserver.observe(titlebar, { subtree: true, attributes: true, attributeFilter: ['class'] });
++			this._register(toDisposable(() => menubarObserver.disconnect()));
++		}
 +		this._register(toDisposable(() => ipcRenderer.send('vscode:multiplexerOverlay', false)));
 +		updateOverlay();
 +		const style = mainWindow.document.createElement('style');
@@ -15701,10 +15833,22 @@ new file mode 100644
 +			if (!bounds || !viewport || typeof presentation.active !== 'boolean' || ![bounds.x, bounds.y, bounds.width, bounds.height, viewport.width, viewport.height].every(Number.isFinite) || bounds.x < 0 || bounds.y < 0 || bounds.width < 0 || bounds.height < 0 || viewport.width < 0 || viewport.height < 0) {
 +				return;
 +			}
++			const wasCompact = mainWindow.document.body.classList.contains('multiplexer-compact');
 +			this.presentation = presentation;
++			if (!presentation.active) {
++				this.lastAppliedSideBarWidth = undefined;
++				this.lastAppliedAuxiliaryBarWidth = undefined;
++			}
 +			this.cancelPendingReadyAck();
 +			this.pendingReadyGeneration = typeof presentation.generation === 'number' ? presentation.generation : undefined;
 +			mainWindow.document.body.classList.toggle('multiplexer-compact', !presentation.active);
++			if (wasCompact && presentation.active) {
++				const zoom = getZoomFactor(mainWindow);
++				const dim = this.layoutService.mainContainerDimension;
++				if (Math.abs(dim.width * zoom - presentation.viewport.width) <= 2 && Math.abs(dim.height * zoom - presentation.viewport.height) <= 2) {
++					this.layoutService.layout();
++				}
++			}
 +			this.layout();
 +		};
 +		ipcRenderer.on('vscode:multiplexerPresentation', listener);
@@ -15713,6 +15857,7 @@ new file mode 100644
 +		this._register(editorGroupsService.mainPart.onDidLayout(() => this.layout()));
 +		const client = this._register(new MultiplexerClient());
 +		this._register(client.onDidChangeSnapshot(snapshot => {
++			this.lastSnapshot = snapshot;
 +			const tile = snapshot.layout?.tiles.find(tile => tile.id === snapshot.tileId);
 +			this.viewId = tile?.content.kind === 'view' ? tile.content.viewId : undefined;
 +			if (!this.presentation && tile && snapshot.layout && snapshot.contentBounds) {
@@ -15748,15 +15893,53 @@ new file mode 100644
 +		const dimension = this.layoutService.mainContainerDimension;
 +		// Ignore stale compact-grid measurements during native expansion; they otherwise shrink the shell repeatedly.
 +		if (!this.overlayVisible && this.presentation.active && Math.abs(dimension.width * zoom - viewport.width) <= 1 && Math.abs(dimension.height * zoom - viewport.height) <= 1) {
-+			if (typeof this.presentation.sideBarWidth === 'number' && this.presentation.sideBarWidth > 0 && this.presentation.sideBarWidth !== this.lastAppliedSideBarWidth) {
-+				const currentSideBarCss = this.layoutService.getSideBarWidth?.();
-+				if (currentSideBarCss !== undefined) {
-+					this.lastAppliedSideBarWidth = this.presentation.sideBarWidth;
-+					const targetSideBarCss = this.presentation.sideBarWidth / zoom;
-+					if (Math.abs(currentSideBarCss - targetSideBarCss) > 1) {
-+						this.layoutService.setSideBarWidth?.(targetSideBarCss);
++			if (this.pendingChromeSync) {
++				this.maybeAcknowledgePresentation();
++				return;
++			}
++			let needsChromeSync = false;
++			const targetSideBar = typeof this.presentation.sideBarWidth === 'number' && this.presentation.sideBarWidth > 0 && this.presentation.sideBarWidth !== this.lastAppliedSideBarWidth
++				? this.presentation.sideBarWidth : undefined;
++			const targetAuxBar = typeof this.presentation.auxiliaryBarWidth === 'number' && this.presentation.auxiliaryBarWidth > 0 && this.presentation.auxiliaryBarWidth !== this.lastAppliedAuxiliaryBarWidth
++				? this.presentation.auxiliaryBarWidth : undefined;
++			const currentSideBarCss = targetSideBar !== undefined ? this.layoutService.getSideBarWidth?.() : undefined;
++			const currentAuxBarCss = targetAuxBar !== undefined ? this.layoutService.getAuxiliaryBarWidth?.() : undefined;
++			const syncSideBarCss = targetSideBar !== undefined && currentSideBarCss !== undefined && Math.abs(currentSideBarCss - targetSideBar / zoom) > 1
++				? targetSideBar / zoom : undefined;
++			const syncAuxBarCss = targetAuxBar !== undefined && currentAuxBarCss !== undefined && Math.abs(currentAuxBarCss - targetAuxBar / zoom) > 1
++				? targetAuxBar / zoom : undefined;
++			if (targetSideBar !== undefined && syncSideBarCss === undefined && currentSideBarCss !== undefined) {
++				this.lastAppliedSideBarWidth = targetSideBar;
++			}
++			if (targetAuxBar !== undefined && syncAuxBarCss === undefined && currentAuxBarCss !== undefined) {
++				this.lastAppliedAuxiliaryBarWidth = targetAuxBar;
++			}
++			if (syncSideBarCss !== undefined || syncAuxBarCss !== undefined) {
++				needsChromeSync = true;
++				this.pendingChromeSync = true;
++				queueMicrotask(() => {
++					try {
++						if (!this._store.isDisposed) {
++							if (syncSideBarCss !== undefined) {
++								this.lastAppliedSideBarWidth = targetSideBar;
++								this.layoutService.setSideBarWidth?.(syncSideBarCss);
++							}
++							if (syncAuxBarCss !== undefined) {
++								this.lastAppliedAuxiliaryBarWidth = targetAuxBar;
++								this.layoutService.setAuxiliaryBarWidth?.(syncAuxBarCss);
++							}
++						}
++					} finally {
++						this.pendingChromeSync = false;
++						if (!this._store.isDisposed) {
++							this.layout();
++						}
 +					}
-+				}
++				});
++			}
++			if (needsChromeSync) {
++				this.maybeAcknowledgePresentation();
++				return;
 +			}
 +			const naturalBounds = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART)?.parentElement?.getBoundingClientRect();
 +			if (naturalBounds) {
@@ -15766,10 +15949,15 @@ new file mode 100644
 +				if (sideBarWidth !== undefined) {
 +					this.lastAppliedSideBarWidth = sideBarWidth;
 +				}
-+				const key = JSON.stringify({ chrome, sideBarWidth });
++				const rawAuxBarWidth = this.layoutService.getAuxiliaryBarWidth?.();
++				const auxiliaryBarWidth = typeof rawAuxBarWidth === 'number' && rawAuxBarWidth > 0 ? Math.round(rawAuxBarWidth * zoom) : undefined;
++				if (auxiliaryBarWidth !== undefined) {
++					this.lastAppliedAuxiliaryBarWidth = auxiliaryBarWidth;
++				}
++				const key = JSON.stringify({ chrome, sideBarWidth, auxiliaryBarWidth });
 +				if (key !== this.lastChrome) {
 +					this.lastChrome = key;
-+					ipcRenderer.send('vscode:multiplexerChrome', chrome, sideBarWidth);
++					ipcRenderer.send('vscode:multiplexerChrome', chrome, sideBarWidth, auxiliaryBarWidth);
 +				}
 +			}
 +		}
@@ -16451,9 +16639,10 @@ index 00000000000..56299d2ce5b
 +registerSingleton(IWorkingAreaSurfaces, WorkingAreaSurfaces, InstantiationType.Eager);
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
 new file mode 100644
+index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,271 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16711,14 +16900,18 @@ new file mode 100644
 +
 +	test('sidebar width reported by active tile syncs to newly activated tile without echoing back to reporting tile', () => {
 +		const { window, first, second, ready } = readyFixture();
-+		ipcMain.emit('vscode:multiplexerChrome', { sender: first.contents }, { x: 340, y: 40, width: 660, height: 638 }, 292);
++		ipcMain.emit('vscode:multiplexerChrome', { sender: first.contents }, { x: 340, y: 40, width: 660, height: 638 }, 292, 300);
 +		assert.strictEqual(first.state.presentation?.sideBarWidth, undefined);
++		assert.strictEqual(first.state.presentation?.auxiliaryBarWidth, undefined);
 +
 +		window.activate('second');
 +		assert.strictEqual(second.state.presentation?.sideBarWidth, 292);
++		assert.strictEqual(second.state.presentation?.auxiliaryBarWidth, 300);
 +		ready(second.contents, second.state.presentation!.generation!);
 +		assert.strictEqual(second.state.presentation?.sideBarWidth, 292);
++		assert.strictEqual(second.state.presentation?.auxiliaryBarWidth, 300);
 +		assert.strictEqual(first.state.presentation?.sideBarWidth, undefined);
++		assert.strictEqual(first.state.presentation?.auxiliaryBarWidth, undefined);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts
@@ -17508,3 +17701,58 @@ index 0009eb39c87..84ca7a7609a 100644
  
  		// Update system theme
  		this.updateSystemColorTheme();
+diff --git a/src/vs/platform/quickinput/browser/quickInputController.ts b/src/vs/platform/quickinput/browser/quickInputController.ts
+index cb673cd1b8e..998ed010b52 100644
+--- a/src/vs/platform/quickinput/browser/quickInputController.ts
++++ b/src/vs/platform/quickinput/browser/quickInputController.ts
+@@ -1038,7 +1038,8 @@ export class QuickInputController extends Disposable {
+ 				style.height = '';
+ 			} else {
+ 				style.top = `${this.viewState?.top !== undefined ? Math.round(this.dimension!.height * this.viewState.top) : this.titleBarOffset}px`;
+-				style.left = `${Math.round((this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */)) - (width / 2))}px`;
++				const unclampedLeft = Math.round((this.dimension!.width * (this.viewState?.left ?? 0.5 /* center */)) - (width / 2));
++				style.left = `${Math.max(0, Math.min(unclampedLeft, Math.max(0, this.dimension!.width - width)))}px`;
+ 				style.right = '';
+ 				style.bottom = '';
+ 				style.height = '';
+diff --git a/src/vs/base/browser/ui/contextview/contextview.ts b/src/vs/base/browser/ui/contextview/contextview.ts
+index 35aef1d3d28..77cded59c60 100644
+--- a/src/vs/base/browser/ui/contextview/contextview.ts
++++ b/src/vs/base/browser/ui/contextview/contextview.ts
+@@ -8,6 +8,7 @@ import * as DOM from '../../dom.js';
+ import { createStyleSheet } from '../../domStylesheets.js';
+ import { StandardMouseEvent } from '../../mouseEvent.js';
+ import { Disposable, DisposableStore, IDisposable, toDisposable } from '../../../common/lifecycle.js';
++import { onUnexpectedError } from '../../../common/errors.js';
+ import { AnchorAlignment, AnchorAxisAlignment, AnchorPosition, IRect, layout2d } from '../../../common/layout.js';
+ import * as platform from '../../../common/platform.js';
+ import { OmitOptional } from '../../../common/types.js';
+@@ -419,7 +420,11 @@ export class ContextView extends Disposable {
+ 		const toDispose = this.toDisposeOnClean;
+ 		this.toDisposeOnClean = Disposable.None;
+ 
+-		delegate.onHide?.(data);
++		try {
++			delegate.onHide?.(data);
++		} catch (error) {
++			onUnexpectedError(error);
++		}
+ 
+ 		const closeAnimation = delegate.closeAnimation;
+ 		if (!skipAnimation && closeAnimation && closeAnimation.duration > 0 && hasRequiredAncestorClasses(this.view, closeAnimation.requiredAncestorClasses)) {
+diff --git a/src/vs/platform/contextview/browser/contextMenuHandler.ts b/src/vs/platform/contextview/browser/contextMenuHandler.ts
+index e4be42a0667..ee950d9c732 100644
+--- a/src/vs/platform/contextview/browser/contextMenuHandler.ts
++++ b/src/vs/platform/contextview/browser/contextMenuHandler.ts
+@@ -77,7 +77,10 @@ export class ContextMenuHandler {
+ 					this.block.style.zIndex = '-1';
+ 
+ 					this.blockDisposable?.dispose();
+-					this.blockDisposable = addDisposableListener(this.block, EventType.MOUSE_DOWN, e => e.stopPropagation());
++					this.blockDisposable = addDisposableListener(this.block, EventType.MOUSE_DOWN, e => {
++						e.stopPropagation();
++						this.contextViewService.hideContextView(true);
++					});
+ 				}
+ 
+ 				const menuDisposables = new DisposableStore();
