@@ -9117,16 +9117,15 @@ index 00000000000..82a530ec426
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
 new file mode 100644
-index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,567 @@
+@@ -0,0 +1,738 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
-+import type { Rectangle, WebContents, Input, Event as ElectronEvent, WebContentsViewConstructorOptions } from 'electron';
++import { ImageView, type NativeImage, type Rectangle, type WebContents, type Input, type Event as ElectronEvent, type WebContentsViewConstructorOptions } from 'electron';
 +import { Emitter, Event } from '../../../base/common/event.js';
 +import { Disposable, DisposableStore, toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
 +import { validatedIpcMain } from '../../../base/parts/ipc/electron-main/ipcMain.js';
@@ -9168,7 +9167,18 @@ index 0000000..1111111
 +	private sharedAuxiliaryBarWidth: number | undefined;
 +	private sharedAuxiliaryBarWidthOwner: TileWorkbenchView | undefined;
 +	private activationGeneration = 0;
-+	private pendingActivation: { readonly from: TileWorkbenchView; readonly to: TileWorkbenchView; readonly generation: number; readonly timer: ReturnType<typeof setTimeout> } | undefined;
++	private pendingActivation: {
++		phase: 'capturing' | 'expanding' | 'shrinking';
++		readonly from: TileWorkbenchView;
++		readonly to: TileWorkbenchView;
++		generation: number;
++		timer?: ReturnType<typeof setTimeout>;
++		coverTo?: Electron.View;
++		coverFrom?: Electron.View;
++		fromImage?: NativeImage;
++		fromRect?: Rectangle;
++		toRect?: Rectangle;
++	} | undefined;
 +
 +	get isUnloading(): boolean { return this.unloadTransactions.size > 0 || this.committedUnloads.size > 0; }
 +	get isPreparingUnload(): boolean { return this.unloadTransactions.size > 0; }
@@ -9257,8 +9267,11 @@ index 0000000..1111111
 +		};
 +		const presentationReady = (event: { sender: WebContents }, generation: unknown) => {
 +			if (typeof generation !== 'number' || !this.pendingActivation || this.pendingActivation.generation !== generation) { return; }
-+			if (!this.pendingActivation.to.matches(event.sender)) { return; }
-+			this.commitPendingActivation();
++			if (this.pendingActivation.phase === 'expanding' && this.pendingActivation.to.matches(event.sender)) {
++				this.commitExpandingPhase();
++			} else if (this.pendingActivation.phase === 'shrinking' && this.pendingActivation.from.matches(event.sender)) {
++				this.commitShrinkingPhase();
++			}
 +		};
 +		validatedIpcMain.on('vscode:multiplexerOverlay', overlay);
 +		validatedIpcMain.on('vscode:workingAreaSurfaceState', surfaceState);
@@ -9525,19 +9538,93 @@ index 0000000..1111111
 +		this.viewOrder = desired.slice();
 +	}
 +
++	private removeCoverView(view: Electron.View | undefined): void {
++		if (!view) { return; }
++		const native = this.host.win;
++		if (native && !native.isDestroyed()) {
++			try { native.contentView.removeChildView(view); } catch { /* view may already be detached */ }
++		}
++		this.forgetView(view);
++	}
++
++	private createCoverView(image: NativeImage | undefined, bounds: Rectangle | undefined): Electron.View | undefined {
++		if (!image || !bounds || typeof ImageView !== 'function' || image.isEmpty()) {
++			return undefined;
++		}
++		try {
++			const cover = new ImageView();
++			cover.setImage(image);
++			cover.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
++			return cover;
++		} catch {
++			return undefined;
++		}
++	}
++
 +	private cancelPendingActivation(): void {
 +		if (!this.pendingActivation) { return; }
-+		clearTimeout(this.pendingActivation.timer);
++		if (this.pendingActivation.timer !== undefined) {
++			clearTimeout(this.pendingActivation.timer);
++		}
++		this.removeCoverView(this.pendingActivation.coverTo);
++		this.removeCoverView(this.pendingActivation.coverFrom);
 +		this.pendingActivation = undefined;
 +	}
 +
-+	private commitPendingActivation(): void {
-+		if (!this.pendingActivation) { return; }
-+		const { to } = this.pendingActivation;
-+		this.cancelPendingActivation();
++	private enterExpandingPhase(toImage: NativeImage | undefined, fromImage: NativeImage | undefined): void {
++		const pending = this.pendingActivation;
++		if (!pending || pending.phase !== 'capturing') { return; }
++		if (pending.timer !== undefined) {
++			clearTimeout(pending.timer);
++			pending.timer = undefined;
++		}
++		pending.phase = 'expanding';
++		pending.fromImage = fromImage;
++		pending.coverTo = this.createCoverView(toImage, pending.toRect);
++		const generation = pending.generation;
++		pending.timer = setTimeout(() => {
++			if (this.pendingActivation?.generation === generation && this.pendingActivation.phase === 'expanding') {
++				this.commitExpandingPhase();
++			}
++		}, 150);
++		this.layout();
++	}
++
++	private commitExpandingPhase(): void {
++		const pending = this.pendingActivation;
++		if (!pending || pending.phase !== 'expanding') { return; }
++		const { from, to, fromImage, fromRect, coverTo } = pending;
++		if (pending.timer !== undefined) {
++			clearTimeout(pending.timer);
++		}
++		this.removeCoverView(coverTo);
 +		if (this.activeTile === to) {
 +			this.presentedActiveTile = to;
 +		}
++		const fromStillAlive = this.tiles.get(from.descriptor.id) === from;
++		const coverFrom = fromStillAlive ? this.createCoverView(fromImage, fromRect) : undefined;
++		if (coverFrom && fromRect) {
++			const shrinkGen = ++this.activationGeneration;
++			const timer = setTimeout(() => {
++				if (this.pendingActivation?.generation === shrinkGen && this.pendingActivation.phase === 'shrinking') {
++					this.commitShrinkingPhase();
++				}
++			}, 120);
++			this.pendingActivation = { phase: 'shrinking', from, to, generation: shrinkGen, timer, coverFrom, fromRect };
++		} else {
++			this.pendingActivation = undefined;
++		}
++		this.layout();
++	}
++
++	private commitShrinkingPhase(): void {
++		const pending = this.pendingActivation;
++		if (!pending || pending.phase !== 'shrinking') { return; }
++		if (pending.timer !== undefined) {
++			clearTimeout(pending.timer);
++		}
++		this.removeCoverView(pending.coverFrom);
++		this.pendingActivation = undefined;
 +		this.layout();
 +	}
 +
@@ -9551,6 +9638,7 @@ index 0000000..1111111
 +		const boundsChanged = !previous || previous.x !== content.x || previous.y !== content.y || previous.width !== content.width || previous.height !== content.height;
 +		this.currentContentBounds = content;
 +		const bounds = getTileBounds(this.state, content);
++		const hasSiblings = this.tiles.size > 1 || this.surfaces.size > 0;
 +		const overlayEntry = this.overlayOwners.entries().next().value as [TileWorkbenchView, string | undefined] | undefined;
 +		if (overlayEntry) {
 +			this.cancelPendingActivation();
@@ -9562,10 +9650,38 @@ index 0000000..1111111
 +				this.setViewBounds(overlaySurface.view, { x: 0, y: 0, width, height });
 +				this.syncViewOrder(native, [overlaySurface.view]);
 +			} else {
-+				for (const tile of this.tiles.values()) { this.setViewVisible(tile.view, tile === overlayOwner); }
-+				for (const surface of this.surfaces.values()) { this.setViewVisible(surface.view, false); }
++				const desiredOrder: object[] = [];
++				const inactiveViews: object[] = [];
++				for (const rect of bounds) {
++					const tile = this.tiles.get(rect.id);
++					if (!tile || tile === overlayOwner) { continue; }
++					tile.setTransparentBackground?.(false);
++					tile.setPresentation({ active: false, viewport: { width: rect.width, height: rect.height }, bounds: { x: 0, y: 0, width: rect.width, height: rect.height } });
++					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++					this.setViewVisible(tile.view, true);
++					inactiveViews.push(tile.view);
++				}
++				inactiveViews.sort((a, b) => {
++					const ia = this.viewOrder.indexOf(a);
++					const ib = this.viewOrder.indexOf(b);
++					if (ia === -1 && ib === -1) { return 0; }
++					if (ia === -1) { return 1; }
++					if (ib === -1) { return -1; }
++					return ia - ib;
++				});
++				desiredOrder.push(...inactiveViews);
++				for (const rect of bounds) {
++					const surface = this.surfaces.get(rect.id);
++					if (!surface) { continue; }
++					this.setViewBounds(surface.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++					desiredOrder.push(surface.view);
++					this.setViewVisible(surface.view, this.surfaceStates.get(rect.id)?.status === 'ready');
++				}
++				overlayOwner.setTransparentBackground?.(hasSiblings);
 +				this.setViewBounds(overlayOwner.view, { x: 0, y: 0, width, height });
-+				this.syncViewOrder(native, [overlayOwner.view]);
++				this.setViewVisible(overlayOwner.view, true);
++				desiredOrder.push(overlayOwner.view);
++				this.syncViewOrder(native, desiredOrder);
 +				const ownerBounds = bounds.find(rect => rect.id === overlayOwner.descriptor.id)!;
 +				overlayOwner.setPresentation({ active: true, viewport: { width, height }, bounds: ownerBounds });
 +			}
@@ -9574,37 +9690,76 @@ index 0000000..1111111
 +		}
 +		const active = this.activeTile;
 +		const fullBounds: Rectangle = { x: 0, y: 0, width, height };
-+		// Two-phase activation: when switching between two live, ready tiles, keep the
-+		// previous active tile as the full-window backdrop while the newly active tile
-+		// expands and paints behind it (z-index 0), then atomically commit on ack or timeout.
++		// Two-phase activation with snapshot covers: freeze the clicked tile and previous
++		// active tile with native ImageViews while the views expand/shrink behind them so
++		// neither tile flickers grey or stale chrome on any frame.
 +		if (active && this.presentedActiveTile && this.presentedActiveTile !== active) {
 +			const previousActive = this.presentedActiveTile;
-+			const previousStillAlive = this.tiles.get(previousActive.descriptor.id) === previousActive && bounds.some(rect => rect.id === previousActive.descriptor.id);
-+			const nextHasBounds = bounds.some(rect => rect.id === active.descriptor.id);
-+			if (previousStillAlive && nextHasBounds && active.isReady && !boundsChanged) {
-+				if (!this.pendingActivation || this.pendingActivation.to !== active || this.pendingActivation.from !== previousActive) {
++			const previousRect = bounds.find(rect => rect.id === previousActive.descriptor.id);
++			const nextRect = bounds.find(rect => rect.id === active.descriptor.id);
++			const previousStillAlive = this.tiles.get(previousActive.descriptor.id) === previousActive && !!previousRect;
++			if (previousStillAlive && nextRect && active.isReady && !boundsChanged) {
++				const sameTransition = this.pendingActivation
++					&& (this.pendingActivation.phase === 'capturing' || this.pendingActivation.phase === 'expanding')
++					&& this.pendingActivation.to === active
++					&& this.pendingActivation.from === previousActive;
++				if (!sameTransition) {
 +					this.cancelPendingActivation();
 +					const generation = ++this.activationGeneration;
-+					const timer = setTimeout(() => {
-+						if (this.pendingActivation?.generation === generation) {
-+							this.commitPendingActivation();
-+						}
-+					}, 120);
-+					this.pendingActivation = { from: previousActive, to: active, generation, timer };
++					const fromRect: Rectangle = { x: previousRect.x, y: previousRect.y, width: previousRect.width, height: previousRect.height };
++					const toRect: Rectangle = { x: nextRect.x, y: nextRect.y, width: nextRect.width, height: nextRect.height };
++					const toWc = active.getWebContents();
++					const fromWc = previousActive.getWebContents();
++					const canCapture = typeof ImageView === 'function'
++						&& typeof toWc.capturePage === 'function'
++						&& typeof fromWc.capturePage === 'function'
++						&& !toWc.isDestroyed() && !fromWc.isDestroyed();
++					if (canCapture) {
++						const captureTimer = setTimeout(() => {
++							if (this.pendingActivation?.generation === generation && this.pendingActivation.phase === 'capturing') {
++								this.enterExpandingPhase(undefined, undefined);
++							}
++						}, 60);
++						this.pendingActivation = { phase: 'capturing', from: previousActive, to: active, generation, timer: captureTimer, fromRect, toRect };
++						void Promise.all([
++							toWc.capturePage().catch(() => undefined),
++							fromWc.capturePage(fromRect).catch(() => undefined)
++						]).then(([toImage, fromImage]) => {
++							if (this.closed || this.pendingActivation?.generation !== generation || this.pendingActivation.phase !== 'capturing') {
++								return;
++							}
++							this.enterExpandingPhase(toImage, fromImage);
++						});
++					} else {
++						const timer = setTimeout(() => {
++							if (this.pendingActivation?.generation === generation && this.pendingActivation.phase === 'expanding') {
++								this.commitExpandingPhase();
++							}
++						}, 150);
++						this.pendingActivation = { phase: 'expanding', from: previousActive, to: active, generation, timer, fromRect, toRect };
++					}
 +				}
 +			} else {
 +				this.cancelPendingActivation();
 +				this.presentedActiveTile = active;
 +			}
++		} else if (this.pendingActivation?.phase === 'shrinking' && this.pendingActivation.to === active && !boundsChanged) {
++			// Keep shrinking cover alive until previous active tile finishes compact paint.
 +		} else {
 +			this.cancelPendingActivation();
 +			this.presentedActiveTile = active;
 +		}
 +
 +		const pending = this.pendingActivation;
++		if (pending?.phase === 'capturing') {
++			return;
++		}
 +		const desiredOrder: object[] = [];
-+		if (pending) {
-+			// Phase 1: new active at bottom (preparing full-window frame), old active right above it (keeping chrome solid).
++		if (pending?.phase === 'expanding') {
++			// Phase 1: new active at bottom (preparing full-window frame), old active right above it (keeping chrome solid),
++			// and coverTo freezing the clicked tile's pixels so the old active tile's empty gap never flashes grey.
++			pending.to.setTransparentBackground?.(hasSiblings);
++			pending.from.setTransparentBackground?.(hasSiblings);
 +			this.setViewBounds(pending.to.view, fullBounds);
 +			this.setViewBounds(pending.from.view, fullBounds);
 +			desiredOrder.push(pending.to.view, pending.from.view);
@@ -9621,6 +9776,7 @@ index 0000000..1111111
 +				} else if (tile === pending.from) {
 +					this.setViewVisible(tile.view, true);
 +				} else {
++					tile.setTransparentBackground?.(false);
 +					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
 +					desiredOrder.push(tile.view);
 +					tile.setPresentation({ active: false, viewport: { width: rect.width, height: rect.height }, bounds: { x: 0, y: 0, width: rect.width, height: rect.height } });
@@ -9629,6 +9785,7 @@ index 0000000..1111111
 +			}
 +		} else {
 +			if (active) {
++				active.setTransparentBackground?.(hasSiblings);
 +				this.setViewBounds(active.view, fullBounds);
 +				desiredOrder.push(active.view);
 +			}
@@ -9641,8 +9798,16 @@ index 0000000..1111111
 +					...(this.sharedSideBarWidth !== undefined && this.sharedSideBarWidthOwner !== tile ? { sideBarWidth: this.sharedSideBarWidth } : {}),
 +					...(this.sharedAuxiliaryBarWidth !== undefined && this.sharedAuxiliaryBarWidthOwner !== tile ? { auxiliaryBarWidth: this.sharedAuxiliaryBarWidth } : {})
 +				} : {};
-+				tile.setPresentation({ active: isActive, viewport: isActive ? { width, height } : { width: rect.width, height: rect.height }, bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height }, ...syncChrome });
++				const shrinkGeneration = !isActive && pending?.phase === 'shrinking' && tile === pending.from ? pending.generation : undefined;
++				tile.setPresentation({
++					active: isActive,
++					viewport: isActive ? { width, height } : { width: rect.width, height: rect.height },
++					bounds: { x: isActive ? rect.x : 0, y: isActive ? rect.y : 0, width: rect.width, height: rect.height },
++					...(shrinkGeneration !== undefined ? { generation: shrinkGeneration } : {}),
++					...syncChrome
++				});
 +				if (!isActive) {
++					tile.setTransparentBackground?.(false);
 +					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
 +					inactiveViews.push(tile.view);
 +				}
@@ -9666,6 +9831,11 @@ index 0000000..1111111
 +			this.setViewBounds(surface.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
 +			desiredOrder.push(surface.view);
 +			this.setViewVisible(surface.view, this.surfaceStates.get(rect.id)?.status === 'ready');
++		}
++		if (pending?.phase === 'expanding' && pending.coverTo) {
++			desiredOrder.push(pending.coverTo);
++		} else if (pending?.phase === 'shrinking' && pending.coverFrom) {
++			desiredOrder.push(pending.coverFrom);
 +		}
 +		this.syncViewOrder(native, desiredOrder);
 +		if (boundsChanged) { this.changeEmitter.fire(this.state); }
@@ -10314,7 +10484,7 @@ diff --git a/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts b/sr
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts
-@@ -0,0 +1,255 @@
+@@ -0,0 +1,274 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -10362,6 +10532,8 @@ new file mode 100644
 +	private edited = false;
 +	private focusTime = Date.now();
 +	private presentation: TilePresentation | undefined;
++	private opaqueBackgroundColor: string | undefined;
++	private transparentBackground = false;
 +	private startup = Promise.withResolvers<TileStartupResult>();
 +	get whenStarted(): Promise<TileStartupResult> { return this.startup.promise; }
 +	getUnloadParticipants(): readonly ICodeWindow[] { return NO_UNLOAD_PARTICIPANTS; }
@@ -10397,6 +10569,7 @@ new file mode 100644
 +			backgroundThrottling: false
 +		} });
 +		if (initialBackgroundColor) {
++			this.opaqueBackgroundColor = initialBackgroundColor;
 +			this.view.setBackgroundColor(initialBackgroundColor);
 +		}
 +		this.view.setBounds({ x: 0, y: 0, width: 1, height: 1 });
@@ -10472,6 +10645,7 @@ new file mode 100644
 +			&& prev.active === presentation.active
 +			&& prev.generation === presentation.generation
 +			&& prev.sideBarWidth === presentation.sideBarWidth
++			&& prev.auxiliaryBarWidth === presentation.auxiliaryBarWidth
 +			&& prev.viewport.width === presentation.viewport.width
 +			&& prev.viewport.height === presentation.viewport.height
 +			&& prev.bounds.x === presentation.bounds.x
@@ -10484,7 +10658,22 @@ new file mode 100644
 +
 +	setBackgroundColor(color: string): void {
 +		if (!this.closed && color) {
-+			this.view.setBackgroundColor(color);
++			this.opaqueBackgroundColor = color;
++			if (!this.transparentBackground) {
++				this.view.setBackgroundColor(color);
++			}
++		}
++	}
++
++	setTransparentBackground(transparent: boolean): void {
++		if (this.closed || this.transparentBackground === transparent) {
++			return;
++		}
++		this.transparentBackground = transparent;
++		if (transparent) {
++			this.view.setBackgroundColor('#00000000');
++		} else if (this.opaqueBackgroundColor) {
++			this.view.setBackgroundColor(this.opaqueBackgroundColor);
 +		}
 +	}
 +
@@ -14770,10 +14959,18 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,33 @@
 +/* Native tile chrome stays above editor content without replacing shared workbench parts. */
 +.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
-+.multiplexer-overlay .native-multiplexer { visibility: hidden; }
++.multiplexer-overlay .native-multiplexer, .multiplexer-overlay .native-multiplexer * { pointer-events: none !important; }
++html.multiplexer-transparent-gap,
++body.multiplexer-transparent-gap,
++body.multiplexer-transparent-gap .monaco-workbench,
++body.multiplexer-transparent-gap .monaco-workbench .monaco-grid-view,
++body.multiplexer-transparent-gap .monaco-workbench .monaco-split-view2,
++body.multiplexer-transparent-gap .monaco-workbench .split-view-container,
++body.multiplexer-transparent-gap .monaco-workbench .split-view-view { background-color: transparent !important; background: transparent !important; }
++body.multiplexer-transparent-gap .monaco-workbench .part.editor { background-color: var(--vscode-editor-background); }
 +.native-multiplexer .multiplexer-tile-header { position: absolute; box-sizing: border-box; height: var(--tile-header-height); padding: 2px 4px; background: var(--vscode-editorGroupHeader-tabsBackground); color: var(--vscode-tab-activeForeground); border: 1px solid var(--vscode-editorGroup-border); pointer-events: auto; }
 +.native-multiplexer .multiplexer-tile-header.active { border-top-color: var(--vscode-focusBorder); }
 +.native-multiplexer .multiplexer-header-controls { display: flex; align-items: center; gap: 2px; width: 100%; height: 100%; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
@@ -15986,10 +16183,9 @@ index 00000000000..8f6f5c2ce82
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
 new file mode 100644
-index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,310 @@
+@@ -0,0 +1,320 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16044,6 +16240,12 @@ index 0000000..1111111
 +		let contextMenuOverlay = false;
 +		let menubarOverlay = false;
 +		let lastOverlaySurface: string | undefined;
++		const hasSiblingTiles = (): boolean => (this.lastSnapshot?.layout?.tiles.length ?? 0) > 1;
++		const syncTransparentGap = () => {
++			const transparent = hasSiblingTiles() && (!!this.presentation?.active || this.overlayVisible);
++			mainWindow.document.documentElement.classList.toggle('multiplexer-transparent-gap', transparent);
++			mainWindow.document.body.classList.toggle('multiplexer-transparent-gap', transparent);
++		};
 +		const updateOverlay = () => {
 +			const visible = dialogs.dialogs.length > 0 || quickInputVisible || contextMenuOverlay || menubarOverlay;
 +			const surfaceId = visible ? this.layoutService.activeContainer.ownerDocument?.body?.dataset?.workingAreaSurface : undefined;
@@ -16051,10 +16253,10 @@ index 0000000..1111111
 +			this.overlayVisible = visible;
 +			lastOverlaySurface = surfaceId;
 +			mainWindow.document.body.classList.toggle('multiplexer-overlay', visible);
++			syncTransparentGap();
 +			ipcRenderer.send('vscode:multiplexerOverlay', surfaceId ? { visible, surfaceId } : visible);
 +			if (!visible) { this.lastChrome = ''; }
 +		};
-+		const hasSiblingTiles = (): boolean => (this.lastSnapshot?.layout?.tiles.length ?? 0) > 1;
 +		const contextMenuOverlapsSibling = (): boolean => {
 +			if (!this.presentation?.active || !hasSiblingTiles()) { return false; }
 +			const viewEl = contextViewService.getContextViewElement();
@@ -16134,6 +16336,7 @@ index 0000000..1111111
 +			this.cancelPendingReadyAck();
 +			this.pendingReadyGeneration = typeof presentation.generation === 'number' ? presentation.generation : undefined;
 +			mainWindow.document.body.classList.toggle('multiplexer-compact', !presentation.active);
++			syncTransparentGap();
 +			if (wasCompact && presentation.active) {
 +				const zoom = getZoomFactor(mainWindow);
 +				const dim = this.layoutService.mainContainerDimension;
@@ -16160,6 +16363,7 @@ index 0000000..1111111
 +				this.presentation = { active, bounds: active ? bounds : { ...bounds, x: 0, y: 0 }, viewport: { width: dimension.width * zoom, height: dimension.height * zoom } };
 +				mainWindow.document.body.classList.toggle('multiplexer-compact', !active);
 +			}
++			syncTransparentGap();
 +			this.layout();
 +		}));
 +		void client.query().catch(onUnexpectedError);
@@ -16275,7 +16479,7 @@ index 0000000..1111111
 +		const zoom = getZoomFactor(mainWindow);
 +		const dimension = this.layoutService.mainContainerDimension;
 +		const viewport = this.presentation.viewport;
-+		if (this.presentation.active && (Math.abs(dimension.width * zoom - viewport.width) > 2 || Math.abs(dimension.height * zoom - viewport.height) > 2)) {
++		if (Math.abs(dimension.width * zoom - viewport.width) > 2 || Math.abs(dimension.height * zoom - viewport.height) > 2) {
 +			return;
 +		}
 +		this.pendingReadyRaf1 = mainWindow.requestAnimationFrame(() => {
@@ -16296,6 +16500,8 @@ index 0000000..1111111
 +		this.pendingReadyGeneration = undefined;
 +		mainWindow.document.body.classList.remove('multiplexer-overlay');
 +		mainWindow.document.body.classList.remove('multiplexer-compact');
++		mainWindow.document.body.classList.remove('multiplexer-transparent-gap');
++		mainWindow.document.documentElement.classList.remove('multiplexer-transparent-gap');
 +		this.layoutService.setEditorTileBounds(undefined);
 +		if (this.viewId) { void this.layoutService.setViewTileBounds(this.viewId, undefined); }
 +	}
@@ -16931,10 +17137,9 @@ index 00000000000..56299d2ce5b
 +registerSingleton(IWorkingAreaSurfaces, WorkingAreaSurfaces, InstantiationType.Eager);
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
 new file mode 100644
-index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,370 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16960,7 +17165,10 @@ index 0000000..1111111
 +		const native = Object.assign(new EventEmitter(), {
 +			isDestroyed: () => false,
 +			getContentSize: () => [1000, 700],
-+			contentView: { addChildView: (view: object) => { const index = order.indexOf(view); if (index >= 0) { order.splice(index, 1); } order.push(view); } }
++			contentView: {
++				addChildView: (view: object) => { const index = order.indexOf(view); if (index >= 0) { order.splice(index, 1); } order.push(view); },
++				removeChildView: (view: object) => { const index = order.indexOf(view); if (index >= 0) { order.splice(index, 1); } }
++			}
 +		});
 +		const host = { win: native, onDidClose: Event.None, getWebContents: () => undefined } as unknown as ICodeWindow;
 +		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService));
@@ -16969,13 +17177,15 @@ index 0000000..1111111
 +			const destroy = store.add(new Emitter<void>());
 +			const load = store.add(new Emitter<ILoadEvent>());
 +			const contents = Object.assign(new EventEmitter(), { isDestroyed: () => false, isCrashed: () => false }) as unknown as WebContents;
-+			const state = { visible: false, bounds: {} as Rectangle, presentation: undefined as TilePresentation | undefined };
++			const state = { visible: false, transparent: false, bounds: {} as Rectangle, presentation: undefined as TilePresentation | undefined };
 +			const view = { setBounds: (bounds: Rectangle) => { state.bounds = bounds; }, setVisible: (visible: boolean) => { state.visible = visible; } };
 +			const runtime = {
 +				descriptor: { id, content: { kind: 'project' }, runtimeTarget: { id, label: id, workspace: URI.file('/' + id) } },
 +				view, getWebContents: () => contents, matches: (sender: WebContents) => sender === contents,
 +				onDidClose: close.event, onDidDestroy: destroy.event, onWillLoad: load.event, onDidChangeProfile: Event.None,
-+				setPresentation: (presentation: TilePresentation) => { state.presentation = presentation; }, dispose: () => close.fire()
++				setPresentation: (presentation: TilePresentation) => { state.presentation = presentation; },
++				setTransparentBackground: (transparent: boolean) => { state.transparent = transparent; },
++				dispose: () => close.fire()
 +			} as unknown as TileWorkbenchView;
 +			window.addTile(runtime);
 +			return { runtime, contents, state, view, close, destroy, load };
@@ -16987,37 +17197,40 @@ index 0000000..1111111
 +		return { window, first, second, order, overlay };
 +	}
 +
-+	test('background sender owns the full native viewport without changing active selection, then restores tiling', () => {
++	test('background sender owns the full transparent overlay above visible sibling tiles without changing active selection, then restores tiling', () => {
 +		const { window, first, second, order, overlay } = fixture();
 +		const before = { ...second.state.bounds };
 +		const content = { ...window.contentBounds! };
 +		overlay(second.contents, true);
-+		assert.deepStrictEqual({ visible: [first.state.visible, second.state.visible], bounds: second.state.bounds, active: window.layoutState?.activeTileId }, {
-+			visible: [false, true], bounds: { x: 0, y: 0, width: 1000, height: 700 }, active: 'first'
++		assert.deepStrictEqual({ visible: [first.state.visible, second.state.visible], transparent: [first.state.transparent, second.state.transparent], bounds: second.state.bounds, active: window.layoutState?.activeTileId }, {
++			visible: [true, true], transparent: [false, true], bounds: { x: 0, y: 0, width: 1000, height: 700 }, active: 'first'
 +		});
-+		assert.strictEqual(order.at(-1), second.view);
++		assert.deepStrictEqual(order, [first.view, second.view]);
 +		ipcMain.emit('vscode:multiplexerChrome', { sender: first.contents }, { x: 0, y: 0, width: 100, height: 100 });
 +		window.activate('second');
 +		assert.deepStrictEqual(window.contentBounds, content);
 +		assert.strictEqual(window.layoutState?.activeTileId, 'first');
 +		overlay(second.contents, false);
-+		assert.deepStrictEqual({ visible: [first.state.visible, second.state.visible], bounds: second.state.bounds, compact: second.state.presentation?.active }, {
-+			visible: [true, true], bounds: before, compact: false
++		assert.deepStrictEqual({ visible: [first.state.visible, second.state.visible], transparent: [first.state.transparent, second.state.transparent], bounds: second.state.bounds, compact: second.state.presentation?.active }, {
++			visible: [true, true], transparent: [true, false], bounds: before, compact: false
 +		});
 +	});
 +
 +	test('duplicate and unrelated messages cannot release another owner; pending owners are served in order', () => {
-+		const { first, second, overlay } = fixture();
++		const { first, second, order, overlay } = fixture();
 +		overlay(first.contents, true);
 +		overlay(first.contents, true);
 +		overlay(second.contents, true);
 +		overlay({ isDestroyed: () => false, isCrashed: () => false } as WebContents, false);
 +		overlay(first.contents, 'false');
-+		assert.deepStrictEqual([first.state.visible, second.state.visible], [true, false]);
++		assert.deepStrictEqual([first.state.visible, second.state.visible], [true, true]);
++		assert.strictEqual(order.at(-1), first.view);
 +		overlay(first.contents, false);
-+		assert.deepStrictEqual([first.state.visible, second.state.visible], [false, true]);
++		assert.deepStrictEqual([first.state.visible, second.state.visible], [true, true]);
++		assert.strictEqual(order.at(-1), second.view);
 +		overlay(second.contents, false);
 +		assert.deepStrictEqual([first.state.visible, second.state.visible], [true, true]);
++		assert.deepStrictEqual(order, [first.view, second.view]);
 +	});
 +
 +	for (const reason of ['crash', 'reload', 'navigation', 'close', 'remove'] as const) {
@@ -17063,6 +17276,10 @@ index 0000000..1111111
 +					const index = order.indexOf(view);
 +					if (index >= 0) { order.splice(index, 1); }
 +					order.push(view);
++				},
++				removeChildView: (view: object) => {
++					const index = order.indexOf(view);
++					if (index >= 0) { order.splice(index, 1); }
 +				}
 +			}
 +		});
@@ -17204,6 +17421,93 @@ index 0000000..1111111
 +		assert.strictEqual(second.state.presentation?.auxiliaryBarWidth, 300);
 +		assert.strictEqual(first.state.presentation?.sideBarWidth, undefined);
 +		assert.strictEqual(first.state.presentation?.auxiliaryBarWidth, undefined);
++	});
++
++	test('snapshot-backed activation freezes clicked and previous tiles with ImageView covers across expanding and shrinking phases', async () => {
++		const order: object[] = [];
++		const native = Object.assign(new EventEmitter(), {
++			isDestroyed: () => false,
++			getContentSize: () => [1000, 700],
++			contentView: {
++				addChildView: (view: object) => {
++					const index = order.indexOf(view);
++					if (index >= 0) { order.splice(index, 1); }
++					order.push(view);
++				},
++				removeChildView: (view: object) => {
++					const index = order.indexOf(view);
++					if (index >= 0) { order.splice(index, 1); }
++				}
++			}
++		});
++		const host = { win: native, onDidClose: Event.None, getWebContents: () => undefined } as unknown as ICodeWindow;
++		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService, '#1e1e1e'));
++		const { nativeImage } = await import('electron');
++		const dummyImage = nativeImage.createFromBuffer(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
++		let captureResolveA: ((img: Electron.NativeImage) => void) | undefined;
++		let captureResolveB: ((img: Electron.NativeImage) => void) | undefined;
++		const makeTile = (id: string, onCapture: () => Promise<Electron.NativeImage>) => {
++			const close = store.add(new Emitter<void>());
++			const destroy = store.add(new Emitter<void>());
++			const load = store.add(new Emitter<ILoadEvent>());
++			const contents = Object.assign(new EventEmitter(), {
++				isDestroyed: () => false,
++				isCrashed: () => false,
++				capturePage: onCapture
++			}) as unknown as WebContents;
++			const state = { visible: false, bounds: {} as Rectangle, presentation: undefined as TilePresentation | undefined };
++			const view = { setBounds: (bounds: Rectangle) => { state.bounds = bounds; }, setVisible: (visible: boolean) => { state.visible = visible; } };
++			const runtime = {
++				isReady: true,
++				descriptor: { id, content: { kind: 'project' }, runtimeTarget: { id, label: id, workspace: URI.file('/' + id) } },
++				view, getWebContents: () => contents, matches: (sender: WebContents) => sender === contents,
++				onDidClose: close.event, onDidDestroy: destroy.event, onWillLoad: load.event, onDidChangeProfile: Event.None,
++				setPresentation: (presentation: TilePresentation) => { state.presentation = presentation; },
++				dispose: () => close.fire()
++			} as unknown as TileWorkbenchView;
++			window.addTile(runtime);
++			return { runtime, contents, state, view };
++		};
++		const first = makeTile('first', () => new Promise(resolve => { captureResolveA = resolve; }));
++		const second = makeTile('second', () => new Promise(resolve => { captureResolveB = resolve; }));
++		window.activate('first');
++		const full = { x: 0, y: 0, width: 1000, height: 700 };
++		const secondRectBefore = { ...second.state.bounds };
++		assert.deepStrictEqual(order, [first.view, second.view]);
++
++		// Start switch: enters capturing phase without moving views yet
++		window.activate('second');
++		assert.deepStrictEqual(order, [first.view, second.view]);
++		assert.deepStrictEqual(second.state.bounds, secondRectBefore);
++
++		// Resolve captures -> enters expanding phase with coverTo on top
++		captureResolveA!(dummyImage);
++		captureResolveB!(dummyImage);
++		await new Promise(resolve => setTimeout(resolve, 10));
++		assert.strictEqual(order.length, 3);
++		assert.strictEqual(order[0], second.view);
++		assert.strictEqual(order[1], first.view);
++		const coverTo = order[2];
++		assert.notStrictEqual(coverTo, first.view);
++		assert.notStrictEqual(coverTo, second.view);
++		assert.deepStrictEqual(second.state.bounds, full);
++		assert.deepStrictEqual(first.state.bounds, full);
++
++		// Ack expanding phase -> coverTo removed, coverFrom added on top while first shrinks
++		const expandGen = second.state.presentation!.generation!;
++		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: second.contents }, expandGen);
++		assert.strictEqual(order.length, 3);
++		assert.strictEqual(order[0], second.view);
++		assert.strictEqual(order[1], first.view);
++		const coverFrom = order[2];
++		assert.notStrictEqual(coverFrom, coverTo);
++		assert.strictEqual(first.state.presentation?.active, false);
++		const shrinkGen = first.state.presentation!.generation!;
++		assert.strictEqual(typeof shrinkGen, 'number');
++
++		// Ack shrinking phase -> coverFrom removed, steady state [second, first]
++		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: first.contents }, shrinkGen);
++		assert.deepStrictEqual(order, [second.view, first.view]);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts
