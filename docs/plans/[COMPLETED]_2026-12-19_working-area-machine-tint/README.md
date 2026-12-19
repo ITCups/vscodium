@@ -62,8 +62,8 @@ This feature spans three repositories (located via `phub path <slug>`):
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [agent-tracker: Server-Side Atlas Theme Persistence & API](phase01_agent-tracker-atlas-theme-sync.md) | pending |
-| 02 | [vscodium: Machine Tint Schema, Store & Main-Process Resolution](phase02_vscodium-machine-tint-state-and-resolution.md) | pending |
-| 03 | [vscodium: Segmented Capsule, Icon-First Tags, Tint CSS & Commands](phase03_vscodium-capsule-tint-ui-and-commands.md) | pending |
-| 04 | [project-hub: Extension Sync Bridge & Multi-Tile Deduplication](phase04_project-hub-extension-sync-bridge.md) | pending |
-| 05 | [Patch Sync, Documentation, Cross-Repo Verification & Rollout](phase05_patch-sync-docs-and-release-verification.md) | pending |
+| 01 | [agent-tracker: Server-Side Atlas Theme Persistence & API]([COMPLETED]_phase01_agent-tracker-atlas-theme-sync.md) | done |
+| 02 | [vscodium: Machine Tint Schema, Store & Main-Process Resolution]([COMPLETED]_phase02_vscodium-machine-tint-state-and-resolution.md) | done |
+| 03 | [vscodium: Segmented Capsule, Icon-First Tags, Tint CSS & Commands]([COMPLETED]_phase03_vscodium-capsule-tint-ui-and-commands.md) | done |
+| 04 | [project-hub: Extension Sync Bridge & Multi-Tile Deduplication]([COMPLETED]_phase04_project-hub-extension-sync-bridge.md) | done |
+| 05 | [Patch Sync, Documentation, Cross-Repo Verification & Rollout]([COMPLETED]_phase05_patch-sync-docs-and-release-verification.md) | done |

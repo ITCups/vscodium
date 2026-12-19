@@ -6842,7 +6842,7 @@ diff --git a/src/vs/platform/multiplexer/common/multiplexerCommands.ts b/src/vs/
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
-@@ -0,0 +1,127 @@
+@@ -0,0 +1,130 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6855,6 +6855,7 @@ new file mode 100644
 +import type { CrossRuntimeFileReceipt, CrossRuntimeFileResult } from './crossRuntimeFiles.js';
 +import { URI } from '../../../base/common/uri.js';
 +import type { WorkingAreaLaunchRequest, WorkingAreaLaunchResult } from './workingAreaLaunch.js';
++import type { MachineTintSnapshot, SyncedMachineMetadataPayload } from './machineTint.js';
 +import type { TerminalTransferParticipant } from '../../terminal/common/terminalTransfer.js';
 +
 +export type ProjectCombinationPhase = 'capture' | 'prepareTerminals' | 'detachTerminals' | 'restore' | 'restoreEditorBackup' | 'validateDestination' | 'registerClose' | 'cancel' | 'releaseStartup' | 'pauseTerminals' | 'pauseOrphanedTerminals' | 'restoreSourceTerminals' | 'restoreDestinationTerminals' | 'settleSource' | 'settleDestination' | 'query';
@@ -6904,6 +6905,7 @@ new file mode 100644
 +	| { readonly type: 'tileBackups' }
 +	| { readonly type: 'profiles' }
 +	| { readonly type: 'recoverTileBackup'; readonly tileId: string; readonly runtimeTarget?: RuntimeTarget; readonly confirmUnknownAuthority?: boolean; readonly profileId?: string }
++	| { readonly type: 'setSyncedMachineMetadata'; readonly payload: SyncedMachineMetadataPayload }
 +	| { readonly type: 'snapshot' };
 +
 +export interface MultiplexerRequest {
@@ -6934,6 +6936,7 @@ new file mode 100644
 +	readonly tileId?: string;
 +	readonly contentBounds?: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
 +	readonly runtimes: readonly TileRuntimeSnapshot[];
++	readonly machineTint?: MachineTintSnapshot;
 +}
 +
 +export interface RetainedTileBackup {
@@ -7775,7 +7778,6 @@ index 00000000000..465ad8ca93f
 +}
 diff --git a/src/vs/platform/multiplexer/common/workingAreaLaunch.ts b/src/vs/platform/multiplexer/common/workingAreaLaunch.ts
 new file mode 100644
-index 00000000000..852e483f626
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/workingAreaLaunch.ts
 @@ -0,0 +1,77 @@
@@ -7805,7 +7807,7 @@ index 00000000000..852e483f626
 +	readonly status: 'accepted';
 +	readonly targets: readonly { readonly workspaceUri: string; readonly tileId?: string }[];
 +}
-+export const WORKING_AREA_CAPABILITIES = Object.freeze({ version: 1, destinations: ['workingArea', 'newWindow', 'newInstance'], agents: ['omp', 'agy'], terminalLocations: ['default', 'project'] });
++export const WORKING_AREA_CAPABILITIES = Object.freeze({ version: 1, machineTint: 1, destinations: ['workingArea', 'newWindow', 'newInstance'], agents: ['omp', 'agy'], terminalLocations: ['default', 'project'] });
 +
 +function object(value: unknown, keys: readonly string[]): Record<string, unknown> {
 +	if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).some(key => !keys.includes(key))) { throw new Error('Invalid working-area launch fields'); }
@@ -8381,7 +8383,7 @@ diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,1110 @@
+@@ -0,0 +1,1195 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8409,6 +8411,17 @@ new file mode 100644
 +import type { DropTarget } from '../common/splitTreeLayout.js';
 +import { ProjectRestoreError, type ProjectRestoreOperation, type ProjectRestoreState } from '../common/projectRestore.js';
 +import { MultiplexerLayoutStore } from './multiplexerLayoutStore.js';
++import { MultiplexerMachineMetadataStore } from './multiplexerMachineMetadataStore.js';
++import {
++	normalizeSyncSource,
++	normalizeTintStrength,
++	parseSyncedMachineMetadata,
++	resolveTileVisualMetadata,
++	type MachineTintConfig,
++	type MachineTintSnapshot,
++	type SyncedMachineMetadataPayload,
++	type TileVisualMetadata
++} from '../common/machineTint.js';
 +import type { MultiplexerWindow } from './multiplexerWindow.js';
 +import { ProjectRestoreScheduler } from './projectRestoreScheduler.js';
 +import { RetainedTileRetry } from './tileRetry.js';
@@ -8460,6 +8473,8 @@ new file mode 100644
 +export class MultiplexerMainService extends Disposable implements IMultiplexerMainService {
 +	declare readonly _serviceBrand: undefined;
 +	private readonly store: MultiplexerLayoutStore;
++	private readonly metadataStore: MultiplexerMachineMetadataStore;
++	private syncedMachineMetadata: SyncedMachineMetadataPayload | undefined;
 +	private readonly sessions = new Map<number, ShellSession>();
 +	private readonly openingByHost = new Map<number, Promise<ShellSession>>();
 +	private openingNew: Promise<ShellSession> | undefined;
@@ -8481,13 +8496,22 @@ new file mode 100644
 +		@ILifecycleMainService private readonly lifecycleService: ILifecycleMainService,
 +		@IInstantiationService instantiationService: IInstantiationService,
 +		@IEnvironmentMainService environmentService: IEnvironmentMainService,
-+		@IConfigurationService configurationService: IConfigurationService,
++		@IConfigurationService private readonly configurationService: IConfigurationService,
 +		@IUserDataProfilesMainService private readonly profilesService: IUserDataProfilesMainService,
 +		@IBackupMainService private readonly backupService: IBackupMainService,
 +		@IDialogMainService private readonly dialogService: IDialogMainService
 +	) {
 +		super();
 +		this.store = instantiationService.createInstance(MultiplexerLayoutStore);
++		this.metadataStore = instantiationService.createInstance(MultiplexerMachineMetadataStore);
++		this.syncedMachineMetadata = this.metadataStore.read();
++		this._register(this.configurationService.onDidChangeConfiguration(event => {
++			if (event.affectsConfiguration('multiplexer.machineTint')) {
++				for (const activeSession of this.sessions.values()) {
++					this.broadcast(activeSession);
++				}
++			}
++		}));
 +		this.journal = new CrossRuntimeFileJournal(environmentService.userDataPath);
 +		this.projectJournal = new ProjectCombinationJournal(environmentService.userDataPath);
 +		this.hostIdentity = new SshRestoreHostIdentity(environmentService.userHome.fsPath, () => configurationService.getValue<string>('remote.SSH.configFile'), isWindows ? process.env['PROGRAMDATA'] ? join(process.env['PROGRAMDATA'], 'ssh', 'ssh_config') : undefined : '/etc/ssh/ssh_config');
@@ -8499,7 +8523,7 @@ new file mode 100644
 +			const request = payload as Partial<MultiplexerRequest> | undefined;
 +			if (request?.schemaVersion !== 1) { throw new Error('Unsupported multiplexer command schema'); }
 +			const command = request.command;
-+			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles'].includes(command.type)) {
++			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles', 'setSyncedMachineMetadata'].includes(command.type)) {
 +				throw new Error('Invalid multiplexer command');
 +			}
 +			if (command.type === 'profiles' && Object.keys(command).some(key => key !== 'type')) { throw new Error('Invalid profiles command'); }
@@ -8865,6 +8889,15 @@ new file mode 100644
 +			const launchResult = await this.launch(parsed, windowId);
 +			const callerSession = this.getSessionForWindow(windowId);
 +			return { schemaVersion: 1, enabled: !!callerSession, runtimes: [], launchResult };
++		}
++		if (command.type === 'setSyncedMachineMetadata') {
++			const validated = parseSyncedMachineMetadata(command.payload);
++			this.syncedMachineMetadata = this.metadataStore.write(validated);
++			for (const activeSession of this.sessions.values()) {
++				this.broadcast(activeSession);
++			}
++			const session = this.getSessionForWindow(windowId);
++			return session ? this.snapshot(session, windowId) : { schemaVersion: 1, enabled: false, runtimes: [] };
 +		}
 +		if (command.type === 'completeResourceLaunch') {
 +			if (typeof command.requestId !== 'string' || typeof command.retain !== 'boolean') { throw new Error('Invalid resource launch completion'); }
@@ -9472,6 +9505,60 @@ new file mode 100644
 +		this.broadcast(session);
 +	}
 +
++	private readMachineTintConfig(): MachineTintConfig {
++		const enabled = this.configurationService.getValue<unknown>('multiplexer.machineTint.enabled');
++		const syncSource = this.configurationService.getValue<unknown>('multiplexer.machineTint.syncSource');
++		const strength = this.configurationService.getValue<unknown>('multiplexer.machineTint.strength');
++		const showTags = this.configurationService.getValue<unknown>('multiplexer.machineTint.showTags');
++		const rawColors = this.configurationService.getValue<unknown>('multiplexer.machineTint.colors');
++		const colors: Record<string, string> = {};
++		if (rawColors && typeof rawColors === 'object' && !Array.isArray(rawColors)) {
++			for (const [k, v] of Object.entries(rawColors as Record<string, unknown>)) {
++				if (typeof v === 'string') { colors[k] = v; }
++			}
++		}
++		return {
++			enabled: typeof enabled === 'boolean' ? enabled : true,
++			syncSource: normalizeSyncSource(syncSource),
++			strength: normalizeTintStrength(strength),
++			showTags: typeof showTags === 'boolean' ? showTags : true,
++			colors,
++		};
++	}
++
++	private resolveCanonicalSshHostSafe(authority: string | undefined): string | undefined {
++		if (!authority || !authority.startsWith('ssh-remote+')) { return undefined; }
++		try {
++			const resolved = this.hostIdentity.resolve(authority);
++			const parsed = JSON.parse(resolved) as unknown;
++			if (Array.isArray(parsed) && parsed[0] === 'ssh' && typeof parsed[1] === 'string' && parsed[1]) {
++				return parsed[1];
++			}
++		} catch {
++			// Dynamic/unresolvable SSH config must never break Working Area snapshots.
++		}
++		return undefined;
++	}
++
++	private buildMachineTintSnapshot(session: ShellSession): MachineTintSnapshot {
++		const config = this.readMachineTintConfig();
++		const synced = this.syncedMachineMetadata;
++		const tiles: Record<string, TileVisualMetadata> = {};
++		for (const tile of session.shell.layoutState?.tiles ?? []) {
++			const canonicalSshHost = this.resolveCanonicalSshHostSafe(tile.runtimeTarget.remoteAuthority);
++			tiles[tile.id] = resolveTileVisualMetadata(tile, config, synced, canonicalSshHost);
++		}
++		return {
++			enabled: config.enabled,
++			strength: config.strength,
++			showTags: config.showTags,
++			syncSource: config.syncSource,
++			...(synced?.palette ? { syncedPalette: synced.palette } : {}),
++			...(synced?.syncedAt !== undefined ? { syncedAt: synced.syncedAt } : {}),
++			tiles,
++		};
++	}
++
 +	private snapshot(session: ShellSession, windowId?: number): MultiplexerSnapshot {
 +		let tileId: string | undefined;
 +		for (const tile of session.shell.runtimeTiles) { if (tile.id === windowId) { tileId = tile.descriptor.id; break; } }
@@ -9480,7 +9567,7 @@ new file mode 100644
 +			const surface = session.shell.getHostedSurfaceState(tile.id);
 +			return { tileId: tile.id, status: surface?.status ?? (owner?.status === 'failed' ? 'failed' : 'waiting'), attempt: owner?.attempt ?? 0, failureCategory: owner?.failureCategory, message: surface?.message ?? owner?.message };
 +		});
-+		return { schemaVersion: 1, enabled: true, tileId, layout: session.shell.layoutState, contentBounds: session.shell.contentBounds, runtimes: [...session.states.values(), ...surfaces] };
++		return { schemaVersion: 1, enabled: true, tileId, layout: session.shell.layoutState, contentBounds: session.shell.contentBounds, runtimes: [...session.states.values(), ...surfaces], machineTint: this.buildMachineTintSnapshot(session) };
 +	}
 +
 +	private broadcast(session: ShellSession): void {
@@ -12894,7 +12981,7 @@ diff --git a/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css 
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,244 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13114,6 +13201,30 @@ new file mode 100644
 +
 +.project-area-terminal-empty-add:hover {
 +	background: var(--vscode-button-hoverBackground);
++}
++
++/* Working Area per-machine subtle tab-bar tinting (inherited from tile document root) */
++html.multiplexer-tile-tinted .project-area-utilities,
++html.multiplexer-tile-tinted .project-area-files,
++html.multiplexer-tile-tinted .project-area-terminal-pane-header {
++	background: color-mix(in srgb, var(--multiplexer-machine-tint) var(--multiplexer-tint-tab-pct, 6.3%), var(--vscode-editorGroupHeader-tabsBackground));
++	transition: background-color 180ms ease-out;
++}
++
++html.multiplexer-tile-tinted .project-area-utilities > button[aria-selected="true"],
++html.multiplexer-tile-tinted .project-area-file > button[aria-selected="true"],
++html.multiplexer-tile-tinted .project-area-terminal-tab.active {
++	box-shadow: inset 0 -2px var(--multiplexer-machine-tint-rail, var(--multiplexer-machine-tint));
++}
++
++.monaco-workbench.hc-black .project-area-utilities,
++.monaco-workbench.hc-black .project-area-files,
++.monaco-workbench.hc-black .project-area-terminal-pane-header,
++.monaco-workbench.hc-light .project-area-utilities,
++.monaco-workbench.hc-light .project-area-files,
++.monaco-workbench.hc-light .project-area-terminal-pane-header {
++	background: var(--vscode-editorGroupHeader-tabsBackground);
++	transition: none;
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts b/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts
 new file mode 100644
@@ -16338,7 +16449,7 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribut
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
-@@ -0,0 +1,471 @@
+@@ -0,0 +1,645 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16356,8 +16467,10 @@ new file mode 100644
 +import { ipcRenderer } from '../../../base/parts/sandbox/electron-browser/globals.js';
 +import { localize, localize2 } from '../../../nls.js';
 +import { Registry } from '../../../platform/registry/common/platform.js';
++import { ConfigurationTarget, IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 +import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../platform/configuration/common/configurationRegistry.js';
 +import { Action2, MenuId, registerAction2 } from '../../../platform/actions/common/actions.js';
++import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
 +import { IFileDialogService, IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { IInstantiationService, ServicesAccessor } from '../../../platform/instantiation/common/instantiation.js';
 +import { RuntimeTarget, TILE_HEADER_HEIGHT, TileContent, TilePresentation } from '../../../platform/multiplexer/common/multiplexer.js';
@@ -16376,7 +16489,6 @@ new file mode 100644
 +import { IWorkbenchLayoutService, asTileLayoutService } from '../../services/layout/browser/layoutService.js';
 +import { IRemoteAgentService } from '../../services/remote/common/remoteAgentService.js';
 +import { IViewsService } from '../../services/views/common/viewsService.js';
-+import { ICommandService } from '../../../platform/commands/common/commands.js';
 +import { MultiplexerClient, sendMultiplexerCommand } from './multiplexerClient.js';
 +import { runCrossRuntimeFileAction, showCrossRuntimeFileRecoveries } from './crossRuntimeFileActions.js';
 +import { recoverRetainedTileBackup, replaceFailedTileProfile } from './tileBackupActions.js';
@@ -16397,6 +16509,13 @@ new file mode 100644
 +import { registerContextualInstanceAction } from '../../contrib/terminal/browser/terminalActions.js';
 +import { editorGroupToColumn } from '../../services/editor/common/editorGroupColumn.js';
 +import { installWorkingAreaSashes, openWorkingAreaLayoutMenu } from './workingAreaSashes.js';
++import {
++	computeTintMixPercentages,
++	DEFAULT_MACHINE_TINT_STRENGTH,
++	normalizeHexColor,
++	parseSyncedMachineMetadata
++} from '../../../platform/multiplexer/common/machineTint.js';
++import { observeHeaderTagOverflow, populateTileHeaderHandle } from './machineCapsule.js';
 +
 +registerAction2(class extends Action2 {
 +	constructor() { super({ id: 'workbench.action.workingArea.newTerminalTile', title: localize2('newTerminalTile', "New Terminal Tile in Working Area"), f1: true, precondition: WorkingAreaProjectContext, menu: { id: MenuId.TerminalTabEmptyAreaContext, group: 'navigation', order: 20 } }); }
@@ -16420,6 +16539,45 @@ new file mode 100644
 +			default: 'whenInWorkingArea',
 +			scope: ConfigurationScope.APPLICATION,
 +			markdownDescription: localize('multiplexer.openFoldersInWorkingArea', "Controls whether standard folder and workspace opens (such as File > Open Folder, Open Recent, Welcome, or plain CLI reuse) open inside the Working Area. Explicit New Window actions and `--new-window` always open a standalone window.")
++		},
++		'multiplexer.machineTint.enabled': {
++			type: 'boolean',
++			default: true,
++			scope: ConfigurationScope.APPLICATION,
++			markdownDescription: localize('multiplexer.machineTint.enabled', "Enable per-machine color tinting on Working Area tile headers and Project Area tab bars.")
++		},
++		'multiplexer.machineTint.syncSource': {
++			type: 'string',
++			enum: ['agentTrackerAtlas', 'projectHub', 'off'],
++			enumDescriptions: [
++				localize('multiplexer.machineTint.syncSource.agentTrackerAtlas', "Sync per-machine colors from Agent Tracker Atlas's active theme palette (Prism, Cobalt, or Plum)."),
++				localize('multiplexer.machineTint.syncSource.projectHub', "Sync per-machine colors from Project Hub's canonical machine colors."),
++				localize('multiplexer.machineTint.syncSource.off', "Do not sync machine colors automatically; use only manual overrides in `multiplexer.machineTint.colors`.")
++			],
++			default: 'agentTrackerAtlas',
++			scope: ConfigurationScope.APPLICATION,
++			markdownDescription: localize('multiplexer.machineTint.syncSource', "Selects which external source the Project Hub extension syncs Working Area machine colors from.")
++		},
++		'multiplexer.machineTint.strength': {
++			type: 'number',
++			minimum: 0,
++			maximum: 100,
++			default: DEFAULT_MACHINE_TINT_STRENGTH,
++			scope: ConfigurationScope.APPLICATION,
++			markdownDescription: localize('multiplexer.machineTint.strength', "Controls the subtle color-mix wash strength (0–100) for tinted Working Area tile headers and Project Area tab bars.")
++		},
++		'multiplexer.machineTint.colors': {
++			type: 'object',
++			additionalProperties: { type: 'string' },
++			default: {},
++			scope: ConfigurationScope.APPLICATION,
++			markdownDescription: localize('multiplexer.machineTint.colors', "Manual per-machine tint overrides mapping a machine name, SSH alias, `ssh-remote+<host>`, or `local` to a `#rgb`/`#rrggbb` hex color, or `\"none\"` to leave that machine untinted. Manual overrides take precedence over synced colors.")
++		},
++		'multiplexer.machineTint.showTags': {
++			type: 'boolean',
++			default: true,
++			scope: ConfigurationScope.APPLICATION,
++			markdownDescription: localize('multiplexer.machineTint.showTags', "Show compact Project Hub tag chips beside the segmented machine/project capsule in Working Area tile headers.")
 +		}
 +	}
 +});
@@ -16462,6 +16620,88 @@ new file mode 100644
 +	constructor() { super({ id: 'workbench.action.workingArea.open', title: localize2('workingAreaOpen', "Open in Working Area") }); }
 +	async run(_accessor: ServicesAccessor, value: unknown): Promise<unknown> {
 +		return (await sendMultiplexerCommand({ type: 'launch', request: parseWorkingAreaLaunch(value) })).launchResult;
++	}
++});
++registerAction2(class extends Action2 {
++	constructor() { super({ id: 'workbench.action.workingArea.setSyncedMachineMetadata', title: localize2('workingAreaSetSyncedMachineMetadata', "Set Working Area Synced Machine Metadata") }); }
++	async run(_accessor: ServicesAccessor, value: unknown): Promise<void> {
++		await sendMultiplexerCommand({ type: 'setSyncedMachineMetadata', payload: parseSyncedMachineMetadata(value) });
++	}
++});
++registerAction2(class extends Action2 {
++	constructor() { super({ id: 'workbench.action.workingArea.syncMachineColors', title: localize2('workingAreaSyncMachineColors', "Working Area: Sync Machine Colors"), f1: true }); }
++	async run(accessor: ServicesAccessor): Promise<void> {
++		const notifications = accessor.get(INotificationService);
++		if (CommandsRegistry.getCommand('projectHub.syncMachineColors')) {
++			await accessor.get(ICommandService).executeCommand('projectHub.syncMachineColors');
++			return;
++		}
++		notifications.info('Install or enable the Project Hub extension to sync machine colors from Agent Tracker / Project Hub, or configure manual colors in multiplexer.machineTint.colors.');
++	}
++});
++registerAction2(class extends Action2 {
++	constructor() { super({ id: 'workbench.action.workingArea.setMachineTintColor', title: localize2('workingAreaSetMachineTintColor', "Working Area: Set Machine Tint Color…"), f1: true }); }
++	async run(accessor: ServicesAccessor): Promise<void> {
++		const quickInput = accessor.get(IQuickInputService);
++		const configService = accessor.get(IConfigurationService);
++		const notifications = accessor.get(INotificationService);
++		const snapshot = await sendMultiplexerCommand({ type: 'snapshot' }).catch(() => undefined);
++		const seen = new Map<string, string>();
++		for (const visual of Object.values(snapshot?.machineTint?.tiles ?? {})) {
++			if (visual.machineKey && !seen.has(visual.machineKey)) {
++				seen.set(visual.machineKey, visual.tintColor ? `${visual.tintColor} (${visual.tintSource ?? 'manual'})` : 'untinted');
++			}
++		}
++		if (!seen.has('local')) { seen.set('local', 'this machine (local fallback)'); }
++		const machinePick = await quickInput.pick([
++			...[...seen.entries()].map(([key, description]) => ({ label: key, description, key })),
++			{ label: 'Enter custom machine name or SSH host…', description: 'e.g. homeserver or ssh-remote+homeserver', key: '' }
++		], { title: 'Select machine to configure tint color' });
++		if (!machinePick) { return; }
++		const machineKey = machinePick.key || (await quickInput.input({ title: 'Machine name or SSH host alias', prompt: 'Enter canonical machine name, SSH host alias, ssh-remote+<host>, or local' }))?.trim();
++		if (!machineKey) { return; }
++
++		const presets = [
++			{ label: 'Teal (#35bca5)', description: 'Atlas Prism', value: '#35bca5' },
++			{ label: 'Violet (#b78aed)', description: 'Atlas Prism', value: '#b78aed' },
++			{ label: 'Amber (#e3a75b)', description: 'Atlas Prism', value: '#e3a75b' },
++			{ label: 'Sky Blue (#75a9ed)', description: 'Atlas Prism', value: '#75a9ed' },
++			{ label: 'Rose (#df8fa9)', description: 'Atlas Prism', value: '#df8fa9' },
++			{ label: 'Sage (#a7c96f)', description: 'Atlas Prism', value: '#a7c96f' },
++			{ label: 'Custom hex color (#rrggbb)…', description: 'Enter any #rgb or #rrggbb color', value: '__custom__' },
++			{ label: 'None (disable tint for this machine)', description: 'Explicitly opt this machine out of tinting', value: 'none' },
++			{ label: 'Reset to synced color', description: 'Remove manual override from multiplexer.machineTint.colors', value: '__reset__' }
++		];
++		const colorPick = await quickInput.pick(presets, { title: `Tint color for ${machineKey}` });
++		if (!colorPick) { return; }
++
++		let nextValue: string | undefined;
++		if (colorPick.value === '__custom__') {
++			const entered = await quickInput.input({
++				title: `Custom hex color for ${machineKey}`,
++				placeHolder: '#35bca5',
++				validateInput: async value => {
++					const norm = normalizeHexColor(value);
++					return norm && norm !== 'none' ? undefined : 'Enter a valid #rgb or #rrggbb hex color.';
++				}
++			});
++			if (!entered) { return; }
++			nextValue = normalizeHexColor(entered) as string;
++		} else if (colorPick.value !== '__reset__') {
++			nextValue = colorPick.value;
++		}
++
++		const current = configService.getValue<Record<string, string>>('multiplexer.machineTint.colors');
++		const updated: Record<string, string> = current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
++		if (nextValue === undefined) {
++			delete updated[machineKey];
++		} else {
++			updated[machineKey] = nextValue;
++		}
++		await configService.updateValue('multiplexer.machineTint.colors', updated, ConfigurationTarget.USER);
++		notifications.info(nextValue === undefined
++			? `Cleared manual tint override for ${machineKey}.`
++			: `Set Working Area tint for ${machineKey} to ${nextValue}.`);
 +	}
 +});
 +
@@ -16543,7 +16783,10 @@ new file mode 100644
 +		super();
 +		this.root.className = 'native-multiplexer';
 +		this.root.style.setProperty('--tile-header-height', `${TILE_HEADER_HEIGHT}px`);
-+		this._register(toDisposable(() => this.root.remove()));
++		this._register(toDisposable(() => {
++			this.clearDocumentTint();
++			this.root.remove();
++		}));
 +		const presentationListener = (_event: unknown, payload: unknown) => {
 +			const presentation = payload as TilePresentation | undefined;
 +			if (!presentation?.bounds || !presentation.viewport || typeof presentation.active !== 'boolean' || !Object.values(presentation.bounds).every(Number.isFinite) || !Object.values(presentation.viewport).every(Number.isFinite)) { return; }
@@ -16689,12 +16932,39 @@ new file mode 100644
 +		return button;
 +	}
 +
++	private clearDocumentTint(): void {
++		const docEl = mainWindow.document.documentElement;
++		docEl.classList.remove('multiplexer-tile-tinted', 'multiplexer-tile-active');
++		docEl.style.removeProperty('--multiplexer-machine-tint');
++		docEl.style.removeProperty('--multiplexer-machine-tint-rail');
++		docEl.style.removeProperty('--multiplexer-tint-tab-pct');
++	}
++
++	private applyOwnDocumentTint(snapshot: MultiplexerSnapshot): void {
++		const tint = snapshot.machineTint;
++		const ownId = snapshot.tileId;
++		const visual = ownId ? tint?.tiles[ownId] : undefined;
++		if (!tint?.enabled || !visual?.tintColor) {
++			this.clearDocumentTint();
++			return;
++		}
++		const isActive = snapshot.layout?.activeTileId === ownId;
++		const mix = computeTintMixPercentages(tint.strength);
++		const docEl = mainWindow.document.documentElement;
++		docEl.classList.add('multiplexer-tile-tinted');
++		docEl.classList.toggle('multiplexer-tile-active', isActive);
++		docEl.style.setProperty('--multiplexer-machine-tint', visual.tintColor);
++		docEl.style.setProperty('--multiplexer-machine-tint-rail', isActive ? visual.tintColor : `color-mix(in srgb, ${visual.tintColor} 55%, transparent)`);
++		docEl.style.setProperty('--multiplexer-tint-tab-pct', `${isActive ? mix.tabActive : mix.tabInactive}%`);
++	}
++
 +	private render(): void {
 +		if (this.disposed) { return; }
 +		if (this.dragging) { this.deferredRender = true; return; }
 +		this.rendered.clear(); this.root.replaceChildren();
 +		const snapshot = this.client.snapshot;
-+		if (!snapshot?.enabled) { this.root.remove(); return; }
++		if (!snapshot?.enabled) { this.clearDocumentTint(); this.root.remove(); return; }
++		this.applyOwnDocumentTint(snapshot);
 +		if (!this.root.isConnected) { this.layoutService.getContainer(mainWindow).appendChild(this.root); }
 +		const layout = snapshot.layout;
 +		if (!layout || !layout.tiles.length) {
@@ -16735,13 +17005,25 @@ new file mode 100644
 +	}
 +
 +	private header(tile: LayoutTile, bounds: { x: number; y: number; width: number; height: number }, snapshot: MultiplexerSnapshot, compact: boolean): void {
++		const isActive = snapshot.layout?.activeTileId === tile.id;
++		const tint = snapshot.machineTint;
++		const visual = tint?.tiles[tile.id];
 +		const header = mainWindow.document.createElement('div'); header.className = 'multiplexer-tile-header';
-+		header.classList.toggle('active', snapshot.layout?.activeTileId === tile.id);
++		header.classList.toggle('active', isActive);
++		if (tint?.enabled && visual?.tintColor) {
++			const mix = computeTintMixPercentages(tint.strength);
++			header.classList.add('tinted');
++			header.style.setProperty('--multiplexer-machine-tint', visual.tintColor);
++			header.style.setProperty('--multiplexer-machine-tint-rail', isActive ? visual.tintColor : `color-mix(in srgb, ${visual.tintColor} 55%, transparent)`);
++			header.style.setProperty('--multiplexer-tint-header-pct', `${isActive ? mix.headerActive : mix.headerInactive}%`);
++		}
++		if (visual?.projectColor) {
++			header.style.setProperty('--multiplexer-project-color', visual.projectColor);
++		}
 +		Object.assign(header.style, { left: `${bounds.x}px`, top: `${bounds.y}px`, width: `${bounds.width}px` });
 +		const controls = mainWindow.document.createElement('div'); controls.className = 'multiplexer-header-controls'; header.appendChild(controls);
-+		const content = tile.content;
-+		const label = `${content.kind === 'file' ? basename(content.resource) : content.kind === 'view' ? content.viewId : content.kind === 'utility' ? content.utility : content.kind} — ${tile.runtimeTarget.label}${tile.runtimeTarget.remoteAuthority ? ` (${tile.runtimeTarget.remoteAuthority})` : ' (local)'}`;
-+		const titleHandle = this.button(controls, label, () => { void this.send({ type: 'activate', tileId: tile.id }); }, true);
++		const titleHandle = this.button(controls, '', () => { void this.send({ type: 'activate', tileId: tile.id }); }, true);
++		const builtTitle = populateTileHeaderHandle(mainWindow.document, titleHandle, tile, visual, tint?.showTags ?? true);
 +		this.button(controls, 'Add', () => { void this.addTile().catch(error => this.notifications.error(error)); });
 +		this.button(controls, '+ Project', () => { void this.commands.executeCommand('workbench.action.workingArea.addProjects').catch(error => this.notifications.error(error)); });
 +		this.button(controls, 'Layout', () => { void openWorkingAreaLayoutMenu(tile, this.client.snapshot, this.client, this.quickInput, this.notifications); });
@@ -16766,6 +17048,9 @@ new file mode 100644
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragstart', onDragStart));
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragend', onDragEnd));
 +		this.root.appendChild(header);
++		if (builtTitle.tagsContainer) {
++			this.rendered.add(observeHeaderTagOverflow(mainWindow, header, builtTitle.tagsContainer, () => this.dragging));
++		}
 +		this.rendered.add(installWorkingAreaSashes(mainWindow, this.root, tile, snapshot, compact, this.client, this.notifications, dragging => {
 +			this.dragging = dragging;
 +			if (!dragging && this.deferredRender) { this.deferredRender = false; this.render(); }
@@ -16804,7 +17089,7 @@ new file mode 100644
 +		await this.send({ type: 'add', runtimeTarget, content, direction: 'right' });
 +	}
 +
-+	override dispose(): void { this.disposed = true; super.dispose(); }
++	override dispose(): void { this.disposed = true; this.clearDocumentTint(); super.dispose(); }
 +}
 +
 +// Runtime views stay hidden until this contribution acknowledges readiness.
@@ -16814,7 +17099,7 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
-@@ -0,0 +1,27 @@
+@@ -0,0 +1,63 @@
 +/* Native tile chrome stays above editor content without replacing shared workbench parts. */
 +.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
 +.multiplexer-overlay .native-multiplexer, .multiplexer-overlay .native-multiplexer * { pointer-events: none !important; }
@@ -16826,14 +17111,50 @@ new file mode 100644
 +body.multiplexer-transparent-gap .monaco-workbench .split-view-container,
 +body.multiplexer-transparent-gap .monaco-workbench .split-view-view { background-color: transparent !important; background: transparent !important; }
 +body.multiplexer-transparent-gap .monaco-workbench .part.editor { background-color: var(--vscode-editor-background); }
-+.native-multiplexer .multiplexer-tile-header { position: absolute; box-sizing: border-box; height: var(--tile-header-height); padding: 2px 4px; background: var(--vscode-editorGroupHeader-tabsBackground); color: var(--vscode-tab-activeForeground); border: 1px solid var(--vscode-editorGroup-border); pointer-events: auto; }
-+.native-multiplexer .multiplexer-tile-header.active { border-top-color: var(--vscode-focusBorder); }
-+.native-multiplexer .multiplexer-header-controls { display: flex; align-items: center; gap: 2px; width: 100%; height: 100%; padding-right: 6px; box-sizing: border-box; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
++.native-multiplexer .multiplexer-tile-header { position: absolute; box-sizing: border-box; height: var(--tile-header-height); padding: 2px 4px; background: var(--vscode-editorGroupHeader-tabsBackground); color: var(--vscode-tab-activeForeground); border: 1px solid var(--vscode-editorGroup-border); pointer-events: auto; transition: background-color 180ms ease-out, border-color 180ms ease-out, box-shadow 180ms ease-out; }
++.native-multiplexer .multiplexer-tile-header.tinted { background: color-mix(in srgb, var(--multiplexer-machine-tint) var(--multiplexer-tint-header-pct, 11.7%), var(--vscode-editorGroupHeader-tabsBackground)); box-shadow: inset 2px 0 0 var(--multiplexer-machine-tint-rail, var(--multiplexer-machine-tint)); padding-left: 6px; }
++.native-multiplexer .multiplexer-tile-header.active { border-top: 2px solid var(--vscode-focusBorder); }
++.monaco-workbench.hc-black .native-multiplexer .multiplexer-tile-header.tinted,
++.monaco-workbench.hc-light .native-multiplexer .multiplexer-tile-header.tinted { background: var(--vscode-editorGroupHeader-tabsBackground); transition: none; }
++.native-multiplexer .multiplexer-header-controls { display: flex; align-items: center; gap: 2px; width: 100%; height: 100%; padding-right: 4px; box-sizing: border-box; overflow: hidden; }
 +.native-multiplexer button { flex-shrink: 0; font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 2px; padding: 3px 6px; cursor: pointer; white-space: nowrap; }
-+.native-multiplexer .multiplexer-header-controls > button:first-child { flex: 1; min-width: 96px; text-align: left; overflow: hidden; text-overflow: ellipsis; cursor: grab; }
++.native-multiplexer .multiplexer-header-controls > button:first-child { flex: 1 1 0; min-width: 96px; display: flex; align-items: center; gap: 5px; text-align: left; overflow: hidden; padding: 1px 4px; cursor: grab; }
 +.native-multiplexer .multiplexer-header-controls > button:first-child:active { cursor: grabbing; }
 +.native-multiplexer button:hover { background: var(--vscode-toolbar-hoverBackground); }
 +.native-multiplexer button:focus-visible, .native-multiplexer .multiplexer-sash:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
++
++/* Segmented [machine-icon machine | project-icon/abbr project] capsule */
++.native-multiplexer .multiplexer-seg-capsule { display: inline-flex; align-items: stretch; border-radius: 5px; overflow: hidden; border: 1px solid var(--vscode-editorGroup-border); flex-shrink: 0; height: 21px; max-width: 72%; }
++.native-multiplexer .multiplexer-tile-header.tinted .multiplexer-seg-capsule { border-color: color-mix(in srgb, var(--multiplexer-machine-tint) 55%, var(--vscode-editorGroup-border)); }
++.native-multiplexer .multiplexer-seg-machine { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; font-size: 10.5px; font-weight: 600; flex-shrink: 0; background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-tab-inactiveForeground); }
++.native-multiplexer .multiplexer-tile-header.tinted .multiplexer-seg-machine { background: color-mix(in srgb, var(--multiplexer-machine-tint) 32%, var(--vscode-editorGroupHeader-tabsBackground)); color: var(--vscode-tab-activeForeground); }
++.native-multiplexer .multiplexer-tile-header.tinted:not(.active) .multiplexer-seg-machine { opacity: 0.88; }
++.monaco-workbench.hc-black .native-multiplexer .multiplexer-tile-header.tinted .multiplexer-seg-machine,
++.monaco-workbench.hc-light .native-multiplexer .multiplexer-tile-header.tinted .multiplexer-seg-machine { background: var(--vscode-editorGroupHeader-tabsBackground); }
++.native-multiplexer .multiplexer-machine-ico { width: 12px; height: 12px; flex-shrink: 0; color: var(--vscode-tab-inactiveForeground); }
++.native-multiplexer .multiplexer-tile-header.tinted .multiplexer-machine-ico { color: var(--multiplexer-machine-tint); }
++.native-multiplexer .multiplexer-machine-emoji { font-size: 11px; line-height: 1; flex-shrink: 0; }
++.native-multiplexer .multiplexer-seg-machine-name { max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.native-multiplexer .multiplexer-seg-project { display: inline-flex; align-items: center; gap: 5px; padding: 0 8px 0 6px; min-width: 0; font-size: 11.5px; font-weight: 600; background: color-mix(in srgb, var(--multiplexer-project-color, var(--vscode-focusBorder)) 14%, var(--vscode-editor-background)); color: var(--vscode-tab-activeForeground); border-left: 1px solid var(--vscode-editorGroup-border); }
++.native-multiplexer .multiplexer-tile-header.tinted .multiplexer-seg-project { border-left-color: color-mix(in srgb, var(--multiplexer-machine-tint) 42%, var(--vscode-editorGroup-border)); }
++.monaco-workbench.hc-black .native-multiplexer .multiplexer-seg-project,
++.monaco-workbench.hc-light .native-multiplexer .multiplexer-seg-project { background: var(--vscode-editor-background); }
++.native-multiplexer .multiplexer-proj-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 17px; height: 17px; padding: 0 3px; border-radius: 4px; font-size: 9.5px; font-weight: 700; letter-spacing: -0.02em; flex-shrink: 0; background: color-mix(in srgb, var(--multiplexer-project-color, var(--vscode-focusBorder)) 28%, var(--vscode-editor-background)); border: 1px solid color-mix(in srgb, var(--multiplexer-project-color, var(--vscode-focusBorder)) 65%, transparent); color: var(--vscode-tab-activeForeground); }
++.native-multiplexer .multiplexer-proj-badge.glyph { font-size: 11px; padding: 0; width: 17px; }
++.native-multiplexer .multiplexer-seg-project-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
++.native-multiplexer .multiplexer-tile-secondary { font-size: 11px; color: var(--vscode-descriptionForeground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 1; min-width: 0; }
++
++/* Icon-first project tag chips with ResizeObserver +N overflow */
++.native-multiplexer .multiplexer-hdr-tags { display: inline-flex; align-items: center; gap: 3px; margin-left: 2px; flex: 1 1 0; min-width: 0; overflow: hidden; }
++.native-multiplexer .multiplexer-tag-chip { display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 6px; border-radius: 4px; font-size: 10px; line-height: 1; white-space: nowrap; flex-shrink: 0; background: color-mix(in srgb, var(--vscode-foreground) 8%, transparent); border: 1px solid color-mix(in srgb, var(--vscode-foreground) 16%, transparent); color: var(--vscode-foreground); }
++.monaco-workbench.hc-black .native-multiplexer .multiplexer-tag-chip,
++.monaco-workbench.hc-light .native-multiplexer .multiplexer-tag-chip { background: var(--vscode-editor-background); border-color: var(--vscode-contrastBorder, var(--vscode-editorGroup-border)); }
++.native-multiplexer .multiplexer-tag-ico { font-size: 10px; line-height: 1; }
++.native-multiplexer .multiplexer-tag-more { display: none; color: var(--vscode-descriptionForeground); font-weight: 600; }
++.native-multiplexer .multiplexer-tag-chip.overflow-hidden { display: none !important; }
++.native-multiplexer .multiplexer-header-narrow .multiplexer-tag-chip.has-ico .multiplexer-tag-label { display: none; }
++.native-multiplexer .multiplexer-header-narrow .multiplexer-tag-chip.has-ico { padding: 0 5px; }
++
 +.native-multiplexer .multiplexer-pending { position: absolute; box-sizing: border-box; padding: 16px; overflow: auto; pointer-events: auto; background: var(--vscode-editor-background); border: 1px solid var(--vscode-editorGroup-border); }
 +.native-multiplexer .multiplexer-pending p { overflow-wrap: anywhere; }
 +.native-multiplexer .multiplexer-pending button { border-color: var(--vscode-button-border, var(--vscode-editorGroup-border)); }
@@ -23677,5 +23998,1122 @@ new file mode 100644
 +		} finally {
 +			mainWindow.document.body.removeEventListener('dragover', parentListener);
 +		}
++	});
++});
+diff --git a/src/vs/platform/multiplexer/common/machineTint.ts b/src/vs/platform/multiplexer/common/machineTint.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/common/machineTint.ts
+@@ -0,0 +1,401 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import type { URI } from '../../../base/common/uri.js';
++import type { TileDescriptor } from './multiplexer.js';
++
++export type MachineTintSyncSource = 'agentTrackerAtlas' | 'projectHub' | 'off';
++
++export interface SyncedMachineInfo {
++	readonly color?: string;
++	readonly displayName?: string;
++	readonly icon?: string;
++	readonly os?: string;
++}
++
++export interface SyncedProjectInfo {
++	readonly name: string;
++	readonly slug?: string;
++	readonly icon?: string;
++	readonly abbr?: string;
++	readonly color?: string;
++	readonly tags?: readonly string[];
++	readonly tagIcons?: Readonly<Record<string, string>>;
++}
++
++export interface SyncedMachineMetadataPayload {
++	readonly version: 1;
++	readonly source: 'agentTrackerAtlas' | 'projectHub';
++	readonly palette?: string;
++	readonly syncedAt: number;
++	readonly localMachine?: string;
++	readonly machines: Readonly<Record<string, SyncedMachineInfo>>;
++	readonly hostToMachine: Readonly<Record<string, string>>;
++	readonly projectsByWorkspace: Readonly<Record<string, SyncedProjectInfo>>;
++}
++
++export interface MachineTintConfig {
++	readonly enabled: boolean;
++	readonly syncSource: MachineTintSyncSource;
++	readonly strength: number;
++	readonly showTags: boolean;
++	readonly colors: Readonly<Record<string, string>>;
++}
++
++export interface TileTagChip {
++	readonly name: string;
++	readonly icon?: string;
++}
++
++export interface TileVisualMetadata {
++	readonly machineKey?: string;
++	readonly machineLabel: string;
++	readonly machineIcon?: string;
++	readonly machineOs?: string;
++	readonly tintColor?: string;
++	readonly tintSource?: 'manual' | 'synced';
++	readonly projectName?: string;
++	readonly projectIcon?: string;
++	readonly projectAbbr?: string;
++	readonly projectColor?: string;
++	readonly tags?: readonly TileTagChip[];
++}
++
++export interface MachineTintSnapshot {
++	readonly enabled: boolean;
++	readonly strength: number;
++	readonly showTags: boolean;
++	readonly syncSource: MachineTintSyncSource;
++	readonly syncedPalette?: string;
++	readonly syncedAt?: number;
++	readonly tiles: Readonly<Record<string, TileVisualMetadata>>;
++}
++
++export interface TintMixPercentages {
++	readonly headerActive: number;
++	readonly headerInactive: number;
++	readonly tabActive: number;
++	readonly tabInactive: number;
++}
++
++export const DEFAULT_MACHINE_TINT_STRENGTH = 45;
++
++const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
++const MAX_PAYLOAD_BYTES = 256 * 1024;
++const MAX_MACHINES = 128;
++const MAX_HOSTS = 512;
++const MAX_PROJECTS = 512;
++const MAX_TAGS = 12;
++const MAX_TEXT = 128;
++
++export function normalizeHexColor(value: unknown): string | 'none' | undefined {
++	if (typeof value !== 'string') { return undefined; }
++	const trimmed = value.trim();
++	if (!trimmed || trimmed.toLowerCase() === 'none') { return 'none'; }
++	const match = HEX_COLOR_RE.exec(trimmed);
++	if (!match) { return undefined; }
++	const hex = match[1].toLowerCase();
++	if (hex.length === 3) {
++		return `#${hex[0]}${hex[0]}${hex[1]}${hex[1]}${hex[2]}${hex[2]}`;
++	}
++	return `#${hex}`;
++}
++
++export function normalizeTintStrength(value: unknown): number {
++	if (typeof value !== 'number' || !Number.isFinite(value)) {
++		return DEFAULT_MACHINE_TINT_STRENGTH;
++	}
++	return Math.max(0, Math.min(100, Math.round(value)));
++}
++
++export function normalizeSyncSource(value: unknown): MachineTintSyncSource {
++	if (value === 'agentTrackerAtlas' || value === 'projectHub' || value === 'off') {
++		return value;
++	}
++	return 'agentTrackerAtlas';
++}
++
++export function computeTintMixPercentages(strength: number): TintMixPercentages {
++	const s = normalizeTintStrength(strength);
++	return {
++		headerActive: +(s * 0.26).toFixed(1),
++		headerInactive: +(s * 0.15).toFixed(1),
++		tabActive: +(s * 0.14).toFixed(1),
++		tabInactive: +(s * 0.08).toFixed(1),
++	};
++}
++
++function cleanText(value: unknown, maxLen = MAX_TEXT): string | undefined {
++	if (typeof value !== 'string') { return undefined; }
++	const trimmed = value.trim();
++	if (!trimmed || trimmed.length > maxLen || /[\x00-\x1f\x7f]/.test(trimmed)) { return undefined; }
++	return trimmed;
++}
++
++function cleanIcon(value: unknown): string | undefined {
++	const text = cleanText(value, 64);
++	if (!text || text.toLowerCase().startsWith('data:')) { return undefined; }
++	return text;
++}
++
++function cleanSyncedHex(value: unknown): string | undefined {
++	const norm = normalizeHexColor(value);
++	return norm && norm !== 'none' ? norm : undefined;
++}
++
++export function parseSyncedMachineMetadata(value: unknown): SyncedMachineMetadataPayload {
++	let serialized: string;
++	try { serialized = JSON.stringify(value); } catch { throw new Error('Invalid synced machine metadata payload'); }
++	if (!serialized || new TextEncoder().encode(serialized).byteLength > MAX_PAYLOAD_BYTES) {
++		throw new Error('Synced machine metadata exceeds 256 KiB');
++	}
++	if (!value || typeof value !== 'object' || Array.isArray(value)) {
++		throw new Error('Synced machine metadata must be an object');
++	}
++	const input = value as Record<string, unknown>;
++	if (input.version !== 1) { throw new Error('Unsupported synced machine metadata version'); }
++	if (input.source !== 'agentTrackerAtlas' && input.source !== 'projectHub') {
++		throw new Error('Unsupported synced machine metadata source');
++	}
++	const syncedAt = typeof input.syncedAt === 'number' && Number.isFinite(input.syncedAt) && input.syncedAt >= 0
++		? input.syncedAt : Date.now();
++	const palette = cleanText(input.palette, 40);
++	const localMachine = cleanText(input.localMachine, MAX_TEXT);
++
++	const machines: Record<string, SyncedMachineInfo> = {};
++	if (input.machines && typeof input.machines === 'object' && !Array.isArray(input.machines)) {
++		let count = 0;
++		for (const [rawKey, rawInfo] of Object.entries(input.machines as Record<string, unknown>)) {
++			if (count >= MAX_MACHINES) { break; }
++			const key = cleanText(rawKey, MAX_TEXT);
++			if (!key || !rawInfo || typeof rawInfo !== 'object' || Array.isArray(rawInfo)) { continue; }
++			const info = rawInfo as Record<string, unknown>;
++			machines[key] = {
++				...(cleanSyncedHex(info.color) ? { color: cleanSyncedHex(info.color) } : {}),
++				...(cleanText(info.displayName, MAX_TEXT) ? { displayName: cleanText(info.displayName, MAX_TEXT) } : {}),
++				...(cleanIcon(info.icon) ? { icon: cleanIcon(info.icon) } : {}),
++				...(cleanText(info.os, 32) ? { os: cleanText(info.os, 32) } : {}),
++			};
++			count++;
++		}
++	}
++
++	const hostToMachine: Record<string, string> = {};
++	if (input.hostToMachine && typeof input.hostToMachine === 'object' && !Array.isArray(input.hostToMachine)) {
++		let count = 0;
++		for (const [rawHost, rawMachine] of Object.entries(input.hostToMachine as Record<string, unknown>)) {
++			if (count >= MAX_HOSTS) { break; }
++			const host = cleanText(rawHost, MAX_TEXT);
++			const machine = cleanText(rawMachine, MAX_TEXT);
++			if (!host || !machine) { continue; }
++			hostToMachine[host.toLowerCase()] = machine;
++			count++;
++		}
++	}
++
++	const projectsByWorkspace: Record<string, SyncedProjectInfo> = {};
++	if (input.projectsByWorkspace && typeof input.projectsByWorkspace === 'object' && !Array.isArray(input.projectsByWorkspace)) {
++		let count = 0;
++		for (const [rawWs, rawProj] of Object.entries(input.projectsByWorkspace as Record<string, unknown>)) {
++			if (count >= MAX_PROJECTS) { break; }
++			const wsKey = cleanText(rawWs, 512);
++			if (!wsKey || !rawProj || typeof rawProj !== 'object' || Array.isArray(rawProj)) { continue; }
++			const proj = rawProj as Record<string, unknown>;
++			const name = cleanText(proj.name, MAX_TEXT);
++			if (!name) { continue; }
++			const tags: string[] = [];
++			if (Array.isArray(proj.tags)) {
++				for (const rawTag of proj.tags) {
++					if (tags.length >= MAX_TAGS) { break; }
++					const tag = cleanText(rawTag, 48);
++					if (tag && !tags.includes(tag)) { tags.push(tag); }
++				}
++			}
++			const tagIcons: Record<string, string> = {};
++			if (proj.tagIcons && typeof proj.tagIcons === 'object' && !Array.isArray(proj.tagIcons)) {
++				for (const [rawTag, rawIcon] of Object.entries(proj.tagIcons as Record<string, unknown>)) {
++					const tag = cleanText(rawTag, 48);
++					const ico = cleanIcon(rawIcon);
++					if (tag && ico) { tagIcons[tag] = ico; }
++				}
++			}
++			projectsByWorkspace[wsKey] = {
++				name,
++				...(cleanText(proj.slug, MAX_TEXT) ? { slug: cleanText(proj.slug, MAX_TEXT) } : {}),
++				...(cleanIcon(proj.icon) ? { icon: cleanIcon(proj.icon) } : {}),
++				...(cleanText(proj.abbr, 8) ? { abbr: cleanText(proj.abbr, 8) } : {}),
++				...(cleanSyncedHex(proj.color) ? { color: cleanSyncedHex(proj.color) } : {}),
++				...(tags.length ? { tags } : {}),
++				...(Object.keys(tagIcons).length ? { tagIcons } : {}),
++			};
++			count++;
++		}
++	}
++
++	return {
++		version: 1,
++		source: input.source,
++		...(palette ? { palette } : {}),
++		syncedAt,
++		...(localMachine ? { localMachine } : {}),
++		machines,
++		hostToMachine,
++		projectsByWorkspace,
++	};
++}
++
++function decodeHexUtf8(hex: string): string | undefined {
++	if (hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) { return undefined; }
++	try {
++		const bytes = new Uint8Array(hex.length / 2);
++		for (let i = 0; i < hex.length; i += 2) {
++			bytes[i / 2] = parseInt(hex.slice(i, i + 2), 16);
++		}
++		return new TextDecoder().decode(bytes);
++	} catch {
++		return undefined;
++	}
++}
++
++export function extractSshHostAlias(remoteAuthority: string | undefined): string | undefined {
++	if (!remoteAuthority || !remoteAuthority.startsWith('ssh-remote+')) { return undefined; }
++	let raw: string;
++	try { raw = decodeURIComponent(remoteAuthority.slice('ssh-remote+'.length)); }
++	catch { raw = remoteAuthority.slice('ssh-remote+'.length); }
++	if (raw.toLowerCase().startsWith('7b')) {
++		const decoded = decodeHexUtf8(raw);
++		if (decoded?.startsWith('{')) {
++			try {
++				const parsed = JSON.parse(decoded) as { hostName?: unknown };
++				if (typeof parsed.hostName === 'string' && parsed.hostName.trim()) {
++					raw = parsed.hostName.trim();
++				}
++			} catch { /* keep raw */ }
++		}
++	}
++	const at = raw.lastIndexOf('@');
++	const host = (at >= 0 ? raw.slice(at + 1) : raw).trim();
++	return host || undefined;
++}
++
++export function normalizeWorkspaceLookupKey(uri: Pick<URI, 'scheme' | 'authority' | 'path'>): string {
++	let p = (uri.path || '').replace(/\\/g, '/').replace(/\/+$/, '');
++	try { p = decodeURIComponent(p); } catch { /* keep as-is */ }
++	if (uri.scheme === 'file') {
++		if (/^\/[A-Za-z]:/.test(p)) {
++			p = `/${p[1].toLowerCase()}${p.slice(2).toLowerCase()}`;
++		}
++		return `file://${p}`;
++	}
++	if (uri.scheme === 'vscode-remote') {
++		const auth = (uri.authority || '').toLowerCase();
++		if (/^\/[A-Za-z]:/.test(p)) {
++			p = `/${p[1].toLowerCase()}${p.slice(2).toLowerCase()}`;
++		}
++		return `vscode-remote://${auth}${p}`;
++	}
++	return `${uri.scheme}://${(uri.authority || '').toLowerCase()}${p}`;
++}
++
++function lookupCaseInsensitive<T>(map: Readonly<Record<string, T>> | undefined, key: string | undefined): T | undefined {
++	if (!map || !key) { return undefined; }
++	if (Object.prototype.hasOwnProperty.call(map, key)) { return map[key]; }
++	const lower = key.toLowerCase();
++	for (const [k, v] of Object.entries(map)) {
++		if (k.toLowerCase() === lower) { return v; }
++	}
++	return undefined;
++}
++
++export function resolveTileVisualMetadata(
++	tile: Pick<TileDescriptor, 'runtimeTarget'>,
++	config: MachineTintConfig,
++	synced: SyncedMachineMetadataPayload | undefined,
++	canonicalSshHost?: string
++): TileVisualMetadata {
++	const authority = tile.runtimeTarget.remoteAuthority;
++	const isRemote = Boolean(authority);
++	const rawAlias = extractSshHostAlias(authority);
++
++	let canonicalMachine: string | undefined;
++	if (isRemote) {
++		const hostCandidates = [
++			authority ? authority.slice('ssh-remote+'.length) : undefined,
++			rawAlias,
++			canonicalSshHost,
++		].filter((v): v is string => Boolean(v));
++		for (const candidate of hostCandidates) {
++			const mapped = lookupCaseInsensitive(synced?.hostToMachine, candidate);
++			if (mapped) { canonicalMachine = mapped; break; }
++		}
++		if (!canonicalMachine && rawAlias && lookupCaseInsensitive(synced?.machines, rawAlias)) {
++			canonicalMachine = rawAlias;
++		}
++	} else {
++		canonicalMachine = synced?.localMachine;
++	}
++
++	const machineInfo = lookupCaseInsensitive(synced?.machines, canonicalMachine);
++	const machineLabel = machineInfo?.displayName || canonicalMachine || rawAlias || (isRemote ? authority! : 'local');
++	const machineKey = canonicalMachine || rawAlias || (isRemote ? authority : 'local');
++
++	// Precedence: manual override > synced color (when enabled & syncSource matches) > untinted.
++	let tintColor: string | undefined;
++	let tintSource: 'manual' | 'synced' | undefined;
++
++	if (config.enabled) {
++		const manualCandidates = isRemote
++			? [authority, rawAlias, canonicalMachine, canonicalSshHost]
++			: [canonicalMachine, 'local'];
++		let manualMatched = false;
++		for (const candidate of manualCandidates) {
++			if (!candidate) { continue; }
++			const rawOverride = lookupCaseInsensitive(config.colors, candidate);
++			if (rawOverride === undefined) { continue; }
++			const norm = normalizeHexColor(rawOverride);
++			if (norm === 'none') {
++				manualMatched = true;
++				tintColor = undefined;
++				break;
++			}
++			if (norm) {
++				manualMatched = true;
++				tintColor = norm;
++				tintSource = 'manual';
++				break;
++			}
++		}
++
++		if (!manualMatched && config.syncSource !== 'off' && synced && synced.source === config.syncSource) {
++			const syncedColor = cleanSyncedHex(machineInfo?.color);
++			if (syncedColor) {
++				tintColor = syncedColor;
++				tintSource = 'synced';
++			}
++		}
++	}
++
++	const wsKey = normalizeWorkspaceLookupKey(tile.runtimeTarget.workspace);
++	const projectInfo = lookupCaseInsensitive(synced?.projectsByWorkspace, wsKey);
++	const tags: TileTagChip[] | undefined = projectInfo?.tags?.length
++		? projectInfo.tags.map(name => ({
++			name,
++			...(projectInfo.tagIcons?.[name] ? { icon: projectInfo.tagIcons[name] } : {}),
++		}))
++		: undefined;
++
++	return {
++		...(machineKey ? { machineKey } : {}),
++		machineLabel,
++		...(machineInfo?.icon ? { machineIcon: machineInfo.icon } : {}),
++		...(machineInfo?.os ? { machineOs: machineInfo.os } : {}),
++		...(tintColor ? { tintColor, tintSource } : {}),
++		...(projectInfo?.name ? { projectName: projectInfo.name } : {}),
++		...(projectInfo?.icon ? { projectIcon: projectInfo.icon } : {}),
++		...(projectInfo?.abbr ? { projectAbbr: projectInfo.abbr } : {}),
++		...(projectInfo?.color ? { projectColor: projectInfo.color } : {}),
++		...(tags ? { tags } : {}),
++	};
++}
+diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMachineMetadataStore.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMachineMetadataStore.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/electron-main/multiplexerMachineMetadataStore.ts
+@@ -0,0 +1,34 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { IStateService } from '../../state/node/state.js';
++import { parseSyncedMachineMetadata, type SyncedMachineMetadataPayload } from '../common/machineTint.js';
++
++/** Persists synced machine colors and metadata in IStateService for flash-free cold starts. */
++export class MultiplexerMachineMetadataStore {
++	private static readonly storageKey = 'multiplexer.syncedMachineMetadata.v1';
++
++	constructor(@IStateService private readonly stateService: IStateService) { }
++
++	read(): SyncedMachineMetadataPayload | undefined {
++		const raw = this.stateService.getItem<unknown>(MultiplexerMachineMetadataStore.storageKey);
++		if (raw === undefined) { return undefined; }
++		try {
++			return parseSyncedMachineMetadata(raw);
++		} catch {
++			return undefined;
++		}
++	}
++
++	write(payload: SyncedMachineMetadataPayload): SyncedMachineMetadataPayload {
++		const valid = parseSyncedMachineMetadata(payload);
++		this.stateService.setItem(MultiplexerMachineMetadataStore.storageKey, valid);
++		return valid;
++	}
++
++	clear(): void {
++		this.stateService.removeItem(MultiplexerMachineMetadataStore.storageKey);
++	}
++}
+diff --git a/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
+@@ -0,0 +1,290 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
++import { basename } from '../../../base/common/resources.js';
++import type { TileContent } from '../../../platform/multiplexer/common/multiplexer.js';
++import type { LayoutTile } from '../../../platform/multiplexer/common/multiplexerLayout.js';
++import type { TileTagChip, TileVisualMetadata } from '../../../platform/multiplexer/common/machineTint.js';
++
++const SVG_NS = 'http://www.w3.org/2000/svg';
++
++type IconKey = 'desktop' | 'server' | 'laptop' | 'gpu' | 'lab' | 'cloud' | 'terminal';
++
++const MATERIAL_NAME_RE = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
++
++function resolveIconKey(icon: string | undefined, os: string | undefined): IconKey | undefined {
++	const raw = icon?.trim().toLowerCase();
++	if (raw) {
++		if (['desktop_windows', 'desktop_mac', 'computer', 'monitor', 'tv'].includes(raw)) { return 'desktop'; }
++		if (['dns', 'storage', 'hub', 'router', 'hard_drive', 'database'].includes(raw)) { return 'server'; }
++		if (['laptop', 'laptop_mac', 'laptop_windows', 'laptop_chromebook'].includes(raw)) { return 'laptop'; }
++		if (['memory', 'developer_board', 'bolt', 'precision_manufacturing'].includes(raw)) { return 'gpu'; }
++		if (['science', 'biotech', 'experiment'].includes(raw)) { return 'lab'; }
++		if (['cloud', 'cloud_queue', 'public'].includes(raw)) { return 'cloud'; }
++		if (['terminal', 'code'].includes(raw)) { return 'terminal'; }
++		if (MATERIAL_NAME_RE.test(raw)) { return 'server'; }
++		return undefined; // Non-Material string (emoji/short glyph): render via textContent
++	}
++	const osNorm = os?.trim().toLowerCase() ?? '';
++	if (/^(windows|win32)$/.test(osNorm)) { return 'desktop'; }
++	if (/^(darwin|macos|osx)$/.test(osNorm)) { return 'laptop'; }
++	if (/^(linux|ubuntu|debian|arch|fedora|alpine)$/.test(osNorm)) { return 'server'; }
++	return 'desktop';
++}
++
++function createSvgIcon(doc: Document, kind: IconKey): SVGSVGElement {
++	const svg = doc.createElementNS(SVG_NS, 'svg');
++	svg.setAttribute('class', 'multiplexer-machine-ico');
++	svg.setAttribute('viewBox', '0 0 16 16');
++	svg.setAttribute('aria-hidden', 'true');
++
++	const el = (tag: string, attrs: Record<string, string>) => {
++		const node = doc.createElementNS(SVG_NS, tag);
++		for (const [k, v] of Object.entries(attrs)) { node.setAttribute(k, v); }
++		svg.appendChild(node);
++	};
++
++	switch (kind) {
++		case 'desktop':
++			el('rect', { x: '1.5', y: '2.5', width: '13', height: '9', rx: '1.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' });
++			el('path', { d: 'M5.5 14h5M8 11.5V14', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' });
++			break;
++		case 'server':
++			el('rect', { x: '2', y: '2', width: '12', height: '5', rx: '1', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' });
++			el('rect', { x: '2', y: '9', width: '12', height: '5', rx: '1', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' });
++			el('circle', { cx: '4.5', cy: '4.5', r: '0.9', fill: 'currentColor' });
++			el('circle', { cx: '4.5', cy: '11.5', r: '0.9', fill: 'currentColor' });
++			break;
++		case 'laptop':
++			el('rect', { x: '2.5', y: '3', width: '11', height: '8', rx: '1', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' });
++			el('path', { d: 'M1 13h14', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.5', 'stroke-linecap': 'round' });
++			break;
++		case 'gpu':
++			el('rect', { x: '3.5', y: '3.5', width: '9', height: '9', rx: '1.2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' });
++			el('path', { d: 'M6 1.5v2M10 1.5v2M6 12.5v2M10 12.5v2M1.5 6h2M1.5 10h2M12.5 6h2M12.5 10h2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round' });
++			break;
++		case 'lab':
++			el('path', { d: 'M6 2h4M7 2v4l-3.5 6.2A1.2 1.2 0 0 0 4.5 14h7a1.2 1.2 0 0 0 1-1.8L9 6V2', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linejoin': 'round' });
++			break;
++		case 'cloud':
++			el('path', { d: 'M4.5 12.5h7.2a2.6 2.6 0 0 0 .3-5.2A3.7 3.7 0 0 0 4.8 6.5a2.8 2.8 0 0 0-.3 6z', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linejoin': 'round' });
++			break;
++		case 'terminal':
++			el('rect', { x: '1.5', y: '2.5', width: '13', height: '11', rx: '1.4', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4' });
++			el('path', { d: 'M4.5 6.5l2.5 2-2.5 2M8.5 10.5h3', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
++			break;
++	}
++	return svg;
++}
++
++function createMachineIconNode(doc: Document, icon: string | undefined, os: string | undefined): Node {
++	const svgKey = resolveIconKey(icon, os);
++	if (svgKey) {
++		return createSvgIcon(doc, svgKey);
++	}
++	const span = doc.createElement('span');
++	span.className = 'multiplexer-machine-emoji';
++	span.setAttribute('aria-hidden', 'true');
++	span.textContent = icon!.trim();
++	return span;
++}
++
++function secondaryContentLabel(content: TileContent): string | undefined {
++	switch (content.kind) {
++		case 'file': return `file · ${basename(content.resource)}`;
++		case 'view': return `view · ${content.viewId}`;
++		case 'utility': return content.utility;
++		case 'terminal': return 'terminal';
++		default: return undefined;
++	}
++}
++
++export interface BuiltTileHeaderTitle {
++	readonly tooltip: string;
++	readonly tagsContainer?: HTMLElement;
++}
++
++/** Populate the draggable tile title handle with a segmented [machine | project] capsule and icon-first tags. */
++export function populateTileHeaderHandle(
++	doc: Document,
++	button: HTMLButtonElement,
++	tile: LayoutTile,
++	visual: TileVisualMetadata | undefined,
++	showTags: boolean
++): BuiltTileHeaderTitle {
++	const machineLabel = visual?.machineLabel ?? (tile.runtimeTarget.remoteAuthority ?? 'local');
++	const projectLabel = visual?.projectName ?? tile.runtimeTarget.label;
++	const secondary = secondaryContentLabel(tile.content);
++	const tags: readonly TileTagChip[] = showTags && visual?.tags?.length ? visual.tags : [];
++
++	const tooltipParts = [
++		`${tile.content.kind === 'file' ? basename(tile.content.resource) : tile.content.kind === 'view' ? tile.content.viewId : tile.content.kind === 'utility' ? tile.content.utility : tile.content.kind} — ${projectLabel}`,
++		`(${machineLabel}${tile.runtimeTarget.remoteAuthority ? ` · ${tile.runtimeTarget.remoteAuthority}` : ' · local'})`,
++	];
++	if (tags.length) {
++		tooltipParts.push(tags.map(t => `#${t.name}`).join(' '));
++	}
++	const tooltip = tooltipParts.join(' ');
++	button.textContent = '';
++	button.title = tooltip;
++	button.setAttribute('aria-label', tooltip);
++
++	// Segmented [machine-icon machine | project-icon/abbr project] capsule
++	const capsule = doc.createElement('span');
++	capsule.className = 'multiplexer-seg-capsule';
++
++	const machineSeg = doc.createElement('span');
++	machineSeg.className = 'multiplexer-seg-machine';
++	machineSeg.appendChild(createMachineIconNode(doc, visual?.machineIcon, visual?.machineOs));
++	const machineText = doc.createElement('span');
++	machineText.className = 'multiplexer-seg-machine-name';
++	machineText.textContent = machineLabel;
++	machineSeg.appendChild(machineText);
++	capsule.appendChild(machineSeg);
++
++	const projectSeg = doc.createElement('span');
++	projectSeg.className = 'multiplexer-seg-project';
++	const projBadgeText = visual?.projectIcon && !MATERIAL_NAME_RE.test(visual.projectIcon)
++		? visual.projectIcon
++		: (visual?.projectAbbr || projectLabel.slice(0, 2).toUpperCase());
++	const projBadge = doc.createElement('span');
++	projBadge.className = 'multiplexer-proj-badge';
++	if (visual?.projectIcon && !MATERIAL_NAME_RE.test(visual.projectIcon)) {
++		projBadge.classList.add('glyph');
++	}
++	projBadge.setAttribute('aria-hidden', 'true');
++	projBadge.textContent = projBadgeText;
++	projectSeg.appendChild(projBadge);
++
++	const projText = doc.createElement('span');
++	projText.className = 'multiplexer-seg-project-name';
++	projText.textContent = projectLabel;
++	projectSeg.appendChild(projText);
++	capsule.appendChild(projectSeg);
++
++	button.appendChild(capsule);
++
++	if (secondary) {
++		const secEl = doc.createElement('span');
++		secEl.className = 'multiplexer-tile-secondary';
++		secEl.textContent = secondary;
++		button.appendChild(secEl);
++	}
++
++	let tagsContainer: HTMLElement | undefined;
++	if (tags.length) {
++		tagsContainer = doc.createElement('span');
++		tagsContainer.className = 'multiplexer-hdr-tags';
++		for (const tag of tags) {
++			const chip = doc.createElement('span');
++			chip.className = 'multiplexer-tag-chip';
++			chip.title = `#${tag.name}`;
++			if (tag.icon && !MATERIAL_NAME_RE.test(tag.icon)) {
++				chip.classList.add('has-ico');
++				const ico = doc.createElement('span');
++				ico.className = 'multiplexer-tag-ico';
++				ico.setAttribute('aria-hidden', 'true');
++				ico.textContent = tag.icon;
++				chip.appendChild(ico);
++				const lbl = doc.createElement('span');
++				lbl.className = 'multiplexer-tag-label';
++				lbl.textContent = tag.name;
++				chip.appendChild(lbl);
++			} else {
++				const lbl = doc.createElement('span');
++				lbl.className = 'multiplexer-tag-label';
++				lbl.textContent = `#${tag.name}`;
++				chip.appendChild(lbl);
++			}
++			tagsContainer.appendChild(chip);
++		}
++		const more = doc.createElement('span');
++		more.className = 'multiplexer-tag-chip multiplexer-tag-more';
++		tagsContainer.appendChild(more);
++		button.appendChild(tagsContainer);
++	}
++
++	return { tooltip, tagsContainer };
++}
++
++/** Collapse overflowing tag chips cleanly into a single '+N' tooltip chip so pills never slice mid-word. */
++export function refitTagChips(tagsContainer: HTMLElement): void {
++	const chips = Array.from(tagsContainer.querySelectorAll<HTMLElement>('.multiplexer-tag-chip:not(.multiplexer-tag-more)'));
++	const more = tagsContainer.querySelector<HTMLElement>('.multiplexer-tag-more');
++	for (const chip of chips) { chip.classList.remove('overflow-hidden'); }
++	if (more) {
++		more.style.display = 'none';
++		more.textContent = '';
++		more.title = '';
++	}
++	const avail = tagsContainer.clientWidth - 4;
++	if (avail <= 24) {
++		for (const chip of chips) { chip.classList.add('overflow-hidden'); }
++		if (chips.length && more && avail >= 22) {
++			more.textContent = `+${chips.length}`;
++			more.title = chips.map(c => c.title || c.textContent || '').join(', ');
++			more.style.display = 'inline-flex';
++		}
++		return;
++	}
++	const gap = 3;
++	const widths = chips.map(c => Math.ceil(c.getBoundingClientRect().width));
++	const total = widths.reduce((sum, w) => sum + w, 0) + Math.max(0, chips.length - 1) * gap;
++	if (total <= avail) { return; }
++
++	const moreReserve = 28;
++	let used = 0;
++	const hidden: string[] = [];
++	for (let i = 0; i < chips.length; i++) {
++		const next = used + (i > 0 ? gap : 0) + widths[i];
++		const remaining = chips.length - 1 - i;
++		const needMore = remaining > 0 ? gap + moreReserve : 0;
++		if (next + needMore <= avail) {
++			used = next;
++		} else {
++			for (let j = i; j < chips.length; j++) {
++				chips[j].classList.add('overflow-hidden');
++				hidden.push(chips[j].title || chips[j].textContent || '');
++			}
++			break;
++		}
++	}
++	if (hidden.length && more) {
++		more.textContent = `+${hidden.length}`;
++		more.title = hidden.join(', ');
++		more.style.display = 'inline-flex';
++	}
++}
++
++export function observeHeaderTagOverflow(
++	win: Window,
++	header: HTMLElement,
++	tagsContainer: HTMLElement,
++	isDragging: () => boolean
++): IDisposable {
++	let rafId: number | undefined;
++	const run = () => {
++		rafId = undefined;
++		if (isDragging()) { return; }
++		header.classList.toggle('multiplexer-header-narrow', header.clientWidth > 0 && header.clientWidth < 430);
++		refitTagChips(tagsContainer);
++	};
++	const schedule = () => {
++		if (rafId !== undefined) { return; }
++		rafId = win.requestAnimationFrame(run);
++	};
++	schedule();
++	const ResizeObserverCtor = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
++	let observer: ResizeObserver | undefined;
++	if (ResizeObserverCtor) {
++		observer = new ResizeObserverCtor(() => schedule());
++		observer.observe(header);
++	}
++	return toDisposable(() => {
++		observer?.disconnect();
++		if (rafId !== undefined) { win.cancelAnimationFrame(rafId); rafId = undefined; }
++	});
++}
+diff --git a/src/vs/platform/multiplexer/test/common/machineTint.test.ts b/src/vs/platform/multiplexer/test/common/machineTint.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/common/machineTint.test.ts
+@@ -0,0 +1,222 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { URI } from '../../../../base/common/uri.js';
++import {
++	computeTintMixPercentages,
++	extractSshHostAlias,
++	normalizeHexColor,
++	normalizeWorkspaceLookupKey,
++	parseSyncedMachineMetadata,
++	resolveTileVisualMetadata,
++	type MachineTintConfig,
++	type SyncedMachineMetadataPayload
++} from '../../common/machineTint.js';
++
++suite('Multiplexer machine tint resolution', () => {
++	const syncedAtlas: SyncedMachineMetadataPayload = {
++		version: 1,
++		source: 'agentTrackerAtlas',
++		palette: 'Prism',
++		syncedAt: 1766160000000,
++		localMachine: 'itcupsws',
++		machines: {
++			itcupsws: { color: '#35bca5', displayName: 'itcupsws', icon: 'desktop_windows', os: 'windows' },
++			itcupsserver: { color: '#b78aed', displayName: 'itcupsserver', icon: 'dns', os: 'linux' },
++			unassigned: { displayName: 'unassigned', icon: 'laptop', os: 'linux' },
++		},
++		hostToMachine: {
++			homeserver: 'itcupsserver',
++			'192.168.0.101': 'itcupsserver',
++			unassigned: 'unassigned',
++		},
++		projectsByWorkspace: {
++			'file:///r:/dev/personal/vscodium': {
++				name: 'vscodium',
++				slug: 'vscodium',
++				abbr: 'VSC',
++				color: '#4aa3df',
++				tags: ['editor', 'electron', 'fork'],
++				tagIcons: { editor: '✏', electron: '⚡' },
++			},
++			'vscode-remote://ssh-remote+homeserver/mnt/w/agent_tracker': {
++				name: 'agent_tracker',
++				slug: 'agent-tracker',
++				icon: '🗺',
++				color: '#3fb872',
++				tags: ['atlas', 'python'],
++				tagIcons: { atlas: '🧭', python: '🐍' },
++			},
++		},
++	};
++
++	const baseConfig: MachineTintConfig = {
++		enabled: true,
++		syncSource: 'agentTrackerAtlas',
++		strength: 45,
++		showTags: true,
++		colors: {},
++	};
++
++	test('normalizes valid hex colors, none opt-out, and rejects CSS injection', () => {
++		assert.strictEqual(normalizeHexColor('#AbC'), '#aabbcc');
++		assert.strictEqual(normalizeHexColor('  #35BCA5 '), '#35bca5');
++		assert.strictEqual(normalizeHexColor('none'), 'none');
++		assert.strictEqual(normalizeHexColor(''), 'none');
++		assert.strictEqual(normalizeHexColor('red; background:url(x)'), undefined);
++		assert.strictEqual(normalizeHexColor('#12345'), undefined);
++	});
++
++	test('computes subtle graded mix percentages bounded 0..100', () => {
++		assert.deepStrictEqual(computeTintMixPercentages(45), {
++			headerActive: 11.7,
++			headerInactive: 6.8,
++			tabActive: 6.3,
++			tabInactive: 3.6,
++		});
++		assert.deepStrictEqual(computeTintMixPercentages(0), {
++			headerActive: 0,
++			headerInactive: 0,
++			tabActive: 0,
++			tabInactive: 0,
++		});
++		assert.deepStrictEqual(computeTintMixPercentages(150), {
++			headerActive: 26,
++			headerInactive: 15,
++			tabActive: 14,
++			tabInactive: 8,
++		});
++	});
++
++	test('resolves local tile from synced Atlas color and project metadata, with manual override & none opt-out', () => {
++		const tile = {
++			runtimeTarget: {
++				id: 'rt-1',
++				label: 'vscodium',
++				workspace: URI.parse('file:///R%3A/Dev/Personal/vscodium/'),
++			},
++		};
++		const syncedResult = resolveTileVisualMetadata(tile, baseConfig, syncedAtlas);
++		assert.strictEqual(syncedResult.machineKey, 'itcupsws');
++		assert.strictEqual(syncedResult.tintColor, '#35bca5');
++		assert.strictEqual(syncedResult.tintSource, 'synced');
++		assert.strictEqual(syncedResult.projectName, 'vscodium');
++		assert.strictEqual(syncedResult.projectAbbr, 'VSC');
++		assert.deepStrictEqual(syncedResult.tags, [
++			{ name: 'editor', icon: '✏' },
++			{ name: 'electron', icon: '⚡' },
++			{ name: 'fork' },
++		]);
++
++		// Canonical machine override beats generic "local"
++		const canonicalOverride = resolveTileVisualMetadata(tile, {
++			...baseConfig,
++			colors: { local: '#111111', itcupsws: '#ff00aa' },
++		}, syncedAtlas);
++		assert.strictEqual(canonicalOverride.tintColor, '#ff00aa');
++		assert.strictEqual(canonicalOverride.tintSource, 'manual');
++
++		// "none" suppresses synced tint
++		const optedOut = resolveTileVisualMetadata(tile, {
++			...baseConfig,
++			colors: { local: 'none' },
++		}, syncedAtlas);
++		assert.strictEqual(optedOut.tintColor, undefined);
++	});
++
++	test('resolves remote SSH tile with exact authority > alias > canonical machine > canonical SSH HostName precedence', () => {
++		const tile = {
++			runtimeTarget: {
++				id: 'rt-2',
++				label: 'agent_tracker',
++				workspace: URI.parse('vscode-remote://ssh-remote+homeserver/mnt/w/agent_tracker'),
++				remoteAuthority: 'ssh-remote+homeserver',
++			},
++		};
++
++		const syncedRes = resolveTileVisualMetadata(tile, baseConfig, syncedAtlas, '192.168.0.101');
++		assert.strictEqual(syncedRes.machineKey, 'itcupsserver');
++		assert.strictEqual(syncedRes.tintColor, '#b78aed');
++		assert.strictEqual(syncedRes.projectIcon, '🗺');
++
++		const byExact = resolveTileVisualMetadata(tile, {
++			...baseConfig,
++			colors: {
++				'192.168.0.101': '#111111',
++				itcupsserver: '#222222',
++				homeserver: '#333333',
++				'ssh-remote+homeserver': '#444444',
++			},
++		}, syncedAtlas, '192.168.0.101');
++		assert.strictEqual(byExact.tintColor, '#444444');
++
++		const byAlias = resolveTileVisualMetadata(tile, {
++			...baseConfig,
++			colors: { itcupsserver: '#222222', homeserver: '#333333' },
++		}, syncedAtlas, '192.168.0.101');
++		assert.strictEqual(byAlias.tintColor, '#333333');
++
++		const byCanonical = resolveTileVisualMetadata(tile, {
++			...baseConfig,
++			colors: { '192.168.0.101': '#111111', itcupsserver: '#222222' },
++		}, syncedAtlas, '192.168.0.101');
++		assert.strictEqual(byCanonical.tintColor, '#222222');
++
++		const byHostName = resolveTileVisualMetadata(tile, {
++			...baseConfig,
++			colors: { '192.168.0.101': '#111111' },
++		}, syncedAtlas, '192.168.0.101');
++		assert.strictEqual(byHostName.tintColor, '#111111');
++	});
++
++	test('leaves Atlas-unassigned machines untinted and prevents stale syncSource color bleed', () => {
++		const unassignedTile = {
++			runtimeTarget: {
++				id: 'rt-3',
++				label: 'misc',
++				workspace: URI.parse('vscode-remote://ssh-remote+unassigned/home/dev/misc'),
++				remoteAuthority: 'ssh-remote+unassigned',
++			},
++		};
++		const res = resolveTileVisualMetadata(unassignedTile, baseConfig, syncedAtlas);
++		assert.strictEqual(res.machineKey, 'unassigned');
++		assert.strictEqual(res.tintColor, undefined);
++
++		// Switching syncSource to projectHub does not bleed cached agentTrackerAtlas colors
++		const switched = resolveTileVisualMetadata({
++			runtimeTarget: {
++				id: 'rt-1',
++				label: 'vscodium',
++				workspace: URI.file('R:/Dev/Personal/vscodium'),
++			},
++		}, { ...baseConfig, syncSource: 'projectHub' }, syncedAtlas);
++		assert.strictEqual(switched.tintColor, undefined);
++		assert.strictEqual(switched.projectName, 'vscodium');
++	});
++
++	test('extracts SSH host alias from plain and hex-JSON encoded authorities and normalizes workspace keys', () => {
++		assert.strictEqual(extractSshHostAlias('ssh-remote+user@homeserver'), 'homeserver');
++		const encoded = Buffer.from(JSON.stringify({ hostName: 'gpu-box' }), 'utf8').toString('hex');
++		assert.strictEqual(extractSshHostAlias(`ssh-remote+${encoded}`), 'gpu-box');
++		assert.strictEqual(
++			normalizeWorkspaceLookupKey(URI.parse('file:///R%3A/Dev/Personal/vscodium/')),
++			'file:///r:/dev/personal/vscodium'
++		);
++	});
++
++	test('parseSyncedMachineMetadata sanitizes valid payloads and rejects invalid versions/sources', () => {
++		const parsed = parseSyncedMachineMetadata({
++			...syncedAtlas,
++			machines: {
++				ws: { color: '#35BCA5', icon: 'data:image/png;base64,abc', displayName: 'Workstation' },
++			},
++		});
++		assert.strictEqual(parsed.machines.ws.color, '#35bca5');
++		assert.strictEqual(parsed.machines.ws.icon, undefined);
++		assert.throws(() => parseSyncedMachineMetadata({ version: 2, source: 'projectHub' }));
++		assert.throws(() => parseSyncedMachineMetadata({ version: 1, source: 'unknown' }));
++	});
++});
+diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerMachineMetadataStore.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerMachineMetadataStore.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerMachineMetadataStore.test.ts
+@@ -0,0 +1,50 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import type { IStateService } from '../../../state/node/state.js';
++import { MultiplexerMachineMetadataStore } from '../../electron-main/multiplexerMachineMetadataStore.js';
++
++function createMemoryState(): { service: IStateService; items: Map<string, unknown> } {
++	const items = new Map<string, unknown>();
++	const service = {
++		getItem: <T>(key: string, defaultValue?: T) => (items.has(key) ? items.get(key) as T : defaultValue),
++		setItem: (key: string, data?: object | string | number | boolean) => { items.set(key, data); },
++		removeItem: (key: string) => { items.delete(key); }
++	} as unknown as IStateService;
++	return { service, items };
++}
++
++suite('MultiplexerMachineMetadataStore', () => {
++	test('round-trips validated synced metadata and recovers safely from corrupt state', () => {
++		const { service, items } = createMemoryState();
++		const store = new MultiplexerMachineMetadataStore(service);
++
++		assert.strictEqual(store.read(), undefined);
++
++		const saved = store.write({
++			version: 1,
++			source: 'agentTrackerAtlas',
++			palette: 'Prism',
++			syncedAt: 1766160000000,
++			localMachine: 'itcupsws',
++			machines: { itcupsws: { color: '#35BCA5', icon: 'desktop_windows' } },
++			hostToMachine: { HomeServer: 'itcupsserver' },
++			projectsByWorkspace: {},
++		});
++		assert.strictEqual(saved.machines.itcupsws.color, '#35bca5');
++		assert.strictEqual(saved.hostToMachine.homeserver, 'itcupsserver');
++
++		const restored = store.read();
++		assert.deepStrictEqual(restored, saved);
++
++		// Corrupt persisted state does not throw on boot
++		items.set('multiplexer.syncedMachineMetadata.v1', { version: 99, bad: true });
++		assert.strictEqual(store.read(), undefined);
++
++		store.clear();
++		assert.strictEqual(items.has('multiplexer.syncedMachineMetadata.v1'), false);
++	});
++});
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/machineCapsule.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/machineCapsule.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/workbench/electron-browser/multiplexer/test/machineCapsule.test.ts
+@@ -0,0 +1,90 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { URI } from '../../../../base/common/uri.js';
++import { mainWindow } from '../../../../base/browser/window.js';
++import { populateTileHeaderHandle, refitTagChips } from '../machineCapsule.js';
++import type { LayoutTile } from '../../../../platform/multiplexer/common/multiplexerLayout.js';
++
++suite('Multiplexer machineCapsule renderer', () => {
++	const tile: LayoutTile = {
++		id: 'tile-1',
++		content: { kind: 'project' },
++		runtimeTarget: {
++			id: 'rt-1',
++			label: 'vscodium',
++			workspace: URI.file('R:/Dev/Personal/vscodium'),
++		},
++	};
++
++	test('renders segmented machine|project capsule safely with textContent and curated SVG icons', () => {
++		const button = mainWindow.document.createElement('button');
++		const built = populateTileHeaderHandle(mainWindow.document, button, tile, {
++			machineKey: 'itcupsws',
++			machineLabel: '<img src=x onerror=1>',
++			machineIcon: 'desktop_windows',
++			machineOs: 'windows',
++			tintColor: '#35bca5',
++			tintSource: 'synced',
++			projectName: '<b>vscodium</b>',
++			projectAbbr: 'VSC',
++			projectColor: '#4aa3df',
++			tags: [
++				{ name: 'editor', icon: '✏' },
++				{ name: 'fork' },
++			],
++		}, true);
++
++		assert.strictEqual(button.querySelector('img'), null);
++		assert.strictEqual(button.querySelector('b'), null);
++		assert.strictEqual(button.querySelector('.multiplexer-seg-machine-name')?.textContent, '<img src=x onerror=1>');
++		assert.strictEqual(button.querySelector('.multiplexer-seg-project-name')?.textContent, '<b>vscodium</b>');
++		assert.ok(button.querySelector('svg.multiplexer-machine-ico'));
++
++		const chips = button.querySelectorAll('.multiplexer-tag-chip:not(.multiplexer-tag-more)');
++		assert.strictEqual(chips.length, 2);
++		assert.strictEqual(chips[0].classList.contains('has-ico'), true);
++		assert.strictEqual(chips[1].classList.contains('has-ico'), false);
++		assert.strictEqual(chips[1].textContent, '#fork');
++		assert.ok(built.tagsContainer);
++	});
++
++	test('hides tags when showTags is false and renders clean fallback when visual metadata is absent', () => {
++		const button = mainWindow.document.createElement('button');
++		const built = populateTileHeaderHandle(mainWindow.document, button, tile, undefined, false);
++		assert.strictEqual(built.tagsContainer, undefined);
++		assert.strictEqual(button.querySelector('.multiplexer-seg-machine-name')?.textContent, 'local');
++		assert.strictEqual(button.querySelector('.multiplexer-seg-project-name')?.textContent, 'vscodium');
++		assert.strictEqual(button.querySelector('.multiplexer-proj-badge')?.textContent, 'VS');
++	});
++
++	test('refitTagChips collapses overflowing tags into +N chip without blanking icon-less tags', () => {
++		const container = mainWindow.document.createElement('div');
++		const button = mainWindow.document.createElement('button');
++		const built = populateTileHeaderHandle(mainWindow.document, button, tile, {
++			machineLabel: 'itcupsws',
++			projectName: 'vscodium',
++			tags: [
++				{ name: 'editor', icon: '✏' },
++				{ name: 'electron', icon: '⚡' },
++				{ name: 'fork' },
++			],
++		}, true);
++		container.appendChild(button);
++		const tagsEl = built.tagsContainer!;
++		Object.defineProperty(tagsEl, 'clientWidth', { value: 95, configurable: true });
++		const chips = Array.from(tagsEl.querySelectorAll<HTMLElement>('.multiplexer-tag-chip:not(.multiplexer-tag-more)'));
++		for (const chip of chips) {
++			chip.getBoundingClientRect = () => ({ width: 52, height: 18, top: 0, left: 0, right: 52, bottom: 18, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
++		}
++		refitTagChips(tagsEl);
++		const hidden = chips.filter(c => c.classList.contains('overflow-hidden'));
++		const more = tagsEl.querySelector<HTMLElement>('.multiplexer-tag-more')!;
++		assert.strictEqual(hidden.length, 2);
++		assert.strictEqual(more.textContent, '+2');
++		assert.strictEqual(more.style.display, 'inline-flex');
 +	});
 +});
