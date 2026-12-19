@@ -3411,11 +3411,12 @@ index 75f9238fd75..3650785c4ad 100644
  	get containers(): Iterable<HTMLElement> {
  		const containers: HTMLElement[] = [];
  		for (const { window } of getWindows()) {
-@@ -1656,7 +1662,23 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1656,7 +1662,24 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  		this.bannerPartView = bannerPart;
  		this.sideBarPartView = sideBar;
  		this.activityBarPartView = activityBar;
 -		this.editorPartView = editorPart;
++		const editorPartViewBase: ISerializableView = editorPart;
 +		this.editorPartView = {
 +			get element() { return editorPart.element; },
 +			get minimumWidth() { return editorPart.minimumWidth; },
@@ -3423,8 +3424,8 @@ index 75f9238fd75..3650785c4ad 100644
 +			get minimumHeight() { return editorPart.minimumHeight; },
 +			get maximumHeight() { return editorPart.maximumHeight; },
 +			get onDidChange() { return editorPart.onDidChange; },
-+			get priority() { return editorPart.priority; },
-+			get snap() { return editorPart.snap; },
++			get priority() { return editorPartViewBase.priority; },
++			get snap() { return editorPartViewBase.snap; },
 +			layout: (width: number, height: number, top: number, left: number) => {
 +				if (this.editorTileBounds && !this.applyingEditorTileBounds) {
 +					return;
