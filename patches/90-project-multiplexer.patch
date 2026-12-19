@@ -3611,7 +3611,7 @@ index 0cb56b53506..dde93a48a5d 100644
  						group.pinEditor(editorToKeep);
  					}
 diff --git a/src/vs/workbench/browser/parts/editor/editorGroupView.ts b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
-index aab0b350bd1..25c9d0a01bb 100644
+index aab0b350bd1..26b053e065a 100644
 --- a/src/vs/workbench/browser/parts/editor/editorGroupView.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
 @@ -24,7 +24,7 @@ import { IEditorProgressService } from '../../../../platform/progress/common/pro
@@ -3623,17 +3623,18 @@ index aab0b350bd1..25c9d0a01bb 100644
  import { ITelemetryData, ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
  import { DeferredPromise, Promises, RunOnceWorker } from '../../../../base/common/async.js';
  import { EventType as TouchEventType, GestureEvent } from '../../../../base/browser/touch.js';
-@@ -60,6 +60,9 @@ import { IEditorResolverService } from '../../../services/editor/common/editorRe
+@@ -60,6 +60,10 @@ import { IEditorResolverService } from '../../../services/editor/common/editorRe
  import { IHostService } from '../../../services/host/browser/host.js';
  import { DiffEditorInput } from '../../../common/editor/diffEditorInput.js';
  import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
 +import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
++import { ProjectAreaEditor } from '../../../contrib/projectArea/browser/projectAreaEditor.js';
 +import { ProjectAreaEditorInput } from '../../../contrib/projectArea/common/projectAreaEditorInput.js';
 +import { PROJECT_AREA_ENABLED_STORAGE_KEY } from '../../../contrib/projectArea/common/projectArea.js';
  
  export class EditorGroupView extends Themable implements IEditorGroupView {
  
-@@ -146,6 +149,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -146,6 +150,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	private readonly disposedEditorsWorker = this._register(new RunOnceWorker<EditorInput>(editors => this.handleDisposedEditors(editors), 0));
  
  	private readonly mapEditorToPendingConfirmation = new Map<EditorInput, Promise<boolean>>();
@@ -3641,7 +3642,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  
  	private readonly containerToolBarMenuDisposable = this._register(new MutableDisposable());
  
-@@ -175,7 +179,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -175,7 +180,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		@IHostService private readonly hostService: IHostService,
  		@IDialogService private readonly dialogService: IDialogService,
  		@IFileService private readonly fileService: IFileService,
@@ -3651,7 +3652,55 @@ index aab0b350bd1..25c9d0a01bb 100644
  	) {
  		super(themeService);
  
-@@ -690,6 +695,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -287,13 +293,26 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+ 		const groupActiveEditorIsSideBySideEditorContext = this.editorPartsView.bind(SideBySideEditorActiveContext, this);
+ 
+ 		const activeEditorListener = this._register(new MutableDisposable());
++		const activeProjectAreaPaneListener = this._register(new MutableDisposable());
+ 
+ 		const observeActiveEditor = () => {
+ 			activeEditorListener.clear();
++			activeProjectAreaPaneListener.clear();
+ 
+ 			this.scopedContextKeyService.bufferChangeEvents(() => {
+-				const activeEditor = this.activeEditor;
+-				const activeEditorPane = this.activeEditorPane;
++				const rawActiveEditor = this.activeEditor;
++				const rawActiveEditorPane = this.activeEditorPane;
++				if (rawActiveEditorPane instanceof ProjectAreaEditor) {
++					activeProjectAreaPaneListener.value = rawActiveEditorPane.onDidChangeActiveChildPane(() => {
++						if (this.activeEditor instanceof ProjectAreaEditorInput) {
++							this._onDidActiveEditorChange.fire({ editor: this.activeEditor, isExplicit: true });
++						} else {
++							observeActiveEditor();
++						}
++					});
++				}
++				const activeEditor = rawActiveEditor instanceof ProjectAreaEditorInput ? rawActiveEditor.activeChild ?? null : rawActiveEditor;
++				const activeEditorPane = rawActiveEditorPane instanceof ProjectAreaEditor ? rawActiveEditorPane.activeChildPane ?? rawActiveEditorPane : rawActiveEditorPane;
+ 
+ 				this.resourceContext.set(EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY }));
+ 
+@@ -317,12 +336,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+ 
+ 				if (activeEditorPane) {
+ 					groupActiveEditorContext.set(activeEditorPane.getId());
+-					groupActiveEditorCanRevert.set(!activeEditorPane.input.hasCapability(EditorInputCapabilities.Untitled));
+-					groupActiveEditorIsReadonly.set(!!activeEditorPane.input.isReadonly());
++					const paneInput = activeEditor ?? activeEditorPane.input;
++					groupActiveEditorCanRevert.set(!paneInput.hasCapability(EditorInputCapabilities.Untitled));
++					groupActiveEditorIsReadonly.set(!!paneInput.isReadonly());
+ 
+-					const primaryEditorResource = EditorResourceAccessor.getOriginalUri(activeEditorPane.input, { supportSideBySide: SideBySideEditor.PRIMARY });
+-					const secondaryEditorResource = EditorResourceAccessor.getOriginalUri(activeEditorPane.input, { supportSideBySide: SideBySideEditor.SECONDARY });
+-					groupActiveCompareEditorCanSwap.set(activeEditorPane.input instanceof DiffEditorInput && !activeEditorPane.input.original.isReadonly() && !!primaryEditorResource && (this.fileService.hasProvider(primaryEditorResource) || primaryEditorResource.scheme === Schemas.untitled) && !!secondaryEditorResource && (this.fileService.hasProvider(secondaryEditorResource) || secondaryEditorResource.scheme === Schemas.untitled));
++					const primaryEditorResource = EditorResourceAccessor.getOriginalUri(paneInput, { supportSideBySide: SideBySideEditor.PRIMARY });
++					const secondaryEditorResource = EditorResourceAccessor.getOriginalUri(paneInput, { supportSideBySide: SideBySideEditor.SECONDARY });
++					groupActiveCompareEditorCanSwap.set(paneInput instanceof DiffEditorInput && !paneInput.original.isReadonly() && !!primaryEditorResource && (this.fileService.hasProvider(primaryEditorResource) || primaryEditorResource.scheme === Schemas.untitled) && !!secondaryEditorResource && (this.fileService.hasProvider(secondaryEditorResource) || secondaryEditorResource.scheme === Schemas.untitled));
+ 					groupActiveEditorCanToggleReadonly.set(!!primaryEditorResource && this.fileService.hasProvider(primaryEditorResource) && !this.fileService.hasCapability(primaryEditorResource, FileSystemProviderCapabilities.Readonly));
+ 
+ 					const activePaneDiffEditor = activeEditorPane?.getId() === TEXT_DIFF_EDITOR_ID;
+@@ -690,6 +710,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  		// Handle event
  		const editorsToClose: EditorInput[] = [editor];
@@ -3659,7 +3708,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  
  		// Include both sides of side by side editors when being closed
  		if (editor instanceof SideBySideEditorInput) {
-@@ -715,6 +721,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -715,6 +736,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	private canDispose(editor: EditorInput): boolean {
  		for (const groupView of this.editorPartsView.groups) {
@@ -3669,7 +3718,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  			if (groupView instanceof EditorGroupView && groupView.model.contains(editor, {
  				strictEquals: true,						// only if this input is not shared across editor groups
  				supportSideBySide: SideBySideEditor.ANY // include any side of an opened side by side editor
-@@ -946,7 +955,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -946,7 +970,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	get titleHeight(): IEditorGroupTitleHeight {
@@ -3678,7 +3727,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  	}
  
  	notifyIndexChanged(newIndex: number): void {
-@@ -1031,6 +1040,10 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1031,6 +1055,10 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	isPinned(editorOrIndex: EditorInput | number): boolean {
@@ -3689,7 +3738,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  		return this.model.isPinned(editorOrIndex);
  	}
  
-@@ -1062,7 +1075,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1062,7 +1090,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	contains(candidate: EditorInput | IUntypedEditorInput, options?: IMatchEditorOptions): boolean {
@@ -3698,7 +3747,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  	}
  
  	getEditors(order: EditorsOrder, options?: { excludeSticky?: boolean }): EditorInput[] {
-@@ -1071,7 +1084,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1071,7 +1099,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	findEditors(resource: URI, options?: IFindEditorOptions): EditorInput[] {
  		const canonicalResource = this.uriIdentityService.asCanonicalUri(resource);
@@ -3707,7 +3756,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  			if (editor.resource && isEqual(editor.resource, canonicalResource)) {
  				return true;
  			}
-@@ -1126,6 +1139,11 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1126,6 +1154,11 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	pinEditor(candidate: EditorInput | undefined = this.activeEditor || undefined): void {
@@ -3719,10 +3768,16 @@ index aab0b350bd1..25c9d0a01bb 100644
  		if (candidate && !this.model.isPinned(candidate)) {
  
  			// Update model
-@@ -1187,6 +1205,15 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1187,6 +1220,21 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		});
  	}
  
++	private shouldRouteToProjectArea(): boolean {
++		return !getWindow(this.element).document.body.dataset.workingAreaSurface
++			&& !this.element.closest('.modal-editor-part')
++			&& this.storageService.getBoolean(PROJECT_AREA_ENABLED_STORAGE_KEY, StorageScope.WORKSPACE, false);
++	}
++
 +	private attachProjectAreaChild(area: ProjectAreaEditorInput, editor: EditorInput, options?: IEditorOptions): void {
 +		if (editor.typeId === 'workbench.editors.terminal') {
 +			area.setTerminalInput(editor);
@@ -3735,11 +3790,11 @@ index aab0b350bd1..25c9d0a01bb 100644
  	private async doOpenEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined> {
  
  		// Guard against invalid editors. Disposed editors
-@@ -1196,6 +1223,33 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1196,6 +1244,43 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			return;
  		}
  
-+		if (!(editor instanceof ProjectAreaEditorInput) && !getWindow(this.element).document.body.dataset.workingAreaSurface && this.storageService.getBoolean(PROJECT_AREA_ENABLED_STORAGE_KEY, StorageScope.WORKSPACE, false)) {
++		if (!(editor instanceof ProjectAreaEditorInput) && this.shouldRouteToProjectArea()) {
 +			const area = this.model.getEditors(EditorsOrder.SEQUENTIAL).find((candidate): candidate is ProjectAreaEditorInput => candidate instanceof ProjectAreaEditorInput) ?? this.instantiationService.createInstance(ProjectAreaEditorInput);
 +			const previous = this.model.getEditors(EditorsOrder.SEQUENTIAL).filter(candidate => candidate !== area);
 +			for (const child of previous) { this.attachProjectAreaChild(area, child, { inactive: true, pinned: this.model.isPinned(child) }); }
@@ -3754,6 +3809,8 @@ index aab0b350bd1..25c9d0a01bb 100644
 +		if (editor instanceof ProjectAreaEditorInput && !this.projectAreas.has(editor)) {
 +			const area = editor;
 +			let previous = [...area.editors];
++			let previousActiveChild = area.activeChild;
++			let previousUtility = area.activeUtility;
 +			const listeners = new DisposableStore();
 +			this.projectAreas.set(area, listeners);
 +			listeners.add(area.onDidChangeState(() => {
@@ -3762,6 +3819,14 @@ index aab0b350bd1..25c9d0a01bb 100644
 +				for (const child of removed) {
 +					if (!child.isDirty() && this.canDispose(child)) { child.dispose(); }
 +				}
++				if (this.activeEditor === area && (area.activeChild !== previousActiveChild || area.activeUtility !== previousUtility)) {
++					previousActiveChild = area.activeChild;
++					previousUtility = area.activeUtility;
++					this._onDidActiveEditorChange.fire({ editor: area, isExplicit: true });
++				} else {
++					previousActiveChild = area.activeChild;
++					previousUtility = area.activeUtility;
++				}
 +			}));
 +			listeners.add(area.onWillDispose(() => this.projectAreas.deleteAndDispose(area)));
 +		}
@@ -3769,7 +3834,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  		// Fire the event letting everyone know we are about to open an editor
  		this._onWillOpenEditor.fire({ editor, groupId: this.id });
  
-@@ -1282,7 +1336,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1282,7 +1367,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			this.groupsView.restoreGroup(this);
  		}
  
@@ -3778,11 +3843,11 @@ index aab0b350bd1..25c9d0a01bb 100644
  	}
  
  	private doShowEditor(editor: EditorInput, context: { active: boolean; isNew: boolean }, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined> {
-@@ -1335,6 +1389,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1335,6 +1420,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	async openEditors(editors: { editor: EditorInput; options?: IEditorOptions }[]): Promise<IEditorPane | undefined> {
  
-+		if (!getWindow(this.element).document.body.dataset.workingAreaSurface && this.storageService.getBoolean(PROJECT_AREA_ENABLED_STORAGE_KEY, StorageScope.WORKSPACE, false) && !editors.some(({ editor }) => editor instanceof ProjectAreaEditorInput)) {
++		if (this.shouldRouteToProjectArea() && !editors.some(({ editor }) => editor instanceof ProjectAreaEditorInput)) {
 +			for (let index = 0; index < editors.length; index++) {
 +				const { editor, options } = editors[index];
 +				await this.doOpenEditor(editor, { ...options, inactive: index > 0 || options?.inactive, pinned: index > 0 ? true : options?.pinned });
@@ -3792,7 +3857,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  		// Guard against invalid editors. Disposed editors
  		// should never open because they emit no events
  		// e.g. to indicate dirty changes.
-@@ -1555,8 +1616,16 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1555,8 +1647,16 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	//#region closeEditor()
  
@@ -3811,7 +3876,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  	}
  
  	private async doCloseEditorWithConfirmationHandling(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean> {
-@@ -1903,6 +1972,29 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1903,6 +2003,29 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			return true;
  		}
  
@@ -3841,7 +3906,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  		const editors = this.doGetEditorsToClose(args).filter(editor => options?.force || !editor.hasCapability(EditorInputCapabilities.CannotClose));
  		if (!editors.length) {
  			return true;
-@@ -2047,6 +2139,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -2047,6 +2170,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	async replaceEditors(editors: EditorReplacement[]): Promise<void> {
  
@@ -3856,7 +3921,7 @@ index aab0b350bd1..25c9d0a01bb 100644
  		// Extract active vs. inactive replacements
  		let activeReplacement: EditorReplacement | undefined;
  		const inactiveReplacements: EditorReplacement[] = [];
-@@ -2238,7 +2338,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -2238,7 +2369,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		this.titleContainer.style.setProperty('--title-border-bottom-width', `${contentWidth}px`);
  
  		// Keep tabs full-width while the header and editor pane follow the content inset.
@@ -5811,18 +5876,19 @@ index ca3be11a7f0..f8e96ddf363 100644
  		await extensionService.whenInstalledExtensionsRegistered();
  
 diff --git a/src/vs/workbench/services/editor/browser/editorService.ts b/src/vs/workbench/services/editor/browser/editorService.ts
-index 5d5da924731..2814bd8eb9a 100644
+index 5d5da924731..19c174a64a0 100644
 --- a/src/vs/workbench/services/editor/browser/editorService.ts
 +++ b/src/vs/workbench/services/editor/browser/editorService.ts
-@@ -36,6 +36,7 @@ import { findGroup } from '../common/editorGroupFinder.js';
+@@ -36,6 +36,8 @@ import { findGroup } from '../common/editorGroupFinder.js';
  import { ITextEditorService } from '../../textfile/common/textEditorService.js';
  import { SyncDescriptor } from '../../../../platform/instantiation/common/descriptors.js';
  
++import { ProjectAreaEditor } from '../../../contrib/projectArea/browser/projectAreaEditor.js';
 +import { ProjectAreaEditorInput } from '../../../contrib/projectArea/common/projectAreaEditorInput.js';
  export class EditorService extends Disposable implements EditorServiceImpl {
  
  	declare readonly _serviceBrand: undefined;
-@@ -168,6 +169,19 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -168,6 +170,19 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  	private registerGroupListeners(group: IEditorGroupView): void {
  		const groupDisposables = new DisposableStore();
  
@@ -5842,7 +5908,21 @@ index 5d5da924731..2814bd8eb9a 100644
  		groupDisposables.add(group.onDidModelChange(e => {
  			this._onDidEditorsChange.fire({ groupId: group.id, event: e });
  		}));
-@@ -452,7 +466,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -419,8 +434,12 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+ 
+ 	private readonly editorsObserver: EditorsObserver;
+ 
++	private unwrapProjectAreaPane(pane: IVisibleEditorPane | undefined): IVisibleEditorPane | undefined {
++		return pane instanceof ProjectAreaEditor ? pane.activeChildPane ?? pane : pane;
++	}
++
+ 	get activeEditorPane(): IVisibleEditorPane | undefined {
+-		return this.editorGroupsContainer.activeGroup?.activeEditorPane;
++		return this.unwrapProjectAreaPane(this.editorGroupsContainer.activeGroup?.activeEditorPane);
+ 	}
+ 
+ 	get activeTextEditorControl(): ICodeEditor | IDiffEditor | undefined {
+@@ -452,7 +471,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  	}
  
  	get count(): number {
@@ -5851,7 +5931,7 @@ index 5d5da924731..2814bd8eb9a 100644
  	}
  
  	get editors(): EditorInput[] {
-@@ -465,17 +479,17 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -465,17 +484,17 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  			// MRU
  			case EditorsOrder.MOST_RECENTLY_ACTIVE:
  				if (options?.excludeSticky) {
@@ -5872,7 +5952,7 @@ index 5d5da924731..2814bd8eb9a 100644
  				}
  
  				return editors;
-@@ -483,10 +497,15 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -483,14 +502,19 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  		}
  	}
  
@@ -5889,7 +5969,17 @@ index 5d5da924731..2814bd8eb9a 100644
  	}
  
  	get visibleEditorPanes(): IVisibleEditorPane[] {
-@@ -523,7 +542,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+-		return coalesce(this.editorGroupsContainer.groups.map(group => group.activeEditorPane));
++		return coalesce(this.editorGroupsContainer.groups.map(group => this.unwrapProjectAreaPane(group.activeEditorPane)));
+ 	}
+ 
+ 	get visibleTextEditorControls(): Array<ICodeEditor | IDiffEditor> {
+@@ -519,11 +543,11 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+ 	}
+ 
+ 	getVisibleTextEditorControls(order: EditorsOrder): readonly (ICodeEditor | IDiffEditor)[] {
+-		return this.doGetVisibleTextEditorControls(coalesce(this.editorGroupsContainer.getGroups(order === EditorsOrder.SEQUENTIAL ? GroupsOrder.GRID_APPEARANCE : GroupsOrder.MOST_RECENTLY_ACTIVE).map(group => group.activeEditorPane)));
++		return this.doGetVisibleTextEditorControls(coalesce(this.editorGroupsContainer.getGroups(order === EditorsOrder.SEQUENTIAL ? GroupsOrder.GRID_APPEARANCE : GroupsOrder.MOST_RECENTLY_ACTIVE).map(group => this.unwrapProjectAreaPane(group.activeEditorPane))));
  	}
  
  	get visibleEditors(): EditorInput[] {
@@ -5898,7 +5988,7 @@ index 5d5da924731..2814bd8eb9a 100644
  	}
  
  	//#endregion
-@@ -768,16 +787,13 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -768,16 +792,13 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  	//#region isOpened() / isVisible()
  
  	isOpened(editor: IResourceEditorInputIdentifier): boolean {
@@ -5918,7 +6008,7 @@ index 5d5da924731..2814bd8eb9a 100644
  				return true;
  			}
  		}
-@@ -841,7 +857,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -841,7 +862,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  		// editor on the secondary side of a side by side editor, because
  		// the editor observer provides fast lookups only for primary
  		// editors.
@@ -5927,7 +6017,7 @@ index 5d5da924731..2814bd8eb9a 100644
  			if (!this.editorsObserver.hasEditors(resource)) {
  				if (URI.isUri(arg1) || isUndefined(arg2)) {
  					return [];
-@@ -964,6 +980,12 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -964,6 +985,12 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  	//#endregion
  
  	//#region save/revert
@@ -5940,7 +6030,7 @@ index 5d5da924731..2814bd8eb9a 100644
  
  	async save(editors: IEditorIdentifier | IEditorIdentifier[], options?: ISaveEditorsOptions): Promise<ISaveEditorsResult> {
  
-@@ -1004,7 +1026,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -1004,7 +1031,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  			}
  
  			// Save
@@ -5949,7 +6039,7 @@ index 5d5da924731..2814bd8eb9a 100644
  		}));
  
  		// Editors to save sequentially
-@@ -1022,7 +1044,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
+@@ -1022,7 +1049,7 @@ export class EditorService extends Disposable implements EditorServiceImpl {
  				viewState: editorPane?.getViewState()
  			};
  
@@ -13454,31 +13544,37 @@ index 00000000000..73f7f379cee
 +});
 diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
 new file mode 100644
-index 00000000000..bf102b91d37
+index 00000000000..cc70db92b74
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
-@@ -0,0 +1,373 @@
+@@ -0,0 +1,441 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
 +import './media/projectArea.css';
-+import { $, addDisposableListener, Dimension } from '../../../../base/browser/dom.js';
++import { $, addDisposableListener, Dimension, IDomPosition } from '../../../../base/browser/dom.js';
++import { IBoundarySashes } from '../../../../base/browser/ui/sash/sash.js';
 +import { Sequencer } from '../../../../base/common/async.js';
 +import { CancellationToken, CancellationTokenSource } from '../../../../base/common/cancellation.js';
++import { isCancellationError } from '../../../../base/common/errors.js';
++import { Emitter, Event as BaseEvent } from '../../../../base/common/event.js';
 +import { DisposableStore } from '../../../../base/common/lifecycle.js';
 +import { localize } from '../../../../nls.js';
 +import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 +import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
++import { ILogService } from '../../../../platform/log/common/log.js';
 +import { INotificationService } from '../../../../platform/notification/common/notification.js';
 +import { Registry } from '../../../../platform/registry/common/platform.js';
 +import { IStorageService } from '../../../../platform/storage/common/storage.js';
 +import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
 +import { IThemeService } from '../../../../platform/theme/common/themeService.js';
++import { IWorkspaceTrustManagementService } from '../../../../platform/workspace/common/workspaceTrust.js';
 +import { IEditorPaneRegistry } from '../../../browser/editor.js';
 +import { EditorPane } from '../../../browser/parts/editor/editorPane.js';
-+import { EditorExtensions, IEditorControl, IEditorOpenContext } from '../../../common/editor.js';
++import { ErrorPlaceholderEditor, IErrorEditorPlaceholderOptions, WorkspaceTrustRequiredPlaceholderEditor } from '../../../browser/parts/editor/editorPlaceholder.js';
++import { EditorExtensions, EditorInputCapabilities, IEditorControl, IEditorOpenContext, IVisibleEditorPane } from '../../../common/editor.js';
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
 +import { ProjectAreaEditorInput, ProjectAreaUtility } from '../common/projectAreaEditorInput.js';
@@ -13517,9 +13613,15 @@ index 00000000000..bf102b91d37
 +	private body!: HTMLElement;
 +	private empty!: HTMLElement;
 +	private dimension = new Dimension(0, 0);
++	private position: IDomPosition | undefined;
++	private boundarySashes: IBoundarySashes | undefined;
 +	private context: IEditorOpenContext = Object.create(null);
 +	private dragging: EditorInput | undefined;
 +	private activePane: EditorPane | undefined;
++	private readonly _onDidChangeActiveChildPane = this._register(new Emitter<void>());
++	readonly onDidChangeActiveChildPane: BaseEvent<void> = this._onDidChangeActiveChildPane.event;
++	private readonly _onDidChangeChildSizeConstraints = this._register(new Emitter<{ width: number; height: number } | undefined>());
++	override readonly onDidChangeSizeConstraints: BaseEvent<{ width: number; height: number } | undefined> = this._onDidChangeChildSizeConstraints.event;
 +	private readonly restoredStates = new Map<EditorInput, object>();
 +	private tabSequence = 0;
 +	private utilityCommandFocus = false;
@@ -13530,9 +13632,15 @@ index 00000000000..bf102b91d37
 +		@IThemeService themeService: IThemeService,
 +		@IStorageService storageService: IStorageService,
 +		@IInstantiationService private readonly instantiationService: IInstantiationService,
-+		@INotificationService private readonly notificationService: INotificationService
++		@INotificationService private readonly notificationService: INotificationService,
++		@IWorkspaceTrustManagementService private readonly workspaceTrustService: IWorkspaceTrustManagementService,
++		@ILogService private readonly logService: ILogService
 +	) {
 +		super(ProjectAreaEditor.ID, group, telemetryService, themeService, storageService);
++	}
++
++	get activeChildPane(): IVisibleEditorPane | undefined {
++		return this.activePane?.input ? this.activePane as IVisibleEditorPane : undefined;
 +	}
 +
 +	protected createEditor(parent: HTMLElement): void {
@@ -13700,27 +13808,62 @@ index 00000000000..bf102b91d37
 +		let pane: EditorPane | undefined;
 +		if (utility === 'files' && input.activeFile) {
 +			const child = input.activeFile;
++			const descriptor = child.hasCapability(EditorInputCapabilities.RequiresTrust) && !this.workspaceTrustService.isWorkspaceTrusted()
++				? WorkspaceTrustRequiredPlaceholderEditor.DESCRIPTOR
++				: Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).getEditorPane(child);
++			if (!descriptor || descriptor.typeId === ProjectAreaEditor.ID) { throw new Error(`Cannot embed editor ${child.typeId}`); }
 +			let host = this.children.get(child);
++			if (host && !descriptor.describes(host.pane) && !(host.pane instanceof ErrorPlaceholderEditor)) {
++				host.pane.setVisible(false);
++				host.pane.clearInput();
++				host.disposables.dispose();
++				host.container.remove();
++				this.children.delete(child);
++				host = undefined;
++			}
 +			if (!host) {
-+				const descriptor = Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).getEditorPane(child);
-+				if (!descriptor || descriptor.typeId === ProjectAreaEditor.ID) { throw new Error(`Cannot embed editor ${child.typeId}`); }
 +				const container = this.body.appendChild($('.project-area-child.editor-instance'));
 +				const disposables = new DisposableStore();
++				const bindChildPane = (childPane: EditorPane): void => {
++					childPane.create(container);
++					if (this.boundarySashes) { childPane.setBoundarySashes(this.boundarySashes); }
++					disposables.add(childPane.onDidChangeControl(() => { if (this.activePane === childPane) { this._onDidChangeControl.fire(); } }));
++					disposables.add(childPane.onDidFocus(() => { if (this.activePane === childPane) { this._onDidFocus?.fire(); } }));
++					disposables.add(childPane.onDidChangeSizeConstraints(e => { if (this.activePane === childPane) { this._onDidChangeChildSizeConstraints.fire(e); } }));
++				};
 +				const childPane = disposables.add(descriptor.instantiate(this.instantiationService, this.group));
 +				host = { pane: childPane, container, disposables };
 +				this.children.set(child, host);
-+				childPane.create(container);
 +				container.hidden = true;
-+				disposables.add(childPane.onDidChangeControl(() => { if (this.activePane === childPane) { this._onDidChangeControl.fire(); } }));
++				bindChildPane(childPane);
 +				const viewState = this.restoredStates.get(child);
 +				try {
 +					await childPane.setInput(child, viewState ? { viewState } : undefined, this.context, this.cancellation.token);
 +				} catch (error) {
 +					childPane.clearInput();
-+					disposables.dispose();
-+					container.remove();
-+					this.children.delete(child);
-+					throw error;
++					disposables.clear();
++					container.textContent = '';
++					if (this.cancellation.token.isCancellationRequested || isCancellationError(error)) {
++						disposables.dispose();
++						container.remove();
++						this.children.delete(child);
++						return;
++					}
++					this.logService.error(error);
++					const placeholder = disposables.add(ErrorPlaceholderEditor.DESCRIPTOR.instantiate(this.instantiationService, this.group));
++					host = { pane: placeholder, container, disposables };
++					this.children.set(child, host);
++					bindChildPane(placeholder);
++					const placeholderOptions: IErrorEditorPlaceholderOptions = { error: error instanceof Error ? error : new Error(String(error)) };
++					try {
++						await placeholder.setInput(child, placeholderOptions, this.context, this.cancellation.token);
++					} catch (placeholderError) {
++						placeholder.clearInput();
++						disposables.dispose();
++						container.remove();
++						this.children.delete(child);
++						throw placeholderError;
++					}
 +				}
 +			}
 +			if (input.activeFile !== child) { return; }
@@ -13746,11 +13889,16 @@ index 00000000000..bf102b91d37
 +			}
 +		}
 +		if (this.input !== input || input.activeUtility !== utility || this.cancellation.token.isCancellationRequested) { return; }
-+		if (this.activePane !== pane) { this.activePane = pane; this._onDidChangeControl.fire(); }
++		if (this.activePane !== pane) {
++			this.activePane = pane;
++			this._onDidChangeControl.fire();
++			this._onDidChangeActiveChildPane.fire();
++			this._onDidChangeChildSizeConstraints.fire(undefined);
++		}
 +		const label = utility === 'files' && input.activeFile ? this.tabs.get(input.activeFile)?.button : this.utilities.get(utility);
 +		if (label) { this.body.setAttribute('aria-labelledby', label.id); }
 +		this.updateVisibility();
-+		this.layout(this.dimension);
++		this.layout(this.dimension, this.position);
 +	}
 +
 +	private updateVisibility(): void {
@@ -13801,15 +13949,23 @@ index 00000000000..bf102b91d37
 +		else if (this.activePane) { this.activePane.focus(); }
 +		else { this.utilities.get(utility)?.focus(); }
 +	}
-+	layout(dimension: Dimension): void {
++	override setBoundarySashes(sashes: IBoundarySashes): void {
++		this.boundarySashes = sashes;
++		super.setBoundarySashes(sashes);
++		for (const { pane } of this.children.values()) { pane.setBoundarySashes(sashes); }
++	}
++	layout(dimension: Dimension, position?: IDomPosition): void {
 +		this.dimension = dimension;
-+		const height = Math.max(0, dimension.height - (this.input instanceof ProjectAreaEditorInput && this.input.standaloneUtility ? 0 : 35) - (this.fileTabs.hidden ? 0 : 35));
++		if (position) { this.position = position; }
++		const headerHeight = (this.input instanceof ProjectAreaEditorInput && this.input.standaloneUtility ? 0 : 35) + (this.fileTabs.hidden ? 0 : 35);
++		const height = Math.max(0, dimension.height - headerHeight);
 +		this.body.style.height = `${height}px`;
 +		const content = new Dimension(dimension.width, height);
++		const childPosition = this.position ? { top: this.position.top + headerHeight, left: this.position.left } : undefined;
 +		if (this.input instanceof ProjectAreaEditorInput) {
 +			const utility = this.input.activeUtility;
 +			if (utility === 'terminal') { this.terminal?.host.layout(content); }
-+			else if (utility === 'files') { this.activePane?.layout(content); }
++			else if (utility === 'files') { this.activePane?.layout(content, childPosition); }
 +			else { this.panels.get(utility)?.host.layout(content); }
 +		}
 +	}
@@ -13824,7 +13980,9 @@ index 00000000000..bf102b91d37
 +		this.terminal?.container.remove();
 +		this.children.clear(); this.tabs.clear(); this.panels.clear();
 +		this.terminal = undefined;
++		const hadActivePane = !!this.activePane;
 +		this.activePane = undefined;
++		if (hadActivePane) { this._onDidChangeActiveChildPane.fire(); }
 +		this.dragging = undefined;
 +		this.restoredStates.clear();
 +		super.clearInput();
@@ -14899,9 +15057,10 @@ index 00000000000..19808dc4178
 +export const PROJECT_AREA_ENABLED_STORAGE_KEY = 'workbench.projectArea.enabled';
 diff --git a/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts b/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts
 new file mode 100644
+index 00000000000..0aab267d038
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts
-@@ -0,0 +1,708 @@
+@@ -0,0 +1,710 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15584,6 +15743,8 @@ new file mode 100644
 +			}
 +			this.untrack(child);
 +			if (this.children.includes(replacement) || this.terminals.includes(replacement)) { this.track(replacement); }
++			this.changed();
++		} else {
 +			this.changed();
 +		}
 +		return replacement;
@@ -25116,5 +25277,384 @@ new file mode 100644
 +		assert.strictEqual(hidden.length, 2);
 +		assert.strictEqual(more.textContent, '+2');
 +		assert.strictEqual(more.style.display, 'inline-flex');
++	});
++});
+diff --git a/src/vs/base/browser/overlayLayoutElement.ts b/src/vs/base/browser/overlayLayoutElement.ts
+index 6299d39120e..bb28ab3ec01 100644
+--- a/src/vs/base/browser/overlayLayoutElement.ts
++++ b/src/vs/base/browser/overlayLayoutElement.ts
+@@ -61,7 +61,7 @@ export class OverlayLayoutElement implements IDisposable {
+ 		this.content.style.height = 'anchor-size(height)';
+ 		this.content.style.pointerEvents = 'auto';
+ 
+-		this._root.style.position = 'absolute';
++		this._root.style.position = 'fixed';
+ 		this._root.style.pointerEvents = 'none';
+ 	}
+ 
+@@ -118,6 +118,7 @@ export class OverlayLayoutElement implements IDisposable {
+ 				break;
+ 			}
+ 		}
++		this._root.style.zIndex = zIndex;
+ 		this.content.style.zIndex = zIndex;
+ 	}
+ 
+diff --git a/src/vs/workbench/contrib/customEditor/browser/customEditors.ts b/src/vs/workbench/contrib/customEditor/browser/customEditors.ts
+index baa3fe2e7ca..c9a37966d4e 100644
+--- a/src/vs/workbench/contrib/customEditor/browser/customEditors.ts
++++ b/src/vs/workbench/contrib/customEditor/browser/customEditors.ts
+@@ -33,6 +33,7 @@ import { IExtensionService } from '../../../services/extensions/common/extension
+ import { ContributedCustomEditors } from '../common/contributedCustomEditors.js';
+ import { CustomEditorDiffInput, CustomEditorSideBySideDiffInput } from './customEditorDiffInput.js';
+ import { CustomEditorInput } from './customEditorInput.js';
++import { ProjectAreaEditorInput } from '../../projectArea/common/projectAreaEditorInput.js';
+ 
+ interface CustomEditorDiffInputInfo {
+ 	readonly viewType: string;
+@@ -369,9 +370,13 @@ export class CustomEditorService extends Disposable implements ICustomEditorServ
+ 		return this._editorCapabilities.get(viewType);
+ 	}
+ 
++	private getActiveEditorInput(group: IEditorGroup): EditorInput | undefined {
++		const input = group.activeEditorPane?.input ?? group.activeEditor ?? undefined;
++		return input instanceof ProjectAreaEditorInput ? input.activeChild : input;
++	}
++
+ 	private getActiveCustomEditorId(group: IEditorGroup): string {
+-		const activeEditorPane = group.activeEditorPane;
+-		const input = activeEditorPane?.input;
++		const input = this.getActiveEditorInput(group);
+ 		const diffInfo = this.getCustomEditorDiffInputInfo(input);
+ 		if (diffInfo) {
+ 			return diffInfo.viewType;
+@@ -381,24 +386,24 @@ export class CustomEditorService extends Disposable implements ICustomEditorServ
+ 	}
+ 
+ 	private getActiveCustomEditorDiffCanToggleLayout(group: IEditorGroup): boolean {
+-		const diffInfo = this.getCustomEditorDiffInputInfo(group.activeEditorPane?.input);
++		const diffInfo = this.getCustomEditorDiffInputInfo(this.getActiveEditorInput(group));
+ 		const capabilities = diffInfo ? this.getCustomEditorCapabilities(diffInfo.viewType) : undefined;
+ 		return capabilities?.supportsInlineDiff === true && capabilities.supportsSideBySideDiff === true;
+ 	}
+ 
+ 	private getActiveCustomEditorTextDiff(group: IEditorGroup): boolean {
+-		const diffInfo = this.getCustomEditorDiffInputInfo(group.activeEditorPane?.input);
++		const diffInfo = this.getCustomEditorDiffInputInfo(this.getActiveEditorInput(group));
+ 		return !!diffInfo && this.getCustomEditorCapabilities(diffInfo.viewType)?.isTextEditor === true;
+ 	}
+ 
+ 	private getCustomEditorIsEditable(group: IEditorGroup): boolean {
+-		const activeEditorPane = group.activeEditorPane;
+-		const resource = activeEditorPane?.input?.resource;
++		const input = this.getActiveEditorInput(group);
++		const resource = input?.resource;
+ 		if (!resource) {
+ 			return false;
+ 		}
+ 
+-		return activeEditorPane?.input instanceof CustomEditorInput;
++		return input instanceof CustomEditorInput;
+ 	}
+ 
+ 	private handleDeletedFile(resource: URI): void {
+diff --git a/src/vs/workbench/contrib/files/browser/editors/binaryFileEditor.ts b/src/vs/workbench/contrib/files/browser/editors/binaryFileEditor.ts
+index 32cb8d5e681..3eec40c0c91 100644
+--- a/src/vs/workbench/contrib/files/browser/editors/binaryFileEditor.ts
++++ b/src/vs/workbench/contrib/files/browser/editors/binaryFileEditor.ts
+@@ -18,6 +18,7 @@ import { OpenWithEditorPicker } from '../../../../services/editor/browser/openWi
+ import { isEditorInputWithOptions } from '../../../../common/editor.js';
+ import { DiffEditorInput } from '../../../../common/editor/diffEditorInput.js';
+ import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
++import { ProjectAreaEditorInput } from '../../../projectArea/common/projectAreaEditorInput.js';
+ 
+ /**
+  * An implementation of editor for binary files that cannot be displayed.
+@@ -55,9 +56,10 @@ export class BinaryFileEditor extends BaseBinaryResourceEditor {
+ 			// Since `openInternal` can only ever be selected from the
+ 			// active editor of the group, this is a safe assumption.
+ 			// (https://github.com/microsoft/vscode/issues/124222)
+-			const activeEditor = this.group.activeEditor;
++			const groupActiveEditor = this.group.activeEditor;
++			const activeEditor = groupActiveEditor instanceof ProjectAreaEditorInput ? groupActiveEditor.activeChild : groupActiveEditor;
+ 			const untypedActiveEditor = activeEditor?.toUntyped();
+-			if (!untypedActiveEditor) {
++			if (!activeEditor || !untypedActiveEditor) {
+ 				return; // we need untyped editor support
+ 			}
+ 
+diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts
+index d5fb7a6f2c4..1def9690962 100644
+--- a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts
++++ b/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts
+@@ -20,6 +20,7 @@ import { ACTIVE_GROUP_TYPE, IEditorService, SIDE_GROUP_TYPE } from '../../../ser
+ import { IOverlayWebview, IWebviewService, WebviewInitInfo } from '../../webview/browser/webview.js';
+ import { CONTEXT_ACTIVE_WEBVIEW_PANEL_ID } from './webviewEditor.js';
+ import { WebviewIconPath, WebviewInput, WebviewInputInitInfo } from './webviewEditorInput.js';
++import { ProjectAreaEditorInput } from '../../projectArea/common/projectAreaEditorInput.js';
+ 
+ export interface IWebViewShowOptions {
+ 	readonly group?: IEditorGroup | GroupIdentifier | ACTIVE_GROUP_TYPE | SIDE_GROUP_TYPE;
+@@ -223,7 +224,10 @@ export class WebviewEditorService extends Disposable implements IWebviewWorkbenc
+ 
+ 		this._register(editorGroupsService.registerContextKeyProvider({
+ 			contextKey: CONTEXT_ACTIVE_WEBVIEW_PANEL_ID,
+-			getGroupContextKeyValue: (group) => this.getWebviewId(group.activeEditor),
++			getGroupContextKeyValue: (group) => {
++				const active = group.activeEditor;
++				return this.getWebviewId(active instanceof ProjectAreaEditorInput ? active.activeChild ?? null : active);
++			},
+ 		}));
+ 
+ 		this._register(_editorService.onDidActiveEditorChange(() => {
+diff --git a/src/vs/base/test/browser/overlayLayoutElement.test.ts b/src/vs/base/test/browser/overlayLayoutElement.test.ts
+new file mode 100644
+index 00000000000..c430537f5fc
+--- /dev/null
++++ b/src/vs/base/test/browser/overlayLayoutElement.test.ts
+@@ -0,0 +1,60 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { OverlayLayoutElement } from '../../browser/overlayLayoutElement.js';
++import { toDisposable } from '../../common/lifecycle.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../common/utils.js';
++
++suite('OverlayLayoutElement', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	test('anchors clipping root and propagates z-index when clipping container is position:fixed', () => {
++		const host = document.createElement('div');
++		host.style.position = 'relative';
++		host.style.width = '800px';
++		host.style.height = '600px';
++
++		const clippingContainer = document.createElement('div');
++		clippingContainer.style.position = 'fixed';
++		clippingContainer.style.left = '120px';
++		clippingContainer.style.top = '80px';
++		clippingContainer.style.width = '400px';
++		clippingContainer.style.height = '300px';
++		clippingContainer.style.zIndex = '2';
++
++		const anchor = document.createElement('div');
++		anchor.style.position = 'absolute';
++		anchor.style.left = '0';
++		anchor.style.top = '70px';
++		anchor.style.width = '400px';
++		anchor.style.height = '230px';
++
++		clippingContainer.appendChild(anchor);
++		host.appendChild(clippingContainer);
++		document.body.appendChild(host);
++		store.add(toDisposable(() => host.remove()));
++
++		const overlay = store.add(new OverlayLayoutElement());
++		host.appendChild(overlay.root);
++		overlay.setAnchorElement(anchor, { clippingContainer });
++
++		assert.strictEqual(overlay.root.style.position, 'fixed');
++		assert.strictEqual(overlay.root.style.zIndex, '3');
++		assert.strictEqual(overlay.content.style.zIndex, '3');
++
++		const rootRect = overlay.root.getBoundingClientRect();
++		assert.strictEqual(Math.round(rootRect.left), 120);
++		assert.strictEqual(Math.round(rootRect.top), 80);
++		assert.strictEqual(Math.round(rootRect.width), 400);
++		assert.strictEqual(Math.round(rootRect.height), 300);
++
++		const contentRect = overlay.content.getBoundingClientRect();
++		assert.strictEqual(Math.round(contentRect.left), 120);
++		assert.strictEqual(Math.round(contentRect.top), 150);
++		assert.strictEqual(Math.round(contentRect.width), 400);
++		assert.strictEqual(Math.round(contentRect.height), 230);
++	});
++});
+diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts
+new file mode 100644
+index 00000000000..d66ba05f197
+--- /dev/null
++++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts
+@@ -0,0 +1,179 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { Dimension, IDomPosition } from '../../../../../base/browser/dom.js';
++import { IBoundarySashes } from '../../../../../base/browser/ui/sash/sash.js';
++import { CancellationToken } from '../../../../../base/common/cancellation.js';
++import { toDisposable } from '../../../../../base/common/lifecycle.js';
++import { URI } from '../../../../../base/common/uri.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
++import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
++import { Registry } from '../../../../../platform/registry/common/platform.js';
++import { IStorageService } from '../../../../../platform/storage/common/storage.js';
++import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
++import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
++import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
++import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../../browser/editor.js';
++import { EditorPane } from '../../../../browser/parts/editor/editorPane.js';
++import { ErrorPlaceholderEditor, WorkspaceTrustRequiredPlaceholderEditor } from '../../../../browser/parts/editor/editorPlaceholder.js';
++import { EditorExtensions, EditorInputCapabilities, IEditorOpenContext } from '../../../../common/editor.js';
++import { EditorInput } from '../../../../common/editor/editorInput.js';
++import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
++import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
++import { ProjectAreaEditor } from '../../browser/projectAreaEditor.js';
++import { ProjectAreaEditorInput } from '../../common/projectAreaEditorInput.js';
++
++class StubChildInput extends EditorInput {
++	static readonly TYPE_ID = 'projectArea.test.stubChildInput';
++	override readonly resource: URI | undefined;
++	constructor(
++		readonly name: string,
++		readonly shouldFail = false,
++		readonly extraCapabilities = EditorInputCapabilities.None
++	) {
++		super();
++		this.resource = URI.file(`/test/${name}`);
++	}
++	override get typeId(): string { return StubChildInput.TYPE_ID; }
++	override getName(): string { return this.name; }
++	override get capabilities(): EditorInputCapabilities { return this.extraCapabilities; }
++}
++
++class StubChildPane extends EditorPane {
++	static readonly ID = 'projectArea.test.stubChildPane';
++	lastDimension: Dimension | undefined;
++	lastPosition: IDomPosition | undefined;
++	lastSashes: IBoundarySashes | undefined;
++
++	constructor(
++		group: IEditorGroup,
++		@ITelemetryService telemetryService: ITelemetryService,
++		@IThemeService themeService: IThemeService,
++		@IStorageService storageService: IStorageService
++	) {
++		super(StubChildPane.ID, group, telemetryService, themeService, storageService);
++	}
++
++	protected createEditor(_parent: HTMLElement): void { }
++
++	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
++		if (input instanceof StubChildInput && input.shouldFail) {
++			throw new Error('simulated open failure');
++		}
++		await super.setInput(input, options, context, token);
++	}
++
++	override setBoundarySashes(sashes: IBoundarySashes): void {
++		this.lastSashes = sashes;
++		super.setBoundarySashes(sashes);
++	}
++
++	layout(dimension: Dimension, position?: IDomPosition): void {
++		this.lastDimension = dimension;
++		this.lastPosition = position;
++	}
++}
++
++suite('ProjectAreaEditor', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	function registerStubPane(): void {
++		const registry = Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane);
++		store.add(registry.registerEditorPane(
++			EditorPaneDescriptor.create(StubChildPane, StubChildPane.ID, 'Stub Child Pane'),
++			[new SyncDescriptor(StubChildInput)]
++		));
++	}
++
++	test('exposes activeChildPane and forwards layout position and boundary sashes', async () => {
++		registerStubPane();
++		const instantiation = workbenchInstantiationService(undefined, store);
++		const group = new TestEditorGroupView(1);
++		const editor = store.add(instantiation.createInstance(ProjectAreaEditor, group));
++		const host = document.createElement('div');
++		document.body.appendChild(host);
++		store.add(toDisposable(() => host.remove()));
++
++		editor.create(host);
++		editor.setVisible(true);
++		editor.layout(new Dimension(600, 500), { top: 67, left: 348 });
++		const sashes: IBoundarySashes = {};
++		editor.setBoundarySashes(sashes);
++
++		let paneChanges = 0;
++		store.add(editor.onDidChangeActiveChildPane(() => paneChanges++));
++
++		const area = store.add(instantiation.createInstance(ProjectAreaEditorInput));
++		const child = store.add(new StubChildInput('demo.png'));
++		area.openFile(child);
++
++		await editor.setInput(area, undefined, Object.create(null), CancellationToken.None);
++
++		assert.strictEqual(paneChanges, 1);
++		assert.ok(editor.activeChildPane instanceof StubChildPane);
++		const childPane = editor.activeChildPane as StubChildPane;
++		// 35px utilities bar + 35px file tabs bar = 70px header offset
++		assert.deepStrictEqual(childPane.lastDimension, new Dimension(600, 430));
++		assert.deepStrictEqual(childPane.lastPosition, { top: 137, left: 348 });
++		assert.strictEqual(childPane.lastSashes, sashes);
++	});
++
++	test('falls back to ErrorPlaceholderEditor when child setInput fails', async () => {
++		registerStubPane();
++		const instantiation = workbenchInstantiationService(undefined, store);
++		const group = new TestEditorGroupView(1);
++		const editor = store.add(instantiation.createInstance(ProjectAreaEditor, group));
++		const host = document.createElement('div');
++		document.body.appendChild(host);
++		store.add(toDisposable(() => host.remove()));
++
++		editor.create(host);
++		editor.setVisible(true);
++		editor.layout(new Dimension(600, 500));
++
++		const area = store.add(instantiation.createInstance(ProjectAreaEditorInput));
++		const failingChild = store.add(new StubChildInput('broken.bin', true));
++		area.openFile(failingChild);
++
++		await editor.setInput(area, undefined, Object.create(null), CancellationToken.None);
++
++		assert.ok(editor.activeChildPane instanceof ErrorPlaceholderEditor);
++		assert.strictEqual(editor.activeChildPane?.getId(), ErrorPlaceholderEditor.DESCRIPTOR.typeId);
++	});
++
++	test('uses WorkspaceTrustRequiredPlaceholderEditor for untrusted inputs requiring trust', async () => {
++		registerStubPane();
++		const instantiation = workbenchInstantiationService(undefined, store);
++		instantiation.stub(IWorkspaceTrustManagementService, 'isWorkspaceTrusted', () => false);
++		const group = new TestEditorGroupView(1);
++		const editor = store.add(instantiation.createInstance(ProjectAreaEditor, group));
++		const host = document.createElement('div');
++		document.body.appendChild(host);
++		store.add(toDisposable(() => host.remove()));
++
++		editor.create(host);
++		editor.setVisible(true);
++		editor.layout(new Dimension(600, 500));
++
++		const area = store.add(instantiation.createInstance(ProjectAreaEditorInput));
++		const untrustedChild = store.add(new StubChildInput('untrusted.ipynb', false, EditorInputCapabilities.RequiresTrust));
++		area.openFile(untrustedChild);
++
++		await editor.setInput(area, undefined, Object.create(null), CancellationToken.None);
++
++		assert.ok(editor.activeChildPane instanceof WorkspaceTrustRequiredPlaceholderEditor);
++		assert.strictEqual(editor.activeChildPane?.getId(), WorkspaceTrustRequiredPlaceholderEditor.ID);
++
++		// Trusting the workspace and triggering same-input replacement swaps the placeholder for the real pane
++		instantiation.stub(IWorkspaceTrustManagementService, 'isWorkspaceTrusted', () => true);
++		assert.strictEqual(area.replaceFile(untrustedChild, untrustedChild, true), true);
++		await editor.setInput(area, undefined, Object.create(null), CancellationToken.None);
++
++		assert.ok(editor.activeChildPane instanceof StubChildPane);
++		assert.strictEqual(editor.activeChildPane?.getId(), StubChildPane.ID);
 +	});
 +});
