@@ -365,7 +365,7 @@ index 286389ef0e9..a9e00346282 100644
  
  	ensureNoDisposablesAreLeakedInTestSuite();
 diff --git a/src/vs/platform/auxiliaryWindow/electron-main/auxiliaryWindow.ts b/src/vs/platform/auxiliaryWindow/electron-main/auxiliaryWindow.ts
-index bf173c0f623..592948a28cd 100644
+index bf173c0f623..baa27679811 100644
 --- a/src/vs/platform/auxiliaryWindow/electron-main/auxiliaryWindow.ts
 +++ b/src/vs/platform/auxiliaryWindow/electron-main/auxiliaryWindow.ts
 @@ -14,6 +14,8 @@ import { IStateService } from '../../state/node/state.js';
@@ -395,10 +395,18 @@ index bf173c0f623..592948a28cd 100644
  		if (this._store.isDisposed || this.webContents.isDestroyed()) {
  			return; // already disposed
  		}
-@@ -121,6 +127,12 @@ export class AuxiliaryWindow extends BaseWindow implements IAuxiliaryWindow {
+@@ -121,6 +127,20 @@ export class AuxiliaryWindow extends BaseWindow implements IAuxiliaryWindow {
  		}
  	}
  
++	override getWebContents(): WebContents | undefined {
++		return getHostedSurface(this.webContents)?.contents ?? super.getWebContents();
++	}
++
++	override getContentView() {
++		return getHostedSurface(this.webContents)?.view ?? super.getContentView();
++	}
++
 +	override focus(options?: { mode: FocusMode }): void {
 +		const surface = getHostedSurface(this.webContents);
 +		if (surface) { surface.activate(); surface.contents.focus(); }
@@ -691,10 +699,18 @@ index 8d71ab00fa8..c48cb161e05 100644
  	let testDir: string;
  	let backupHome: string;
 diff --git a/src/vs/platform/browserView/electron-main/browserView.ts b/src/vs/platform/browserView/electron-main/browserView.ts
-index 816bcf718aa..14a361f0313 100644
+index 816bcf718aa..603c50e47fa 100644
 --- a/src/vs/platform/browserView/electron-main/browserView.ts
 +++ b/src/vs/platform/browserView/electron-main/browserView.ts
-@@ -182,7 +182,7 @@ export class BrowserView extends Disposable {
+@@ -19,6 +19,7 @@ import { BrowserSession } from './browserSession.js';
+ import { IBrowserHistoryItemHandle } from '../common/browserHistory.js';
+ import { ISerializedBrowserPermissionsSnapshot, PermissionCategory } from '../common/browserPermissions.js';
+ import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryWindow.js';
++import { getHostedSurface } from '../../multiplexer/electron-main/hostedSurface.js';
+ import { SCAN_CODE_STR_TO_EVENT_KEY_CODE } from '../../../base/common/keyCodes.js';
+ import { ITelemetryService } from '../../telemetry/common/telemetry.js';
+ import { logBrowserOpen } from '../common/browserViewTelemetry.js';
+@@ -182,7 +183,7 @@ export class BrowserView extends Disposable {
  		}));
  
  		this._view.setVisible(false);
@@ -703,7 +719,7 @@ index 816bcf718aa..14a361f0313 100644
  
  		this._view.webContents.setWindowOpenHandler((details) => {
  			if (this.presentation === BrowserViewPresentation.Unlisted) {
-@@ -459,6 +459,7 @@ export class BrowserView extends Disposable {
+@@ -459,6 +460,7 @@ export class BrowserView extends Disposable {
  
  		// Focus events
  		webContents.on('focus', () => {
@@ -711,7 +727,7 @@ index 816bcf718aa..14a361f0313 100644
  			this._onDidChangeFocus.fire({ focused: true });
  		});
  
-@@ -685,12 +686,12 @@ export class BrowserView extends Disposable {
+@@ -685,12 +687,12 @@ export class BrowserView extends Disposable {
  	 * Update the layout bounds of this view
  	 */
  	layout(bounds: IBrowserViewBounds): void {
@@ -720,14 +736,14 @@ index 816bcf718aa..14a361f0313 100644
  			const newWindow = this._windowById(bounds.windowId);
  			if (newWindow) {
 -				this._currentWindow?.win?.contentView.removeChildView(this._view);
-+				this._currentWindow?.getContentView()?.removeChildView(this._view);
++				(this._currentWindow ?? this._ownerWindow).getContentView()?.removeChildView(this._view);
  				this._currentWindow = newWindow;
 -				newWindow.win?.contentView.addChildView(this._view);
 +				newWindow.getContentView()?.addChildView(this._view);
  			}
  		}
  
-@@ -729,7 +730,7 @@ export class BrowserView extends Disposable {
+@@ -729,7 +731,7 @@ export class BrowserView extends Disposable {
  
  		// If the view is focused, pass focus back to the window when hiding
  		if (!visible && this._view.webContents.isFocused()) {
@@ -736,12 +752,18 @@ index 816bcf718aa..14a361f0313 100644
  		}
  
  		if (this._hasBeenLaidOut || !visible) {
-@@ -955,6 +956,16 @@ export class BrowserView extends Disposable {
+@@ -955,14 +957,31 @@ export class BrowserView extends Disposable {
  		}
  	}
  
 +	private activateParentRuntime(): void {
 +		const window = this._currentWindow;
++		const contents = window?.getWebContents();
++		const surface = contents ? getHostedSurface(contents) : undefined;
++		if (surface) {
++			surface.activate();
++			return;
++		}
 +		const hostId = window?.win?.id;
 +		const shell = hostId === undefined ? undefined : this.windowsMainService.getMultiplexerWindow(hostId);
 +		if (!shell) { return; }
@@ -753,20 +775,53 @@ index 816bcf718aa..14a361f0313 100644
  	/**
  	 * Focus this view
  	 */
-@@ -963,6 +974,7 @@ export class BrowserView extends Disposable {
- 		if (!force && !this._currentWindow?.win?.isFocused()) {
+ 	async focus(force?: boolean): Promise<void> {
+ 		// By default, only focus the view if its window is already focused.
+-		if (!force && !this._currentWindow?.win?.isFocused()) {
++		if (!force && !this._hostWindow?.isFocused()) {
  			return;
  		}
 +		this.activateParentRuntime();
  		this._view.webContents.focus();
  	}
  
-@@ -1072,7 +1084,7 @@ export class BrowserView extends Disposable {
+@@ -1048,7 +1067,25 @@ export class BrowserView extends Disposable {
+ 	 * This can be an auxiliary window, depending on where the view is currently hosted.
+ 	 */
+ 	getElectronWindow(): Electron.BrowserWindow | undefined {
+-		return this._currentWindow?.win ?? undefined;
++		return this._hostWindow;
++	}
++
++	/**
++	 * Offset of the parent WebContentsView inside its host BrowserWindow when hosted
++	 * inside a Working Area HostedSurface or compact tile view.
++	 */
++	getHostViewOrigin(): { readonly x: number; readonly y: number } {
++		const contents = this._currentWindow?.getWebContents();
++		const surface = contents ? getHostedSurface(contents) : undefined;
++		if (surface) {
++			const bounds = surface.view.getBounds();
++			return { x: bounds.x, y: bounds.y };
++		}
++		const currentBounds = this._currentWindow?.getContentView()?.getBounds();
++		if (currentBounds && this._currentWindow?.win && this._currentWindow.getContentView() !== this._currentWindow.win.contentView) {
++			return { x: currentBounds.x, y: currentBounds.y };
++		}
++		return { x: 0, y: 0 };
+ 	}
+ 
+ 	/**
+@@ -1070,9 +1107,9 @@ export class BrowserView extends Disposable {
+ 		this.debugger.dispose();
+ 
  		// Remove from parent window (guard against already-destroyed window)
- 		const currentWin = this._currentWindow?.win;
- 		if (currentWin && !currentWin.isDestroyed()) {
+-		const currentWin = this._currentWindow?.win;
+-		if (currentWin && !currentWin.isDestroyed()) {
 -			currentWin.contentView.removeChildView(this._view);
-+			this._currentWindow?.getContentView()?.removeChildView(this._view);
++		const hostWin = this._hostWindow;
++		if (hostWin && !hostWin.isDestroyed()) {
++			(this._currentWindow ?? this._ownerWindow).getContentView()?.removeChildView(this._view);
  		}
  
  		// Fire close event BEFORE disposing emitters. This signals the view has been destroyed.
@@ -3611,7 +3666,7 @@ index 0cb56b53506..dde93a48a5d 100644
  						group.pinEditor(editorToKeep);
  					}
 diff --git a/src/vs/workbench/browser/parts/editor/editorGroupView.ts b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
-index aab0b350bd1..26b053e065a 100644
+index aab0b350bd1..9dfbc5ff6c2 100644
 --- a/src/vs/workbench/browser/parts/editor/editorGroupView.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
 @@ -24,7 +24,7 @@ import { IEditorProgressService } from '../../../../platform/progress/common/pro
@@ -3627,10 +3682,10 @@ index aab0b350bd1..26b053e065a 100644
  import { IHostService } from '../../../services/host/browser/host.js';
  import { DiffEditorInput } from '../../../common/editor/diffEditorInput.js';
  import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
-+import { IStorageService, StorageScope } from '../../../../platform/storage/common/storage.js';
++import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 +import { ProjectAreaEditor } from '../../../contrib/projectArea/browser/projectAreaEditor.js';
-+import { ProjectAreaEditorInput } from '../../../contrib/projectArea/common/projectAreaEditorInput.js';
-+import { PROJECT_AREA_ENABLED_STORAGE_KEY } from '../../../contrib/projectArea/common/projectArea.js';
++import { isProjectAreaBaseUtility, isProjectAreaPanelEditor, ProjectAreaEditorInput } from '../../../contrib/projectArea/common/projectAreaEditorInput.js';
++import { PROJECT_AREA_ENABLED_STORAGE_KEY, PROJECT_AREA_LAST_UTILITY_STORAGE_KEY } from '../../../contrib/projectArea/common/projectArea.js';
  
  export class EditorGroupView extends Themable implements IEditorGroupView {
  
@@ -3712,7 +3767,7 @@ index aab0b350bd1..26b053e065a 100644
  
  	private canDispose(editor: EditorInput): boolean {
  		for (const groupView of this.editorPartsView.groups) {
-+			if (groupView.editors.some(input => input instanceof ProjectAreaEditorInput && [...input.files, ...input.terminalInputs].some(child => child === editor || child instanceof SideBySideEditorInput && (child.primary === editor || child.secondary === editor)))) {
++			if (groupView.editors.some(input => input instanceof ProjectAreaEditorInput && input.editors.some(child => child === editor || child instanceof SideBySideEditorInput && (child.primary === editor || child.secondary === editor)))) {
 +				return false;
 +			}
  			if (groupView instanceof EditorGroupView && groupView.model.contains(editor, {
@@ -3732,8 +3787,8 @@ index aab0b350bd1..26b053e065a 100644
  
  	isPinned(editorOrIndex: EditorInput | number): boolean {
 +		if (typeof editorOrIndex !== 'number') {
-+			const area = this.model.getEditors(EditorsOrder.SEQUENTIAL).find((input): input is ProjectAreaEditorInput => input instanceof ProjectAreaEditorInput && input.files.some(child => child.matches(editorOrIndex)));
-+			if (area) { return area.isPinned(editorOrIndex); }
++			const area = this.model.getEditors(EditorsOrder.SEQUENTIAL).find((input): input is ProjectAreaEditorInput => input instanceof ProjectAreaEditorInput && (input.files.some(child => child.matches(editorOrIndex)) || input.panels.some(child => child.matches(editorOrIndex))));
++			if (area) { return area.panels.some(child => child.matches(editorOrIndex)) ? true : area.isPinned(editorOrIndex); }
 +		}
  		return this.model.isPinned(editorOrIndex);
  	}
@@ -3768,7 +3823,7 @@ index aab0b350bd1..26b053e065a 100644
  		if (candidate && !this.model.isPinned(candidate)) {
  
  			// Update model
-@@ -1187,6 +1220,21 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1187,6 +1220,53 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		});
  	}
  
@@ -3782,15 +3837,47 @@ index aab0b350bd1..26b053e065a 100644
 +		if (editor.typeId === 'workbench.editors.terminal') {
 +			area.setTerminalInput(editor);
 +			if (!options?.inactive) { area.setActiveUtility('terminal'); }
++		} else if (isProjectAreaPanelEditor(editor)) {
++			area.openPanel(editor, { inactive: options?.inactive, index: options?.index === undefined ? undefined : Math.min(options.index, area.panels.length) });
 +		} else {
 +			area.openFile(editor, { inactive: options?.inactive, index: options?.index === undefined ? undefined : Math.min(options.index, area.files.length), pinned: options?.pinned ?? !this.groupsView.partOptions.enablePreview });
 +		}
 +	}
 +
++	private observeProjectArea(area: ProjectAreaEditorInput): void {
++		if (this.projectAreas.has(area)) {
++			return;
++		}
++		let previous = [...area.editors];
++		let previousActiveChild = area.activeChild;
++		let previousUtility = area.activeUtility;
++		const listeners = new DisposableStore();
++		this.projectAreas.set(area, listeners);
++		listeners.add(area.onDidChangeState(() => {
++			const removed = previous.filter(child => !area.editors.includes(child));
++			previous = [...area.editors];
++			for (const child of removed) {
++				if (!child.isDirty() && this.canDispose(child)) { child.dispose(); }
++			}
++			if (area.activeUtility !== previousUtility && !area.standaloneUtility && isProjectAreaBaseUtility(area.activeUtility) && this.shouldRouteToProjectArea()) {
++				this.storageService.store(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, area.activeUtility, StorageScope.WORKSPACE, StorageTarget.MACHINE);
++			}
++			if (this.activeEditor === area && (area.activeChild !== previousActiveChild || area.activeUtility !== previousUtility)) {
++				previousActiveChild = area.activeChild;
++				previousUtility = area.activeUtility;
++				this._onDidActiveEditorChange.fire({ editor: area, isExplicit: true });
++			} else {
++				previousActiveChild = area.activeChild;
++				previousUtility = area.activeUtility;
++			}
++		}));
++		listeners.add(area.onWillDispose(() => this.projectAreas.deleteAndDispose(area)));
++	}
++
  	private async doOpenEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined> {
  
  		// Guard against invalid editors. Disposed editors
-@@ -1196,6 +1244,43 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1196,6 +1276,22 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			return;
  		}
  
@@ -3806,35 +3893,14 @@ index aab0b350bd1..26b053e065a 100644
 +			this.relayout();
 +			return pane;
 +		}
-+		if (editor instanceof ProjectAreaEditorInput && !this.projectAreas.has(editor)) {
-+			const area = editor;
-+			let previous = [...area.editors];
-+			let previousActiveChild = area.activeChild;
-+			let previousUtility = area.activeUtility;
-+			const listeners = new DisposableStore();
-+			this.projectAreas.set(area, listeners);
-+			listeners.add(area.onDidChangeState(() => {
-+				const removed = previous.filter(child => !area.editors.includes(child));
-+				previous = [...area.editors];
-+				for (const child of removed) {
-+					if (!child.isDirty() && this.canDispose(child)) { child.dispose(); }
-+				}
-+				if (this.activeEditor === area && (area.activeChild !== previousActiveChild || area.activeUtility !== previousUtility)) {
-+					previousActiveChild = area.activeChild;
-+					previousUtility = area.activeUtility;
-+					this._onDidActiveEditorChange.fire({ editor: area, isExplicit: true });
-+				} else {
-+					previousActiveChild = area.activeChild;
-+					previousUtility = area.activeUtility;
-+				}
-+			}));
-+			listeners.add(area.onWillDispose(() => this.projectAreas.deleteAndDispose(area)));
++		if (editor instanceof ProjectAreaEditorInput) {
++			this.observeProjectArea(editor);
 +		}
 +
  		// Fire the event letting everyone know we are about to open an editor
  		this._onWillOpenEditor.fire({ editor, groupId: this.id });
  
-@@ -1282,7 +1367,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1282,10 +1378,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			this.groupsView.restoreGroup(this);
  		}
  
@@ -3843,7 +3909,13 @@ index aab0b350bd1..26b053e065a 100644
  	}
  
  	private doShowEditor(editor: EditorInput, context: { active: boolean; isNew: boolean }, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined> {
-@@ -1335,6 +1420,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
++		if (editor instanceof ProjectAreaEditorInput) {
++			this.observeProjectArea(editor);
++		}
+ 
+ 		// Show in editor control if the active editor changed
+ 		let openEditorPromise: Promise<IEditorPane | undefined>;
+@@ -1335,6 +1434,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	async openEditors(editors: { editor: EditorInput; options?: IEditorOptions }[]): Promise<IEditorPane | undefined> {
  
@@ -3857,7 +3929,7 @@ index aab0b350bd1..26b053e065a 100644
  		// Guard against invalid editors. Disposed editors
  		// should never open because they emit no events
  		// e.g. to indicate dirty changes.
-@@ -1555,8 +1647,16 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1555,8 +1661,17 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	//#region closeEditor()
  
@@ -3868,6 +3940,7 @@ index aab0b350bd1..26b053e065a 100644
 +		const child = editor instanceof ProjectAreaEditorInput ? undefined : editor ?? area?.activeChild;
 +		if (area && child && area.editors.includes(child)) {
 +			if (area.files.includes(child)) { return area.closeFile(child, this.id); }
++			if (area.panels.includes(child)) { return area.closePanel(child, this.id); }
 +			if (await this.handleCloseConfirmation([child])) { return false; }
 +			child.dispose(); // Native terminal input owns process/instance teardown.
 +			return true;
@@ -3876,7 +3949,7 @@ index aab0b350bd1..26b053e065a 100644
  	}
  
  	private async doCloseEditorWithConfirmationHandling(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean> {
-@@ -1903,6 +2003,29 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1903,6 +2018,30 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			return true;
  		}
  
@@ -3897,6 +3970,7 @@ index aab0b350bd1..26b053e065a 100644
 +			if (await this.handleCloseConfirmation([...children])) { return false; }
 +			for (const child of children) {
 +				if (area.files.includes(child)) { area.removeFile(child, { discardConfirmed: true }); }
++				else if (area.panels.includes(child)) { area.removePanel(child, { discardConfirmed: true }); }
 +				else { area.removeTerminal(child); }
 +				if (this.canDispose(child)) { child.dispose(); }
 +			}
@@ -3906,13 +3980,13 @@ index aab0b350bd1..26b053e065a 100644
  		const editors = this.doGetEditorsToClose(args).filter(editor => options?.force || !editor.hasCapability(EditorInputCapabilities.CannotClose));
  		if (!editors.length) {
  			return true;
-@@ -2047,6 +2170,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -2047,6 +2186,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	async replaceEditors(editors: EditorReplacement[]): Promise<void> {
  
 +		const outer: EditorReplacement[] = [];
 +		for (const replacement of editors) {
-+			const area = this.model.getEditors(EditorsOrder.SEQUENTIAL).find((input): input is ProjectAreaEditorInput => input instanceof ProjectAreaEditorInput && input.files.includes(replacement.editor));
++			const area = this.model.getEditors(EditorsOrder.SEQUENTIAL).find((input): input is ProjectAreaEditorInput => input instanceof ProjectAreaEditorInput && (input.files.includes(replacement.editor) || input.panels.includes(replacement.editor)));
 +			if (!area) { outer.push(replacement); continue; }
 +			if (!replacement.forceReplaceDirty && await this.handleCloseConfirmation([replacement.editor])) { return; }
 +			area.replaceFile(replacement.editor, replacement.replacement, true);
@@ -3921,7 +3995,7 @@ index aab0b350bd1..26b053e065a 100644
  		// Extract active vs. inactive replacements
  		let activeReplacement: EditorReplacement | undefined;
  		const inactiveReplacements: EditorReplacement[] = [];
-@@ -2238,7 +2369,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -2238,7 +2385,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		this.titleContainer.style.setProperty('--title-border-bottom-width', `${contentWidth}px`);
  
  		// Keep tabs full-width while the header and editor pane follow the content inset.
@@ -5876,7 +5950,7 @@ index ca3be11a7f0..f8e96ddf363 100644
  		await extensionService.whenInstalledExtensionsRegistered();
  
 diff --git a/src/vs/workbench/services/editor/browser/editorService.ts b/src/vs/workbench/services/editor/browser/editorService.ts
-index 5d5da924731..19c174a64a0 100644
+index 5d5da924731..2d65dfdf985 100644
 --- a/src/vs/workbench/services/editor/browser/editorService.ts
 +++ b/src/vs/workbench/services/editor/browser/editorService.ts
 @@ -36,6 +36,8 @@ import { findGroup } from '../common/editorGroupFinder.js';
@@ -6022,7 +6096,7 @@ index 5d5da924731..19c174a64a0 100644
  
  	//#region save/revert
 +	private saveInput(editor: EditorInput, groupId: GroupIdentifier, options?: ISaveEditorsOptions) {
-+		const area = this.editorGroupsContainer.getGroup(groupId)?.editors.find((input): input is ProjectAreaEditorInput => input instanceof ProjectAreaEditorInput && input.files.includes(editor));
++		const area = this.editorGroupsContainer.getGroup(groupId)?.editors.find((input): input is ProjectAreaEditorInput => input instanceof ProjectAreaEditorInput && (input.files.includes(editor) || input.panels.includes(editor)));
 +		if (area) { return options?.saveAs ? area.saveFileAs(editor, groupId, options) : area.saveFile(editor, groupId, options); }
 +		return options?.saveAs ? editor.saveAs(groupId, options) : editor.save(groupId, options);
 +	}
@@ -6842,10 +6916,10 @@ index 00000000000..c48cb2f12ad
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexer.ts b/src/vs/platform/multiplexer/common/multiplexer.ts
 new file mode 100644
-index 0000000..1111111
+index 00000000000..a77eb74dcc3
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexer.ts
-@@ -0,0 +1,58 @@
+@@ -0,0 +1,59 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6866,8 +6940,9 @@ index 0000000..1111111
 +
 +export type TileContent =
 +	| { readonly kind: 'project' }
-+	| { readonly kind: 'editors' }
++	| { readonly kind: 'editors'; readonly title?: string }
 +	| { readonly kind: 'file'; readonly resource: URI }
++	| { readonly kind: 'browser'; readonly url?: string; readonly title?: string }
 +	| { readonly kind: 'view'; readonly viewId: string; readonly originalContainerId?: string }
 +	| { readonly kind: 'terminal' }
 +	| { readonly kind: 'utility'; readonly utility: 'output' | 'ports' | 'problems' };
@@ -6931,9 +7006,10 @@ index 00000000000..6c1315e9e37
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexerCommands.ts b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
 new file mode 100644
+index 00000000000..9df4db45cbb
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,131 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6983,6 +7059,7 @@ new file mode 100644
 +	| { readonly type: 'add'; readonly runtimeTarget: RuntimeTarget; readonly content: TileContent; readonly direction?: LayoutDirection; readonly dropTarget?: DropTarget }
 +	| { readonly type: 'addSurface'; readonly tileId: string; readonly content: TileContent; readonly direction?: LayoutDirection; readonly relativeTo?: string; readonly dropTarget?: DropTarget }
 +	| { readonly type: 'dockSurface'; readonly ownerTileId: string; readonly relativeTo?: string; readonly direction?: LayoutDirection; readonly dropTarget?: DropTarget; readonly resource?: string; readonly viewId?: string }
++	| { readonly type: 'navigateBrowserSurface'; readonly tileId: string; readonly url?: string }
 +	| { readonly type: 'activate'; readonly tileId: string }
 +	| { readonly type: 'dropTile'; readonly tileId: string; readonly target: DropTarget }
 +	| { readonly type: 'swapTiles'; readonly sourceTileId: string; readonly targetTileId: string }
@@ -7066,9 +7143,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexerLayout.ts b/src/vs/platform/multiplexer/common/multiplexerLayout.ts
 new file mode 100644
+index 00000000000..75b6e244a4d
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexerLayout.ts
-@@ -0,0 +1,700 @@
+@@ -0,0 +1,713 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -7435,16 +7513,29 @@ new file mode 100644
 +		) {
 +			errors.push(`Invalid runtime: ${t.id}`);
 +		}
++		const isValidOptionalTitle = (title: unknown): boolean => title === undefined || (typeof title === 'string' && title.length > 0 && title.length <= 256 && !/[\x00-\x1f\x7f]/.test(title));
++		const isValidOptionalBrowserUrl = (url: unknown): boolean => {
++			if (url === undefined) { return true; }
++			if (typeof url !== 'string' || !url.length || url.length > 8192 || /[\x00-\x1f\x7f]/.test(url)) { return false; }
++			try {
++				const parsed = new URL(url);
++				return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'file:' || parsed.protocol === 'about:';
++			} catch {
++				return false;
++			}
++		};
 +		if (
 +			!content
-+			|| !['project', 'editors', 'file', 'view', 'terminal', 'utility'].includes(content.kind)
++			|| !['project', 'editors', 'file', 'browser', 'view', 'terminal', 'utility'].includes(content.kind)
++			|| (content.kind === 'editors' && !isValidOptionalTitle(content.title))
 +			|| (content.kind === 'file' && !URI.isUri(content.resource))
++			|| (content.kind === 'browser' && (!isValidOptionalBrowserUrl(content.url) || !isValidOptionalTitle(content.title)))
 +			|| (content.kind === 'view' && (typeof content.viewId !== 'string' || !content.viewId || (content.originalContainerId !== undefined && (typeof content.originalContainerId !== 'string' || !content.originalContainerId))))
 +			|| (content.kind === 'utility' && !['output', 'ports', 'problems'].includes(content.utility))
 +		) {
 +			errors.push(`Invalid content: ${t.id}`);
 +		}
-+		if (content && Object.keys(content).some(key => !['kind', ...(content.kind === 'file' ? ['resource'] : content.kind === 'view' ? ['viewId', 'originalContainerId'] : content.kind === 'utility' ? ['utility'] : [])].includes(key))) {
++		if (content && Object.keys(content).some(key => !['kind', ...(content.kind === 'file' ? ['resource'] : content.kind === 'browser' ? ['url', 'title'] : content.kind === 'editors' ? ['title'] : content.kind === 'view' ? ['viewId', 'originalContainerId'] : content.kind === 'utility' ? ['utility'] : [])].includes(key))) {
 +			errors.push(`Invalid content fields: ${t.id}`);
 +		}
 +	}
@@ -8472,9 +8563,10 @@ index 00000000000..6490f9faf5e
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
+index 00000000000..f58df8a7e4d
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,1195 @@
+@@ -0,0 +1,1218 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8614,7 +8706,7 @@ new file mode 100644
 +			const request = payload as Partial<MultiplexerRequest> | undefined;
 +			if (request?.schemaVersion !== 1) { throw new Error('Unsupported multiplexer command schema'); }
 +			const command = request.command;
-+			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles', 'setSyncedMachineMetadata'].includes(command.type)) {
++			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'navigateBrowserSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles', 'setSyncedMachineMetadata'].includes(command.type)) {
 +				throw new Error('Invalid multiplexer command');
 +			}
 +			if (command.type === 'profiles' && Object.keys(command).some(key => key !== 'type')) { throw new Error('Invalid profiles command'); }
@@ -9107,6 +9199,24 @@ new file mode 100644
 +				owner.send('vscode:workingAreaDockSurface', { dropTarget: command.dropTarget, relativeTo: command.relativeTo, direction: command.direction, resource: command.resource, viewId: command.viewId });
 +				break;
 +			}
++			case 'navigateBrowserSurface': {
++				if (typeof command.tileId !== 'string' || !command.tileId) { throw new Error('Invalid browser surface target'); }
++				const surface = layout?.tiles.find(tile => tile.id === command.tileId && tile.ownerTileId && tile.content.kind === 'browser');
++				if (!surface) { throw new Error('Unknown browser surface'); }
++				if (command.url !== undefined) {
++					if (typeof command.url !== 'string' || command.url.length > 8192 || /[\x00-\x1f\x7f]/.test(command.url)) { throw new Error('Invalid browser tile URL'); }
++					let parsedUrl: URL;
++					try { parsedUrl = new URL(command.url); } catch { throw new Error('Invalid browser tile URL'); }
++					if (!['http:', 'https:', 'file:', 'about:'].includes(parsedUrl.protocol)) { throw new Error('Unsupported browser tile URL scheme'); }
++				}
++				session.shell.activate(surface.id);
++				session.shell.focusTile(surface.id);
++				const owner = session.shell.getTile(surface.ownerTileId!);
++				if (owner?.isReady) {
++					owner.send('vscode:workingAreaNavigateBrowser', { tileId: surface.id, url: command.url });
++				}
++				break;
++			}
 +			case 'addSurface': {
 +				const owner = [...session.shell.runtimeTiles].find(tile => tile.id === windowId);
 +				if (!owner || owner.descriptor.content.kind !== 'project' || typeof command.tileId !== 'string' || !/^[0-9a-f-]{36}$/i.test(command.tileId) || !command.content || command.content.kind === 'project') { throw new Error('Select a project-owned surface'); }
@@ -9114,6 +9224,11 @@ new file mode 100644
 +				const content = command.content.kind === 'file' ? { ...command.content, resource: URI.revive(command.content.resource) } : command.content;
 +				if (content.kind === 'file' && content.resource.scheme !== 'untitled') {
 +					parseWorkingAreaLaunch({ version: 1, requestId: command.tileId, targets: [{ workspaceUri: owner.descriptor.runtimeTarget.workspace.toString(), resourceUri: content.resource.toString() }], destination: 'workingArea', focus: 'preserve' });
++				}
++				if (content.kind === 'browser' && content.url !== undefined) {
++					let parsedUrl: URL;
++					try { parsedUrl = new URL(content.url); } catch { throw new Error('Invalid browser tile URL'); }
++					if (!['http:', 'https:', 'file:', 'about:'].includes(parsedUrl.protocol)) { throw new Error('Unsupported browser tile URL scheme'); }
 +				}
 +				const source = layout!.tiles.find(tile => tile.id === owner.descriptor.id)!;
 +				const descriptor = { id: command.tileId, ownerTileId: source.id, runtimeTarget: source.runtimeTarget, profileId: source.profileId, content };
@@ -11471,9 +11586,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts
 new file mode 100644
+index 00000000000..9c7ac5a5bc0
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,181 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -11620,6 +11736,39 @@ new file mode 100644
 +		assert.deepStrictEqual(validateLayout(removed), []);
 +		assert.strictEqual(removeTile(createLayout(tile('last')), 'last'), undefined);
 +		assert.throws(() => removeTile(initial, 'unknown'), /Unknown tile/);
++	});
++
++	test('validates and revives browser and titled editor surface tiles while rejecting unsafe URLs', () => {
++		const owner = { ...tile('owner'), profileId: 'profile-a' };
++		const browserSurface: TileDescriptor = {
++			id: 'atlas',
++			ownerTileId: owner.id,
++			runtimeTarget: owner.runtimeTarget,
++			profileId: owner.profileId,
++			content: { kind: 'browser', url: 'https://auth.example.com/atlas/', title: 'Atlas' }
++		};
++		const panelSurface: TileDescriptor = {
++			id: 'panel',
++			ownerTileId: owner.id,
++			runtimeTarget: owner.runtimeTarget,
++			profileId: owner.profileId,
++			content: { kind: 'editors', title: 'Project Hub' }
++		};
++		let layout = splitActiveTile(createLayout(owner), browserSurface, 'right');
++		layout = splitActiveTile(layout, panelSurface, 'down');
++		const restored = reviveLayout(JSON.parse(JSON.stringify(layout)));
++		assert.deepStrictEqual(restored.tiles[1].content, browserSurface.content);
++		assert.deepStrictEqual(restored.tiles[2].content, panelSurface.content);
++
++		for (const badContent of [
++			{ kind: 'browser' as const, url: 'javascript:alert(1)' },
++			{ kind: 'browser' as const, url: 'not-a-url' },
++			{ kind: 'browser' as const, title: '' },
++			{ kind: 'editors' as const, title: '' }
++		]) {
++			const invalid: TileDescriptor = { ...browserSurface, id: 'bad', content: badContent };
++			assert.throws(() => splitActiveTile(createLayout(owner), invalid, 'right'), /Invalid content/);
++		}
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerLayoutReflow.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerLayoutReflow.test.ts
@@ -13070,9 +13219,10 @@ index 00000000000..45706fb6e7c
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
 new file mode 100644
+index 00000000000..86e4c2f4ca3
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
-@@ -0,0 +1,244 @@
+@@ -0,0 +1,251 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13098,6 +13248,7 @@ new file mode 100644
 +}
 +
 +.project-area-utilities > button,
++.project-area-utility-panel > button,
 +.project-area-file > button {
 +	font: inherit;
 +	color: var(--vscode-tab-inactiveForeground);
@@ -13110,6 +13261,7 @@ new file mode 100644
 +}
 +
 +.project-area-utilities > button[aria-selected="true"],
++.project-area-utility-panel > button[aria-selected="true"],
 +.project-area-file > button[aria-selected="true"] {
 +	color: var(--vscode-tab-activeForeground);
 +	background: var(--vscode-tab-activeBackground);
@@ -13117,9 +13269,13 @@ new file mode 100644
 +}
 +
 +.project-area-utilities > button:hover,
++.project-area-utility-panel > button:hover,
 +.project-area-file > button:hover { background: var(--vscode-tab-hoverBackground); }
 +.project-area-utilities > button:focus-visible,
++.project-area-utility-panel > button:focus-visible,
 +.project-area-file > button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -2px; }
++.project-area-utility-panel { display: flex; flex: 0 0 auto; border-left: 1px solid var(--vscode-tab-border, transparent); }
++.project-area-utility-panel > .project-area-close { padding: 0 7px; }
 +.project-area-file { display: flex; flex: 0 0 auto; }
 +.project-area-file > .project-area-close { padding: 0 7px; }
 +.project-area-body { position: relative; overflow: hidden; }
@@ -13303,6 +13459,7 @@ new file mode 100644
 +}
 +
 +html.multiplexer-tile-tinted .project-area-utilities > button[aria-selected="true"],
++html.multiplexer-tile-tinted .project-area-utility-panel > button[aria-selected="true"],
 +html.multiplexer-tile-tinted .project-area-file > button[aria-selected="true"],
 +html.multiplexer-tile-tinted .project-area-terminal-tab.active {
 +	box-shadow: inset 0 -2px var(--multiplexer-machine-tint-rail, var(--multiplexer-machine-tint));
@@ -13319,7 +13476,7 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts b/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts
 new file mode 100644
-index 00000000000..40cfd6aa1b4
+index 00000000000..700aaee3a06
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts
 @@ -0,0 +1,164 @@
@@ -13345,9 +13502,9 @@ index 00000000000..40cfd6aa1b4
 +import { TUNNEL_VIEW_ID } from '../../../services/remote/common/remoteExplorerService.js';
 +import { Registry } from '../../../../platform/registry/common/platform.js';
 +import { OutputViewPane } from '../../output/browser/outputView.js';
-+import { ProjectAreaUtility } from '../common/projectAreaEditorInput.js';
++import { ProjectAreaBaseUtility } from '../common/projectAreaEditorInput.js';
 +
-+export type PanelUtility = Exclude<ProjectAreaUtility, 'files' | 'terminal'>;
++export type PanelUtility = Exclude<ProjectAreaBaseUtility, 'files' | 'terminal'>;
 +
 +const viewIds: Record<PanelUtility, string> = {
 +	output: OUTPUT_VIEW_ID,
@@ -13489,10 +13646,10 @@ index 00000000000..40cfd6aa1b4
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/projectArea.contribution.ts b/src/vs/workbench/contrib/projectArea/browser/projectArea.contribution.ts
 new file mode 100644
-index 00000000000..73f7f379cee
+index 00000000000..4c46b85bb1c
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/projectArea.contribution.ts
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,63 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13507,8 +13664,8 @@ index 00000000000..73f7f379cee
 +import { EditorPaneDescriptor, IEditorPaneRegistry } from '../../../browser/editor.js';
 +import { EditorExtensions, IEditorFactoryRegistry } from '../../../common/editor.js';
 +import { IEditorGroup, IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
-+import { ProjectAreaEditorInput } from '../common/projectAreaEditorInput.js';
-+import { PROJECT_AREA_ENABLED_STORAGE_KEY } from '../common/projectArea.js';
++import { isProjectAreaBaseUtility, ProjectAreaBaseUtility, ProjectAreaEditorInput } from '../common/projectAreaEditorInput.js';
++import { PROJECT_AREA_ENABLED_STORAGE_KEY, PROJECT_AREA_LAST_UTILITY_STORAGE_KEY } from '../common/projectArea.js';
 +import { ProjectAreaEditor } from './projectAreaEditor.js';
 +import { ProjectAreaEditorSerializer } from './projectAreaEditorSerializer.js';
 +
@@ -13519,13 +13676,27 @@ index 00000000000..73f7f379cee
 +	const storageService = accessor.get(IStorageService);
 +	const instantiationService = accessor.get(IInstantiationService);
 +	storageService.store(PROJECT_AREA_ENABLED_STORAGE_KEY, true, StorageScope.WORKSPACE, StorageTarget.MACHINE);
++	const savedUtility = storageService.get(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, StorageScope.WORKSPACE);
++	const preferredUtility: ProjectAreaBaseUtility = isProjectAreaBaseUtility(savedUtility) ? savedUtility : 'terminal';
 +	const existing = group.editors.find((editor): editor is ProjectAreaEditorInput => editor instanceof ProjectAreaEditorInput);
 +	const active = group.activeEditor;
 +	if (!existing && active) {
 +		// Group routing migrates all existing inputs without disposing their buffers.
 +		await group.openEditor(active, { pinned: group.isPinned(active), preserveFocus });
++		const created = group.editors.find((editor): editor is ProjectAreaEditorInput => editor instanceof ProjectAreaEditorInput);
++		if (created && !created.standaloneUtility) {
++			created.setActiveUtility(preferredUtility);
++			storageService.store(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, preferredUtility, StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		}
 +	} else {
-+		await group.openEditor(existing ?? instantiationService.createInstance(ProjectAreaEditorInput), { pinned: true, preserveFocus });
++		const target = existing ?? instantiationService.createInstance(ProjectAreaEditorInput);
++		if (!existing && !target.standaloneUtility) {
++			target.setActiveUtility(preferredUtility);
++			storageService.store(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, preferredUtility, StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		} else if (existing && !existing.standaloneUtility && isProjectAreaBaseUtility(existing.activeUtility)) {
++			storageService.store(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, existing.activeUtility, StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		}
++		await group.openEditor(target, { pinned: true, preserveFocus });
 +	}
 +	return group.editors.find((editor): editor is ProjectAreaEditorInput => editor instanceof ProjectAreaEditorInput)!;
 +}
@@ -13544,10 +13715,10 @@ index 00000000000..73f7f379cee
 +});
 diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
 new file mode 100644
-index 00000000000..cc70db92b74
+index 00000000000..a3c8c1bde2e
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
-@@ -0,0 +1,441 @@
+@@ -0,0 +1,546 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13577,7 +13748,7 @@ index 00000000000..cc70db92b74
 +import { EditorExtensions, EditorInputCapabilities, IEditorControl, IEditorOpenContext, IVisibleEditorPane } from '../../../common/editor.js';
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
-+import { ProjectAreaEditorInput, ProjectAreaUtility } from '../common/projectAreaEditorInput.js';
++import { ProjectAreaBaseUtility, ProjectAreaEditorInput } from '../common/projectAreaEditorInput.js';
 +import { PanelUtility, PanelUtilityEditor } from './panelUtilityEditors.js';
 +import { TerminalUtilityEditor } from './terminalUtilityEditor.js';
 +
@@ -13597,6 +13768,7 @@ index 00000000000..cc70db92b74
 +interface ProjectAreaViewState {
 +	readonly projectArea: true;
 +	readonly files: readonly (object | undefined)[];
++	readonly panels?: readonly (object | undefined)[];
 +}
 +
 +export class ProjectAreaEditor extends EditorPane {
@@ -13604,11 +13776,13 @@ index 00000000000..cc70db92b74
 +	private readonly session = this._register(new DisposableStore());
 +	private readonly children = new Map<EditorInput, ChildPane>();
 +	private readonly tabs = new Map<EditorInput, FileTab>();
++	private readonly panelTabs = new Map<EditorInput, FileTab>();
 +	private readonly panels = new Map<PanelUtility, { host: PanelUtilityEditor; container: HTMLElement }>();
-+	private readonly utilities = new Map<ProjectAreaUtility, HTMLButtonElement>();
++	private readonly utilities = new Map<ProjectAreaBaseUtility, HTMLButtonElement>();
 +	private readonly updates = new Sequencer();
 +	private cancellation = new CancellationTokenSource();
 +	private terminal: { host: TerminalUtilityEditor; container: HTMLElement } | undefined;
++	private utilityBar!: HTMLElement;
 +	private fileTabs!: HTMLElement;
 +	private body!: HTMLElement;
 +	private empty!: HTMLElement;
@@ -13617,6 +13791,7 @@ index 00000000000..cc70db92b74
 +	private boundarySashes: IBoundarySashes | undefined;
 +	private context: IEditorOpenContext = Object.create(null);
 +	private dragging: EditorInput | undefined;
++	private draggingPanel: EditorInput | undefined;
 +	private activePane: EditorPane | undefined;
 +	private readonly _onDidChangeActiveChildPane = this._register(new Emitter<void>());
 +	readonly onDidChangeActiveChildPane: BaseEvent<void> = this._onDidChangeActiveChildPane.event;
@@ -13653,11 +13828,12 @@ index 00000000000..cc70db92b74
 +		this._register(addDisposableListener(parent.ownerDocument, 'focusin', rememberCommandOwner, true));
 +		this._register(addDisposableListener(parent.ownerDocument, 'pointerdown', rememberCommandOwner, true));
 +		const utilities = parent.appendChild($('.project-area-utilities', { role: 'tablist', 'aria-label': localize('utilities', "Project Utilities") }));
-+		const labels: Record<ProjectAreaUtility, string> = {
++		this.utilityBar = utilities;
++		const labels: Record<ProjectAreaBaseUtility, string> = {
 +			files: localize('files', "Files"), terminal: localize('terminal', "Terminal"), output: localize('output', "Output"),
 +			ports: localize('ports', "Ports"), problems: localize('problems', "Problems")
 +		};
-+		for (const utility of Object.keys(labels) as ProjectAreaUtility[]) {
++		for (const utility of Object.keys(labels) as ProjectAreaBaseUtility[]) {
 +			const button = utilities.appendChild($('button', { type: 'button', role: 'tab' }, labels[utility])) as HTMLButtonElement;
 +			button.id = `project-area-${this.group.id}-${utility}`;
 +			button.setAttribute('aria-controls', `project-area-${this.group.id}-body`);
@@ -13666,7 +13842,12 @@ index 00000000000..cc70db92b74
 +				if (this.input instanceof ProjectAreaEditorInput) { this.input.setActiveUtility(utility); }
 +			}));
 +		}
-+		this._register(addDisposableListener(utilities, 'keydown', event => this.navigateTabs(event, [...this.utilities.values()])));
++		this._register(addDisposableListener(utilities, 'keydown', event => {
++			const panelButtons = this.input instanceof ProjectAreaEditorInput
++				? this.input.panels.map(panel => this.panelTabs.get(panel)?.button).filter((btn): btn is HTMLButtonElement => !!btn)
++				: [];
++			this.navigateTabs(event, [...this.utilities.values(), ...panelButtons]);
++		}));
 +		this.fileTabs = parent.appendChild($('.project-area-files', { role: 'tablist', 'aria-label': localize('openFiles', "Open Files") }));
 +		this._register(addDisposableListener(this.fileTabs, 'keydown', event => {
 +			if (!(this.input instanceof ProjectAreaEditorInput)) { return; }
@@ -13714,6 +13895,12 @@ index 00000000000..cc70db92b74
 +				const childState = state.files?.[index];
 +				if (childState && typeof childState === 'object') { this.restoredStates.set(child, childState); }
 +			}
++			if (Array.isArray(state.panels)) {
++				for (const [index, panel] of input.panels.entries()) {
++					const panelState = state.panels[index];
++					if (panelState && typeof panelState === 'object') { this.restoredStates.set(panel, panelState); }
++				}
++			}
 +		}
 +		if (changed) {
 +			this.session.add(input.onDidChangeState(() => {
@@ -13734,12 +13921,28 @@ index 00000000000..cc70db92b74
 +				this.tabs.delete(child);
 +				this.restoredStates.delete(child);
 +				const host = this.children.get(child);
-+				if (host) {
++				if (host && !input.panels.includes(child)) {
 +					host.pane.setVisible(false);
 +					host.pane.clearInput();
 +					host.disposables.dispose();
 +					host.container.remove();
 +					this.children.delete(child);
++				}
++			}
++		}
++		for (const [panel, tab] of this.panelTabs) {
++			if (!input.panels.includes(panel)) {
++				tab.disposables.dispose();
++				tab.element.remove();
++				this.panelTabs.delete(panel);
++				this.restoredStates.delete(panel);
++				const host = this.children.get(panel);
++				if (host && !input.files.includes(panel)) {
++					host.pane.setVisible(false);
++					host.pane.clearInput();
++					host.disposables.dispose();
++					host.container.remove();
++					this.children.delete(panel);
 +				}
 +			}
 +		}
@@ -13798,8 +14001,123 @@ index 00000000000..cc70db92b74
 +			button.setAttribute('aria-selected', String(input.activeUtility === utility));
 +			button.tabIndex = input.activeUtility === utility ? 0 : -1;
 +		}
-+		this.utilities.get('files')!.parentElement!.hidden = !!input.standaloneUtility;
++		let previousPanel: HTMLElement | undefined = this.utilities.get('problems');
++		for (const panel of input.panels) {
++			let tab = this.panelTabs.get(panel);
++			if (!tab) {
++				const disposables = new DisposableStore();
++				const element = $('.project-area-utility-panel', { draggable: true });
++				const button = element.appendChild($('button', { type: 'button', role: 'tab' })) as HTMLButtonElement;
++				button.id = `project-area-${this.group.id}-panel-${this.tabSequence++}`;
++				button.setAttribute('aria-controls', this.body.id);
++				const close = element.appendChild($('button', { type: 'button', class: 'project-area-close', 'aria-label': localize('closePanel', "Close {0}", panel.getName()) }, '×')) as HTMLButtonElement;
++				tab = { element, button, close, disposables };
++				this.panelTabs.set(panel, tab);
++				disposables.add(addDisposableListener(button, 'click', event => {
++					input.activatePanel(panel);
++					if (event.detail > 0) {
++						this.updates.queue(async () => {
++							if (this.input === input && input.activeUtility === 'panel' && input.activePanel === panel) { this.focus(); }
++						}).catch(error => this.notificationService.error(error));
++					}
++				}));
++				disposables.add(addDisposableListener(close, 'click', () => this.closeFile(panel).catch(error => this.notificationService.error(error))));
++				disposables.add(addDisposableListener(element, 'dragstart', event => {
++					this.draggingPanel = panel;
++					if (event.dataTransfer) {
++						event.dataTransfer.effectAllowed = 'move';
++						if (panel.resource) { event.dataTransfer.setData('application/vnd.vscodium.working-area-resource', panel.resource.toString()); }
++					}
++					event.stopPropagation();
++				}));
++				disposables.add(addDisposableListener(element, 'dragend', () => this.draggingPanel = undefined));
++				disposables.add(addDisposableListener(element, 'dragover', event => {
++					if (this.draggingPanel) { event.preventDefault(); event.stopPropagation(); }
++				}));
++				disposables.add(addDisposableListener(element, 'drop', event => {
++					if (this.draggingPanel) {
++						event.preventDefault(); event.stopPropagation();
++						input.movePanel(this.draggingPanel, input.panels.indexOf(panel));
++						this.draggingPanel = undefined;
++					}
++				}));
++			}
++			const expected = previousPanel ? previousPanel.nextElementSibling : this.utilityBar.firstElementChild;
++			if (expected !== tab.element) { this.utilityBar.insertBefore(tab.element, expected); }
++			previousPanel = tab.element;
++			const label = `${panel.isDirty() ? '● ' : ''}${panel.getName()}`;
++			if (tab.button.textContent !== label) { tab.button.textContent = label; }
++			tab.button.title = panel.getTitle();
++			const selected = input.activeUtility === 'panel' && input.activePanel === panel;
++			tab.button.setAttribute('aria-selected', String(selected));
++			tab.button.tabIndex = selected ? 0 : -1;
++			tab.close.setAttribute('aria-label', localize('closePanel', "Close {0}", panel.getName()));
++		}
++		this.utilityBar.hidden = !!input.standaloneUtility;
 +		this.fileTabs.hidden = input.activeUtility !== 'files';
++	}
++
++	private async mountChildEditor(input: ProjectAreaEditorInput, child: EditorInput, isStillActive: () => boolean): Promise<EditorPane | undefined> {
++		const descriptor = child.hasCapability(EditorInputCapabilities.RequiresTrust) && !this.workspaceTrustService.isWorkspaceTrusted()
++			? WorkspaceTrustRequiredPlaceholderEditor.DESCRIPTOR
++			: Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).getEditorPane(child);
++		if (!descriptor || descriptor.typeId === ProjectAreaEditor.ID) { throw new Error(`Cannot embed editor ${child.typeId}`); }
++		let host = this.children.get(child);
++		if (host && !descriptor.describes(host.pane) && !(host.pane instanceof ErrorPlaceholderEditor)) {
++			host.pane.setVisible(false);
++			host.pane.clearInput();
++			host.disposables.dispose();
++			host.container.remove();
++			this.children.delete(child);
++			host = undefined;
++		}
++		if (!host) {
++			const container = this.body.appendChild($('.project-area-child.editor-instance'));
++			const disposables = new DisposableStore();
++			const bindChildPane = (childPane: EditorPane): void => {
++				childPane.create(container);
++				if (this.boundarySashes) { childPane.setBoundarySashes(this.boundarySashes); }
++				disposables.add(childPane.onDidChangeControl(() => { if (this.activePane === childPane) { this._onDidChangeControl.fire(); } }));
++				disposables.add(childPane.onDidFocus(() => { if (this.activePane === childPane) { this._onDidFocus?.fire(); } }));
++				disposables.add(childPane.onDidChangeSizeConstraints(e => { if (this.activePane === childPane) { this._onDidChangeChildSizeConstraints.fire(e); } }));
++			};
++			const childPane = disposables.add(descriptor.instantiate(this.instantiationService, this.group));
++			host = { pane: childPane, container, disposables };
++			this.children.set(child, host);
++			container.hidden = true;
++			bindChildPane(childPane);
++			const viewState = this.restoredStates.get(child);
++			try {
++				await childPane.setInput(child, viewState ? { viewState } : undefined, this.context, this.cancellation.token);
++			} catch (error) {
++				childPane.clearInput();
++				disposables.clear();
++				container.textContent = '';
++				if (this.cancellation.token.isCancellationRequested || isCancellationError(error)) {
++					disposables.dispose();
++					container.remove();
++					this.children.delete(child);
++					return undefined;
++				}
++				this.logService.error(error);
++				const placeholder = disposables.add(ErrorPlaceholderEditor.DESCRIPTOR.instantiate(this.instantiationService, this.group));
++				host = { pane: placeholder, container, disposables };
++				this.children.set(child, host);
++				bindChildPane(placeholder);
++				const placeholderOptions: IErrorEditorPlaceholderOptions = { error: error instanceof Error ? error : new Error(String(error)) };
++				try {
++					await placeholder.setInput(child, placeholderOptions, this.context, this.cancellation.token);
++				} catch (placeholderError) {
++					placeholder.clearInput();
++					disposables.dispose();
++					container.remove();
++					this.children.delete(child);
++					throw placeholderError;
++				}
++			}
++		}
++		if (this.input !== input || !isStillActive()) { return undefined; }
++		return host.pane;
 +	}
 +
 +	private async showActive(input: ProjectAreaEditorInput): Promise<void> {
@@ -13808,66 +14126,12 @@ index 00000000000..cc70db92b74
 +		let pane: EditorPane | undefined;
 +		if (utility === 'files' && input.activeFile) {
 +			const child = input.activeFile;
-+			const descriptor = child.hasCapability(EditorInputCapabilities.RequiresTrust) && !this.workspaceTrustService.isWorkspaceTrusted()
-+				? WorkspaceTrustRequiredPlaceholderEditor.DESCRIPTOR
-+				: Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane).getEditorPane(child);
-+			if (!descriptor || descriptor.typeId === ProjectAreaEditor.ID) { throw new Error(`Cannot embed editor ${child.typeId}`); }
-+			let host = this.children.get(child);
-+			if (host && !descriptor.describes(host.pane) && !(host.pane instanceof ErrorPlaceholderEditor)) {
-+				host.pane.setVisible(false);
-+				host.pane.clearInput();
-+				host.disposables.dispose();
-+				host.container.remove();
-+				this.children.delete(child);
-+				host = undefined;
-+			}
-+			if (!host) {
-+				const container = this.body.appendChild($('.project-area-child.editor-instance'));
-+				const disposables = new DisposableStore();
-+				const bindChildPane = (childPane: EditorPane): void => {
-+					childPane.create(container);
-+					if (this.boundarySashes) { childPane.setBoundarySashes(this.boundarySashes); }
-+					disposables.add(childPane.onDidChangeControl(() => { if (this.activePane === childPane) { this._onDidChangeControl.fire(); } }));
-+					disposables.add(childPane.onDidFocus(() => { if (this.activePane === childPane) { this._onDidFocus?.fire(); } }));
-+					disposables.add(childPane.onDidChangeSizeConstraints(e => { if (this.activePane === childPane) { this._onDidChangeChildSizeConstraints.fire(e); } }));
-+				};
-+				const childPane = disposables.add(descriptor.instantiate(this.instantiationService, this.group));
-+				host = { pane: childPane, container, disposables };
-+				this.children.set(child, host);
-+				container.hidden = true;
-+				bindChildPane(childPane);
-+				const viewState = this.restoredStates.get(child);
-+				try {
-+					await childPane.setInput(child, viewState ? { viewState } : undefined, this.context, this.cancellation.token);
-+				} catch (error) {
-+					childPane.clearInput();
-+					disposables.clear();
-+					container.textContent = '';
-+					if (this.cancellation.token.isCancellationRequested || isCancellationError(error)) {
-+						disposables.dispose();
-+						container.remove();
-+						this.children.delete(child);
-+						return;
-+					}
-+					this.logService.error(error);
-+					const placeholder = disposables.add(ErrorPlaceholderEditor.DESCRIPTOR.instantiate(this.instantiationService, this.group));
-+					host = { pane: placeholder, container, disposables };
-+					this.children.set(child, host);
-+					bindChildPane(placeholder);
-+					const placeholderOptions: IErrorEditorPlaceholderOptions = { error: error instanceof Error ? error : new Error(String(error)) };
-+					try {
-+						await placeholder.setInput(child, placeholderOptions, this.context, this.cancellation.token);
-+					} catch (placeholderError) {
-+						placeholder.clearInput();
-+						disposables.dispose();
-+						container.remove();
-+						this.children.delete(child);
-+						throw placeholderError;
-+					}
-+				}
-+			}
-+			if (input.activeFile !== child) { return; }
-+			pane = host.pane;
++			pane = await this.mountChildEditor(input, child, () => input.activeUtility === 'files' && input.activeFile === child);
++			if (!pane) { return; }
++		} else if (utility === 'panel' && input.activePanel) {
++			const panel = input.activePanel;
++			pane = await this.mountChildEditor(input, panel, () => input.activeUtility === 'panel' && input.activePanel === panel);
++			if (!pane) { return; }
 +		} else if (utility === 'terminal') {
 +			if (!this.terminal) {
 +				const container = this.body.appendChild($('.project-area-terminal'));
@@ -13877,7 +14141,7 @@ index 00000000000..cc70db92b74
 +			const terminal = this.terminal.host;
 +			await terminal.show(this.context, this.cancellation.token);
 +			pane = terminal.pane;
-+		} else if (utility !== 'files' && !this.panels.has(utility)) {
++		} else if (utility !== 'files' && utility !== 'panel' && !this.panels.has(utility)) {
 +			const container = this.body.appendChild($('.project-area-panel.monaco-pane-view'));
 +			container.hidden = true;
 +			try {
@@ -13895,7 +14159,11 @@ index 00000000000..cc70db92b74
 +			this._onDidChangeActiveChildPane.fire();
 +			this._onDidChangeChildSizeConstraints.fire(undefined);
 +		}
-+		const label = utility === 'files' && input.activeFile ? this.tabs.get(input.activeFile)?.button : this.utilities.get(utility);
++		const label = utility === 'files' && input.activeFile
++			? this.tabs.get(input.activeFile)?.button
++			: utility === 'panel' && input.activePanel
++				? this.panelTabs.get(input.activePanel)?.button
++				: utility !== 'panel' ? this.utilities.get(utility) : undefined;
 +		if (label) { this.body.setAttribute('aria-labelledby', label.id); }
 +		this.updateVisibility();
 +		this.layout(this.dimension, this.position);
@@ -13904,7 +14172,8 @@ index 00000000000..cc70db92b74
 +	private updateVisibility(): void {
 +		const input = this.input instanceof ProjectAreaEditorInput ? this.input : undefined;
 +		for (const [child, host] of this.children) {
-+			const selected = input?.activeUtility === 'files' && input.activeFile === child;
++			const selected = (input?.activeUtility === 'files' && input.activeFile === child)
++				|| (input?.activeUtility === 'panel' && input.activePanel === child);
 +			host.container.hidden = !selected;
 +			host.pane.setVisible(selected && this.isVisible());
 +		}
@@ -13925,14 +14194,14 @@ index 00000000000..cc70db92b74
 +
 +	get scopedInstantiationService(): IInstantiationService | undefined {
 +		const utility = this.input instanceof ProjectAreaEditorInput ? this.input.activeUtility : undefined;
-+		return this.utilityCommandFocus && this.isVisible() && utility && utility !== 'files' && utility !== 'terminal' ? this.panels.get(utility)?.host.scopedInstantiationService : undefined;
++		return this.utilityCommandFocus && this.isVisible() && utility && utility !== 'files' && utility !== 'terminal' && utility !== 'panel' ? this.panels.get(utility)?.host.scopedInstantiationService : undefined;
 +	}
 +
 +	override setOptions(options: IEditorOptions | undefined): void { super.setOptions(options); this.activePane?.setOptions(options); }
 +	override getControl(): IEditorControl | undefined { return this.activePane?.getControl(); }
 +	override get scopedContextKeyService() {
 +		const utility = this.input instanceof ProjectAreaEditorInput ? this.input.activeUtility : undefined;
-+		return utility && utility !== 'files' && utility !== 'terminal' ? this.panels.get(utility)?.host.contextKeyService : this.activePane?.scopedContextKeyService;
++		return utility && utility !== 'files' && utility !== 'terminal' && utility !== 'panel' ? this.panels.get(utility)?.host.contextKeyService : this.activePane?.scopedContextKeyService;
 +	}
 +	getChildViewState(input: EditorInput): object | undefined {
 +		return this.children.get(input)?.pane.getViewState() ?? this.restoredStates.get(input);
@@ -13940,14 +14209,19 @@ index 00000000000..cc70db92b74
 +
 +	override getViewState(): ProjectAreaViewState | undefined {
 +		if (!(this.input instanceof ProjectAreaEditorInput)) { return undefined; }
-+		return { projectArea: true, files: this.input.files.map(child => this.children.get(child)?.pane.getViewState() ?? this.restoredStates.get(child)) };
++		return {
++			projectArea: true,
++			files: this.input.files.map(child => this.children.get(child)?.pane.getViewState() ?? this.restoredStates.get(child)),
++			...(this.input.panels.length ? { panels: this.input.panels.map(panel => this.children.get(panel)?.pane.getViewState() ?? this.restoredStates.get(panel)) } : {})
++		};
 +	}
 +	override setVisible(visible: boolean): void { super.setVisible(visible); if (this.body) { this.updateVisibility(); } }
 +	override focus(): void {
 +		const utility = this.input instanceof ProjectAreaEditorInput ? this.input.activeUtility : 'files';
-+		if (utility !== 'files' && utility !== 'terminal') { this.panels.get(utility)?.host.focus(); }
++		if (utility !== 'files' && utility !== 'terminal' && utility !== 'panel') { this.panels.get(utility)?.host.focus(); }
 +		else if (this.activePane) { this.activePane.focus(); }
-+		else { this.utilities.get(utility)?.focus(); }
++		else if (utility === 'panel' && this.input instanceof ProjectAreaEditorInput && this.input.activePanel) { this.panelTabs.get(this.input.activePanel)?.button.focus(); }
++		else if (utility !== 'panel') { this.utilities.get(utility)?.focus(); }
 +	}
 +	override setBoundarySashes(sashes: IBoundarySashes): void {
 +		this.boundarySashes = sashes;
@@ -13965,7 +14239,7 @@ index 00000000000..cc70db92b74
 +		if (this.input instanceof ProjectAreaEditorInput) {
 +			const utility = this.input.activeUtility;
 +			if (utility === 'terminal') { this.terminal?.host.layout(content); }
-+			else if (utility === 'files') { this.activePane?.layout(content, childPosition); }
++			else if (utility === 'files' || utility === 'panel') { this.activePane?.layout(content, childPosition); }
 +			else { this.panels.get(utility)?.host.layout(content); }
 +		}
 +	}
@@ -13975,15 +14249,17 @@ index 00000000000..cc70db92b74
 +		this.session.clear();
 +		for (const { pane, disposables } of this.children.values()) { pane.setVisible(false); pane.clearInput(); disposables.dispose(); }
 +		for (const tab of this.tabs.values()) { tab.disposables.dispose(); tab.element.remove(); }
++		for (const tab of this.panelTabs.values()) { tab.disposables.dispose(); tab.element.remove(); }
 +		for (const { container } of this.children.values()) { container.remove(); }
 +		for (const { container } of this.panels.values()) { container.remove(); }
 +		this.terminal?.container.remove();
-+		this.children.clear(); this.tabs.clear(); this.panels.clear();
++		this.children.clear(); this.tabs.clear(); this.panelTabs.clear(); this.panels.clear();
 +		this.terminal = undefined;
 +		const hadActivePane = !!this.activePane;
 +		this.activePane = undefined;
 +		if (hadActivePane) { this._onDidChangeActiveChildPane.fire(); }
 +		this.dragging = undefined;
++		this.draggingPanel = undefined;
 +		this.restoredStates.clear();
 +		super.clearInput();
 +	}
@@ -13991,9 +14267,10 @@ index 00000000000..cc70db92b74
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditorSerializer.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditorSerializer.ts
 new file mode 100644
+index 00000000000..ce64dba9ffb
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditorSerializer.ts
-@@ -0,0 +1,337 @@
+@@ -0,0 +1,364 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -14072,6 +14349,8 @@ new file mode 100644
 +	readonly terminals: SerializedChild[];
 +	readonly activeTerminal: number;
 +	readonly terminalLayout?: SerializedTerminalLayout;
++	readonly panels?: SerializedChild[];
++	readonly activePanel?: number;
 +	readonly standaloneUtility?: 'output' | 'ports' | 'problems';
 +}
 +
@@ -14239,6 +14518,15 @@ new file mode 100644
 +		}
 +
 +		const terminalLayout = serializeProjectAreaTerminalLayout(input, indexByTerminalId);
++		const panels: SerializedChild[] = [];
++		let activePanel = -1;
++		for (const child of input.panels) {
++			const serialized = this.serializeChild(registry, child);
++			if (serialized) {
++				if (child === input.activePanel) { activePanel = panels.length; }
++				panels.push(serialized);
++			}
++		}
 +
 +		const state: SerializedProjectArea = {
 +			version: 2,
@@ -14248,6 +14536,7 @@ new file mode 100644
 +			activeUtility: input.activeUtility,
 +			terminals,
 +			...(terminalLayout ? { terminalLayout } : {}),
++			...(panels.length ? { panels, activePanel: activePanel >= 0 ? activePanel : 0 } : {}),
 +			standaloneUtility: input.standaloneUtility,
 +			activeTerminal: activeTerminal >= 0 ? activeTerminal : (input.terminalInput && terminals.length ? 0 : -1)
 +		};
@@ -14273,6 +14562,8 @@ new file mode 100644
 +			!('terminals' in state) || !Array.isArray(state.terminals) || !state.terminals.every(isSerializedChild) ||
 +			!('activeTerminal' in state) || typeof state.activeTerminal !== 'number' || !Number.isInteger(state.activeTerminal) ||
 +			state.activeTerminal < -1 || state.activeTerminal >= state.terminals.length ||
++			('panels' in state && (!Array.isArray(state.panels) || !state.panels.every(isSerializedChild))) ||
++			('activePanel' in state && (typeof state.activePanel !== 'number' || !Number.isInteger(state.activePanel) || state.activePanel < -1 || ('panels' in state && Array.isArray(state.panels) && state.activePanel >= state.panels.length))) ||
 +			('standaloneUtility' in state && state.standaloneUtility !== 'output' && state.standaloneUtility !== 'ports' && state.standaloneUtility !== 'problems')) {
 +			return undefined;
 +		}
@@ -14312,7 +14603,20 @@ new file mode 100644
 +				}
 +			}
 +
-+			input.setActiveUtility(state.activeUtility);
++			let activePanelInput: EditorInput | undefined;
++			if ('panels' in state && Array.isArray(state.panels)) {
++				const savedActivePanel = 'activePanel' in state && typeof state.activePanel === 'number' ? state.activePanel : -1;
++				for (let index = 0; index < state.panels.length; index++) {
++					const child = this.deserializeChild(registry, instantiationService, state.panels[index]);
++					if (child) {
++						const opened = input.openPanel(child, { inactive: true });
++						if (index === savedActivePanel) { activePanelInput = opened; }
++					}
++				}
++				if (activePanelInput) { input.activatePanel(activePanelInput); }
++			}
++
++			input.setActiveUtility(state.activeUtility === 'panel' && !input.panels.length ? (input.files.length ? 'files' : 'terminal') : state.activeUtility);
 +			if ('standaloneUtility' in state && state.standaloneUtility) {
 +				input.setStandaloneUtility(state.standaloneUtility as 'output' | 'ports' | 'problems');
 +			}
@@ -14333,6 +14637,7 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
 new file mode 100644
+index 00000000000..4418d2d04b2
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
 @@ -0,0 +1,706 @@
@@ -14959,7 +15264,7 @@ new file mode 100644
 +		this.lastContext = context;
 +		const existing = this.input.terminalInput;
 +		this.initialized ||= !!existing || this.input.terminalInputs.length > 0;
-+		if (!existing && !this.initialized) {
++		if (!existing && !this.initialized && !this.terminalService.isProjectTransferPending) {
 +			this.initialized = true;
 +			this.creating ??= this.createInput().finally(() => this.creating = undefined);
 +			await this.creating;
@@ -15044,10 +15349,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/common/projectArea.ts b/src/vs/workbench/contrib/projectArea/common/projectArea.ts
 new file mode 100644
-index 00000000000..19808dc4178
+index 00000000000..b69fa9f0e5c
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/common/projectArea.ts
-@@ -0,0 +1,7 @@
+@@ -0,0 +1,10 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15055,12 +15360,15 @@ index 00000000000..19808dc4178
 +
 +/** Explicit workspace opt-in; ordinary workbenches never enable nested routing implicitly. */
 +export const PROJECT_AREA_ENABLED_STORAGE_KEY = 'workbench.projectArea.enabled';
++
++/** Last active built-in Project Area tab persisted per workspace (defaults to 'terminal' for new windows). */
++export const PROJECT_AREA_LAST_UTILITY_STORAGE_KEY = 'workbench.projectArea.lastUtility';
 diff --git a/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts b/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts
 new file mode 100644
-index 00000000000..0aab267d038
+index 00000000000..4315c8e7fab
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts
-@@ -0,0 +1,710 @@
+@@ -0,0 +1,883 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15068,6 +15376,7 @@ index 00000000000..0aab267d038
 +
 +import { Emitter } from '../../../../base/common/event.js';
 +import { DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
++import { Schemas } from '../../../../base/common/network.js';
 +import { URI } from '../../../../base/common/uri.js';
 +import { localize } from '../../../../nls.js';
 +import { ConfirmResult, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
@@ -15103,7 +15412,8 @@ index 00000000000..0aab267d038
 +import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 +import { ITextEditorService } from '../../../services/textfile/common/textEditorService.js';
 +
-+export type ProjectAreaUtility = 'files' | 'terminal' | 'output' | 'ports' | 'problems';
++export type ProjectAreaBaseUtility = 'files' | 'terminal' | 'output' | 'ports' | 'problems';
++export type ProjectAreaUtility = ProjectAreaBaseUtility | 'panel';
 +
 +export const PROJECT_AREA_TERMINAL_MIN_PANE_SIZE: MinPaneSize = { width: 120, height: 80 };
 +
@@ -15116,22 +15426,78 @@ index 00000000000..0aab267d038
 +	allowCenterOnExternal: true
 +};
 +
-+export function isProjectAreaUtility(value: unknown): value is ProjectAreaUtility {
++export function isProjectAreaBaseUtility(value: unknown): value is ProjectAreaBaseUtility {
 +	return value === 'files' || value === 'terminal' || value === 'output' || value === 'ports' || value === 'problems';
++}
++
++export function isProjectAreaUtility(value: unknown): value is ProjectAreaUtility {
++	return isProjectAreaBaseUtility(value) || value === 'panel';
++}
++
++const PROJECT_AREA_PANEL_SCHEMES = new Set<string>([
++	Schemas.webviewPanel,
++	Schemas.vscodeBrowser,
++	Schemas.vscodeSettings,
++	Schemas.extension,
++	Schemas.walkThrough
++]);
++
++const PROJECT_AREA_PANEL_TYPE_IDS = new Set<string>([
++	'workbench.editorinputs.browser',
++	'workbench.input.settings2',
++	'workbench.input.keybindings',
++	'workbench.extensions.input2',
++	'workbench.editors.extensionsInput',
++	'workbench.editors.runtimeExtensionsInput',
++	'workbench.editors.gettingStartedInput',
++	'workbench.editors.walkThroughInput',
++	'workbench.input.chatSession',
++	'workbench.input.interactive',
++	'workbench.input.userDataProfiles',
++	'workbench.input.workspaceTrust',
++	'workbench.input.processExplorer',
++	'workbench.input.issueReporter',
++	'workbench.input.mcpServer',
++	'workbench.input.agentPlugin',
++	'workbench.input.modelsManagement',
++	'workbench.input.aiCustomizationManagement',
++	'workbench.input.canvas'
++]);
++
++/**
++ * Classifies non-file editors (extension WebviewPanels, Integrated Browser, Settings/Extensions UI, etc.)
++ * that should appear as upper-level Project Area tabs beside Files/Terminal/Output rather than inside Files.
++ * Custom editors backed by real file resources (`file:`, `vscode-remote:`, `untitled:`) stay in Files.
++ */
++export function isProjectAreaPanelEditor(input: EditorInput): boolean {
++	if (input.typeId === 'workbench.editors.terminal' || input.typeId === ProjectAreaEditorInput.ID || input.typeId === 'workbench.input.multiDiffEditor') {
++		return false;
++	}
++	if (input instanceof SideBySideEditorInput) {
++		return isProjectAreaPanelEditor(input.primary) && isProjectAreaPanelEditor(input.secondary);
++	}
++	if (PROJECT_AREA_PANEL_TYPE_IDS.has(input.typeId)) {
++		return true;
++	}
++	const scheme = input.resource?.scheme;
++	return !!scheme && PROJECT_AREA_PANEL_SCHEMES.has(scheme);
 +}
 +
 +/** Children are borrowed: removing or disposing this container never disposes them. */
 +export class ProjectAreaEditorInput extends EditorInput {
 +	static readonly ID = 'workbench.editorinputs.projectArea';
-+	override get resource(): URI | undefined { return this.utility === 'files' ? this.selectedFile?.resource : undefined; }
++	override get resource(): URI | undefined { return this.utility === 'files' ? this.selectedFile?.resource : this.utility === 'panel' ? this.selectedPanel?.resource : undefined; }
 +	override get typeId(): string { return ProjectAreaEditorInput.ID; }
 +
 +	private readonly children: EditorInput[] = [];
++	private readonly panelInputs: EditorInput[] = [];
 +	private readonly listeners = this._register(new DisposableMap<EditorInput, DisposableStore>());
 +	private readonly stateEmitter = this._register(new Emitter<void>());
 +	readonly onDidChangeState = this.stateEmitter.event;
 +	private selectedFile: EditorInput | undefined;
++	private selectedPanel: EditorInput | undefined;
 +	private utility: ProjectAreaUtility = 'files';
++	private lastBaseUtility: ProjectAreaBaseUtility = 'files';
 +	private terminal: EditorInput | undefined;
 +	private readonly terminals: EditorInput[] = [];
 +	private terminalTree: SplitTree | undefined;
@@ -15145,13 +15511,20 @@ index 00000000000..0aab267d038
 +
 +	get files(): readonly EditorInput[] { return this.children; }
 +	get activeFile(): EditorInput | undefined { return this.selectedFile; }
++	get panels(): readonly EditorInput[] { return this.panelInputs; }
++	get activePanel(): EditorInput | undefined { return this.selectedPanel; }
 +	get activeUtility(): ProjectAreaUtility { return this.utility; }
 +	get terminalInput(): EditorInput | undefined { return this.terminal; }
 +	get terminalInputs(): readonly EditorInput[] { return this.terminals; }
 +	get terminalLayout(): SplitTree | undefined { return this.terminalTree; }
 +	get previewFile(): EditorInput | undefined { return this.preview; }
-+	get activeChild(): EditorInput | undefined { return this.utility === 'files' ? this.selectedFile : this.utility === 'terminal' ? this.terminal : undefined; }
-+	get editors(): readonly EditorInput[] { return [...this.children, ...this.terminals]; }
++	get activeChild(): EditorInput | undefined {
++		if (this.utility === 'files') { return this.selectedFile; }
++		if (this.utility === 'terminal') { return this.terminal; }
++		if (this.utility === 'panel') { return this.selectedPanel; }
++		return undefined;
++	}
++	get editors(): readonly EditorInput[] { return [...this.children, ...this.terminals, ...this.panelInputs]; }
 +	get standaloneUtility(): 'output' | 'ports' | 'problems' | undefined { return this.utilityOnly; }
 +
 +	getTerminalById(id: string): EditorInput | undefined { return this.terminalInputById.get(id); }
@@ -15160,6 +15533,7 @@ index 00000000000..0aab267d038
 +	setStandaloneUtility(utility: 'output' | 'ports' | 'problems'): void {
 +		this.utilityOnly = utility;
 +		this.utility = utility;
++		this.lastBaseUtility = utility;
 +		this.stateEmitter.fire();
 +	}
 +
@@ -15277,9 +15651,93 @@ index 00000000000..0aab267d038
 +		if (!options?.inactive || !this.selectedFile) {
 +			this.selectedFile = child;
 +			this.utility = 'files';
++			this.lastBaseUtility = 'files';
 +		}
 +		this.changed();
 +		return child;
++	}
++
++	openPanel(input: EditorInput, options?: { readonly inactive?: boolean; readonly index?: number }): EditorInput {
++		this.checkChild(input);
++		let child = this.panelInputs.find(candidate => candidate.matches(input));
++		if (!child) {
++			child = input;
++			const index = options?.index ?? this.panelInputs.length;
++			this.checkIndex(index, this.panelInputs.length);
++			this.panelInputs.splice(index, 0, child);
++			this.track(child);
++		}
++		if (!options?.inactive || !this.selectedPanel) {
++			this.selectedPanel = child;
++			if (!options?.inactive) {
++				this.utility = 'panel';
++			}
++		}
++		this.changed();
++		return child;
++	}
++
++	activatePanel(input: EditorInput): boolean {
++		const child = this.panelInputs.find(candidate => candidate.matches(input));
++		if (!child) { return false; }
++		this.selectedPanel = child;
++		this.utility = 'panel';
++		this.changed();
++		return true;
++	}
++
++	movePanel(input: EditorInput, index: number): boolean {
++		const oldIndex = this.panelInputs.findIndex(candidate => candidate.matches(input));
++		if (oldIndex < 0) { return false; }
++		this.checkIndex(index, this.panelInputs.length - 1);
++		const [child] = this.panelInputs.splice(oldIndex, 1);
++		this.panelInputs.splice(index, 0, child);
++		this.stateEmitter.fire();
++		return true;
++	}
++
++	removePanel(input: EditorInput, options?: { readonly discardConfirmed?: boolean }): boolean {
++		const index = this.panelInputs.findIndex(candidate => candidate.matches(input));
++		if (index < 0) { return false; }
++		const child = this.panelInputs[index];
++		if (child.isDirty() && !options?.discardConfirmed) { return false; }
++		return this.removePanelAt(index);
++	}
++
++	private removePanelAt(index: number): boolean {
++		const child = this.panelInputs[index];
++		this.panelInputs.splice(index, 1);
++		if (this.selectedPanel === child) { this.selectedPanel = this.panelInputs[Math.min(index, this.panelInputs.length - 1)]; }
++		if (this.utility === 'panel' && !this.selectedPanel) { this.utility = this.lastBaseUtility; }
++		this.untrack(child);
++		this.changed();
++		return true;
++	}
++
++	async closePanel(child: EditorInput, group: GroupIdentifier): Promise<boolean> {
++		if (!this.panelInputs.includes(child) || this.closing.has(child)) { return false; }
++		const pending = this.pendingSaves.get(child);
++		if (pending) {
++			const saved = await pending;
++			return saved ? this.closePanel(saved, group) : false;
++		}
++		this.closing.add(child);
++		try {
++			let closing = child;
++			if (child.isDirty() || child.closeHandler?.showConfirm()) {
++				const result = child.closeHandler ? await child.closeHandler.confirm([{ editor: child, groupId: group }]) : await this.fileDialogService.showSaveConfirm([child.getName()]);
++				if (result === ConfirmResult.CANCEL) { return false; }
++				if (result === ConfirmResult.SAVE) {
++					const saved = await this.saveFile(child, group);
++					if (!saved || saved.isDirty()) { return false; }
++					closing = saved;
++				} else {
++					await this.revertFile(child, group);
++					if (child.isDirty()) { return false; }
++				}
++			}
++			return !this.isDisposed() && this.removePanel(closing);
++		} finally { this.closing.delete(child); }
 +	}
 +
 +	pinFile(input: EditorInput): boolean {
@@ -15299,6 +15757,7 @@ index 00000000000..0aab267d038
 +		if (!child) { return false; }
 +		this.selectedFile = child;
 +		this.utility = 'files';
++		this.lastBaseUtility = 'files';
 +		this.changed();
 +		return true;
 +	}
@@ -15331,6 +15790,8 @@ index 00000000000..0aab267d038
 +		const target = this.editorGroupsService.getGroup(destinationGroup);
 +		if (!target?.contains(input, { strictEquals: true }) && !target?.editors.some(editor => editor instanceof ProjectAreaEditorInput && editor !== this && editor.editors.includes(input))) { throw new Error('The destination must own the live editor before it is detached'); }
 +		if (this.terminals.includes(input)) { return this.removeTerminal(input); }
++		const panelIndex = this.panelInputs.indexOf(input);
++		if (panelIndex >= 0) { return this.removePanelAt(panelIndex); }
 +		const index = this.children.indexOf(input);
 +		return index >= 0 ? this.removeFileAt(index) : false;
 +	}
@@ -15340,7 +15801,6 @@ index 00000000000..0aab267d038
 +		this.children.splice(index, 1);
 +		if (this.preview === child) { this.preview = undefined; }
 +		if (this.selectedFile === child) { this.selectedFile = this.children[Math.min(index, this.children.length - 1)]; }
-+		if (!this.children.length) { this.utility = 'files'; }
 +		this.untrack(child);
 +		this.changed();
 +		return true;
@@ -15374,6 +15834,16 @@ index 00000000000..0aab267d038
 +
 +	setActiveUtility(utility: ProjectAreaUtility): void {
 +		if (!isProjectAreaUtility(utility)) { throw new Error('Invalid project area utility'); }
++		if (utility === 'panel' && !this.selectedPanel) {
++			if (this.panelInputs.length) {
++				this.selectedPanel = this.panelInputs[0];
++			} else {
++				utility = this.lastBaseUtility;
++			}
++		}
++		if (isProjectAreaBaseUtility(utility)) {
++			this.lastBaseUtility = utility;
++		}
 +		if (this.utility !== utility) { this.utility = utility; this.stateEmitter.fire(); }
 +	}
 +
@@ -15604,12 +16074,13 @@ index 00000000000..0aab267d038
 +			this.syncActiveTerminalFromTree();
 +		}
 +		this.removeFile(child, { discardConfirmed: true });
++		this.removePanel(child, { discardConfirmed: true });
 +		this.untrack(child);
 +		this.changed();
 +	}
 +
 +	private untrack(child: EditorInput): void {
-+		if (!this.terminals.includes(child) && !this.children.includes(child)) { this.listeners.deleteAndDispose(child); }
++		if (!this.terminals.includes(child) && !this.children.includes(child) && !this.panelInputs.includes(child)) { this.listeners.deleteAndDispose(child); }
 +	}
 +
 +	private changed(): void {
@@ -15647,7 +16118,9 @@ index 00000000000..0aab267d038
 +	}
 +
 +	private saveChild(input: EditorInput, group: GroupIdentifier, saveAs: boolean, options?: ISaveOptions): Promise<EditorInput | undefined> {
-+		const child = this.children.find(candidate => candidate.matches(input)) ?? this.terminals.find(candidate => candidate.matches(input));
++		const child = this.children.find(candidate => candidate.matches(input))
++			?? this.panelInputs.find(candidate => candidate.matches(input))
++			?? this.terminals.find(candidate => candidate.matches(input));
 +		if (!child) { return Promise.resolve(undefined); }
 +		const pending = this.pendingSaves.get(child);
 +		if (pending) { return pending; }
@@ -15655,7 +16128,7 @@ index 00000000000..0aab267d038
 +		if (child.hasCapability(EditorInputCapabilities.Untitled)) {
 +			for (const ownerGroup of this.editorGroupsService.groups) {
 +				for (const editor of ownerGroup.editors) {
-+					if (editor instanceof ProjectAreaEditorInput && editor.children.includes(child)) { owners.add(editor); }
++					if (editor instanceof ProjectAreaEditorInput && (editor.children.includes(child) || editor.panelInputs.includes(child))) { owners.add(editor); }
 +				}
 +			}
 +		}
@@ -15671,7 +16144,7 @@ index 00000000000..0aab267d038
 +		}).then(completion.resolve, completion.reject).finally(() => {
 +			for (const owner of owners) {
 +				owner.pendingSaves.delete(child);
-+				if (child.isDisposed() && (owner.children.includes(child) || owner.terminals.includes(child))) { owner.detachDisposedChild(child); }
++				if (child.isDisposed() && (owner.children.includes(child) || owner.panelInputs.includes(child) || owner.terminals.includes(child))) { owner.detachDisposedChild(child); }
 +			}
 +		});
 +		return completion.promise;
@@ -15693,7 +16166,7 @@ index 00000000000..0aab267d038
 +
 +	/** Caller must first perform the normal save/discard check for a dirty child. */
 +	replaceFile(child: EditorInput, replacement: EditorInput, discardConfirmed = false): boolean {
-+		if (!this.children.includes(child) || child.isDirty() && !discardConfirmed) { return false; }
++		if ((!this.children.includes(child) && !this.panelInputs.includes(child)) || child.isDirty() && !discardConfirmed) { return false; }
 +		return !!this.replaceChild(child, replacement);
 +	}
 +
@@ -15708,6 +16181,13 @@ index 00000000000..0aab267d038
 +				if (existing) { this.children.splice(index, 1); } else { this.children[index] = replacement; }
 +				if (this.selectedFile === child) { this.selectedFile = replacement; }
 +				if (this.preview === child) { this.preview = !existing && !replacement.isDirty() ? replacement : undefined; }
++			}
++			const panelIndex = this.panelInputs.indexOf(child);
++			if (panelIndex >= 0) {
++				const existing = this.panelInputs.find(candidate => candidate !== child && candidate.matches(replacement));
++				replacement = existing ?? replacement;
++				if (existing) { this.panelInputs.splice(panelIndex, 1); } else { this.panelInputs[panelIndex] = replacement; }
++				if (this.selectedPanel === child) { this.selectedPanel = replacement; }
 +			}
 +			const terminalIndex = this.terminals.indexOf(child);
 +			if (terminalIndex >= 0) {
@@ -15742,7 +16222,7 @@ index 00000000000..0aab267d038
 +				}
 +			}
 +			this.untrack(child);
-+			if (this.children.includes(replacement) || this.terminals.includes(replacement)) { this.track(replacement); }
++			if (this.children.includes(replacement) || this.panelInputs.includes(replacement) || this.terminals.includes(replacement)) { this.track(replacement); }
 +			this.changed();
 +		} else {
 +			this.changed();
@@ -15758,12 +16238,13 @@ index 00000000000..0aab267d038
 +	}
 +
 +	override async saveAs(group: GroupIdentifier, options?: ISaveOptions): Promise<EditorInput | undefined> {
-+		if (!this.selectedFile || !await this.saveFileAs(this.selectedFile, group, options)) { return undefined; }
++		const target = this.utility === 'panel' ? this.selectedPanel : this.selectedFile;
++		if (!target || !await this.saveFileAs(target, group, options)) { return undefined; }
 +		return this;
 +	}
 +
 +	async revertFile(input: EditorInput, group: GroupIdentifier, options?: IRevertOptions): Promise<void> {
-+		const child = this.children.find(candidate => candidate.matches(input));
++		const child = this.children.find(candidate => candidate.matches(input)) ?? this.panelInputs.find(candidate => candidate.matches(input));
 +		if (child) { await child.revert(group, options); }
 +	}
 +
@@ -15773,9 +16254,10 @@ index 00000000000..0aab267d038
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts
 new file mode 100644
+index 00000000000..f8a3248e362
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts
-@@ -0,0 +1,332 @@
+@@ -0,0 +1,390 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -15786,7 +16268,8 @@ new file mode 100644
 +import { EditorInputCapabilities, IUntypedEditorInput } from '../../../../common/editor.js';
 +import { EditorInput } from '../../../../common/editor/editorInput.js';
 +import { workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
-+import { ProjectAreaEditorInput } from '../../common/projectAreaEditorInput.js';
++import { isProjectAreaPanelEditor, ProjectAreaEditorInput } from '../../common/projectAreaEditorInput.js';
++import { SideBySideEditorInput } from '../../../../common/editor/sideBySideEditorInput.js';
 +import { computePaneBounds, findBranch, findLeaf, getAllLeaves } from '../../../../../platform/multiplexer/common/splitTreeLayout.js';
 +import { URI } from '../../../../../base/common/uri.js';
 +import { ConfirmResult, IFileDialogService } from '../../../../../platform/dialogs/common/dialogs.js';
@@ -15827,7 +16310,7 @@ new file mode 100644
 +	}
 +	function file(name: string): FileInput { return store.add(new FileInput(name)); }
 +
-+	test('reuses matching files, reorders and keeps Files after last removal', () => {
++	test('reuses matching files, reorders and preserves active utility after last file removal', () => {
 +		const input = area();
 +		const a = file('a'); const b = file('b');
 +		input.openFile(a); input.openFile(b);
@@ -15836,7 +16319,7 @@ new file mode 100644
 +		assert.deepStrictEqual(input.files, [b, a]);
 +		assert.strictEqual(input.activeFile, a);
 +		input.removeFile(a); input.setActiveUtility('output'); input.removeFile(b);
-+		assert.deepStrictEqual([input.files.length, input.activeFile, input.activeUtility], [0, undefined, 'files']);
++		assert.deepStrictEqual([input.files.length, input.activeFile, input.activeUtility], [0, undefined, 'output']);
 +	});
 +
 +	test('vetoes dirty removal and never owns child lifetime', () => {
@@ -16107,12 +16590,70 @@ new file mode 100644
 +		assert.strictEqual(t1.isDisposed(), false);
 +		assert.strictEqual(t2.isDisposed(), false);
 +	});
++
++	test('classifies extension webview/browser/settings panels separately from file editors', () => {
++		class StubInput extends EditorInput {
++			constructor(private readonly id: string, override readonly resource: URI | undefined, private readonly label = id) { super(); }
++			override get typeId(): string { return this.id; }
++			override getName(): string { return this.label; }
++		}
++		const webviewPanel = store.add(new StubInput('workbench.editors.webviewInput', URI.from({ scheme: 'webview-panel', path: '/panel/hub' }), 'Project Hub'));
++		const customFileEditor = store.add(new StubInput('workbench.editors.webviewInput', URI.file('/workspace/diagram.drawio'), 'diagram.drawio'));
++		const browserTab = store.add(new StubInput('workbench.editorinputs.browser', URI.from({ scheme: 'vscode-browser', authority: 'abc' }), 'Browser'));
++		const settings = store.add(new StubInput('workbench.input.settings2', URI.from({ scheme: 'vscode-settings', path: 'settingseditor' }), 'Settings'));
++		const extDetails = store.add(new StubInput('workbench.extensions.input2', URI.from({ scheme: 'extension', path: 'foo/extension' }), 'Extension: Foo'));
++		const localFile = store.add(new StubInput('workbench.editors.files.fileEditorInput', URI.file('/workspace/app.ts'), 'app.ts'));
++		const remoteFile = store.add(new StubInput('workbench.editors.files.fileEditorInput', URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+box', path: '/repo/app.ts' }), 'app.ts'));
++		const terminal = store.add(new StubInput('workbench.editors.terminal', URI.from({ scheme: 'vscode-terminal', path: '/1' }), 'Terminal'));
++		const fileDiff = store.add(new SideBySideEditorInput('diff', undefined, localFile, remoteFile, undefined!));
++
++		assert.strictEqual(isProjectAreaPanelEditor(webviewPanel), true);
++		assert.strictEqual(isProjectAreaPanelEditor(browserTab), true);
++		assert.strictEqual(isProjectAreaPanelEditor(settings), true);
++		assert.strictEqual(isProjectAreaPanelEditor(extDetails), true);
++		assert.strictEqual(isProjectAreaPanelEditor(customFileEditor), false);
++		assert.strictEqual(isProjectAreaPanelEditor(localFile), false);
++		assert.strictEqual(isProjectAreaPanelEditor(remoteFile), false);
++		assert.strictEqual(isProjectAreaPanelEditor(terminal), false);
++		assert.strictEqual(isProjectAreaPanelEditor(fileDiff), false);
++	});
++
++	test('tracks upper-level panel tabs independently from files and restores prior base utility on close', () => {
++		const input = area();
++		const f1 = file('app.ts');
++		const p1 = file('Project Hub');
++		const p2 = file('Settings');
++		input.openFile(f1);
++		input.setActiveUtility('ports');
++
++		input.openPanel(p1);
++		assert.strictEqual(input.activeUtility, 'panel');
++		assert.strictEqual(input.activePanel, p1);
++		assert.strictEqual(input.activeChild, p1);
++		assert.deepStrictEqual(input.files, [f1]);
++		assert.deepStrictEqual(input.panels, [p1]);
++
++		input.openPanel(p2);
++		assert.deepStrictEqual(input.panels, [p1, p2]);
++		assert.strictEqual(input.activePanel, p2);
++		assert.strictEqual(input.movePanel(p2, 0), true);
++		assert.deepStrictEqual(input.panels, [p2, p1]);
++
++		assert.strictEqual(input.removePanel(p2), true);
++		assert.strictEqual(input.activeUtility, 'panel');
++		assert.strictEqual(input.activePanel, p1);
++
++		assert.strictEqual(input.removePanel(p1), true);
++		assert.strictEqual(input.panels.length, 0);
++		assert.strictEqual(input.activeUtility, 'ports');
++	});
 +});
 diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorSerializer.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorSerializer.test.ts
 new file mode 100644
+index 00000000000..f56baf24a38
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorSerializer.test.ts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,145 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16227,6 +16768,35 @@ new file mode 100644
 +			JSON.stringify({ ...empty, files: [{ typeId: ProjectAreaEditorInput.ID, value: '{}' }], activeFile: 0 })]) {
 +			assert.strictEqual(serializer.deserialize(instantiation, raw), undefined);
 +		}
++	});
++
++	test('round trips upper-level panel tabs and falls back when serialized panels are unavailable', () => {
++		const input = store.add(instantiation.createInstance(ProjectAreaEditorInput));
++		const f = store.add(new PersistentInput('main.ts'));
++		const p1 = store.add(new PersistentInput('Hub'));
++		const p2 = store.add(new PersistentInput('Settings'));
++		input.openFile(f);
++		input.openPanel(p1);
++		input.openPanel(p2);
++
++		const restored = store.add(serializer.deserialize(instantiation, serializer.serialize(input)!)!);
++		assert.deepStrictEqual(restored.panels.map(p => (p as PersistentInput).name), ['Hub', 'Settings']);
++		assert.strictEqual((restored.activePanel as PersistentInput).name, 'Settings');
++		assert.strictEqual(restored.activeUtility, 'panel');
++
++		const missingPanelFallback = store.add(serializer.deserialize(instantiation, JSON.stringify({
++			version: 2,
++			files: [],
++			activeFile: -1,
++			previewFile: -1,
++			activeUtility: 'panel',
++			terminals: [],
++			activeTerminal: -1,
++			panels: [{ typeId: 'missing.panel', value: 'x' }],
++			activePanel: 0
++		}))!);
++		assert.strictEqual(missingPanelFallback.panels.length, 0);
++		assert.strictEqual(missingPanelFallback.activeUtility, 'terminal');
 +	});
 +});
 diff --git a/src/vs/workbench/contrib/terminal/test/common/basePty.test.ts b/src/vs/workbench/contrib/terminal/test/common/basePty.test.ts
@@ -16609,9 +17179,10 @@ index 00000000000..abc9829f174
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 new file mode 100644
+index 00000000000..6702d266218
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
-@@ -0,0 +1,645 @@
+@@ -0,0 +1,655 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16661,6 +17232,7 @@ new file mode 100644
 +import { IWorkspacesService } from '../../../platform/workspaces/common/workspaces.js';
 +import { IFileService } from '../../../platform/files/common/files.js';
 +import { IWorkingAreaSurfaces, WorkingAreaSurfaces, WorkingAreaProjectContext } from './workingAreaSurfaces.js';
++import { BrowserViewUri } from '../../../platform/browserView/common/browserViewUri.js';
 +import {
 +	installWorkingAreaDocking,
 +	installWorkingAreaPreviewOverlay,
@@ -16757,8 +17329,16 @@ new file mode 100644
 +		const groups = accessor.get(IEditorGroupsService);
 +		const active = groups.activeGroup.activeEditor;
 +		const input = active instanceof ProjectAreaEditorInput ? active.activeChild : active;
-+		if (!input?.resource) { throw new Error('Select a file or terminal editor to move'); }
-+		await accessor.get(IWorkingAreaSurfaces).create(input.typeId === 'workbench.editors.terminal' ? { kind: 'terminal' } : { kind: 'file', resource: input.resource }, input, groups.activeGroup);
++		if (!input) { throw new Error('Select an editor to move'); }
++		await accessor.get(IWorkingAreaSurfaces).promoteInput(input, groups.activeGroup);
++	}
++});
++
++registerAction2(class extends Action2 {
++	constructor() { super({ id: 'workbench.action.workingArea.openBrowserTile', title: localize2('openWorkingBrowserTile', "Open Browser Tile in Working Area"), precondition: WorkingAreaProjectContext }); }
++	async run(accessor: ServicesAccessor, options?: string | { readonly url?: string; readonly title?: string; readonly reuseTitle?: string }): Promise<void> {
++		const normalized = typeof options === 'string' ? { url: options } : (options ?? {});
++		await accessor.get(IWorkingAreaSurfaces).openBrowserTile(normalized.url, { title: normalized.title, reuseTitle: normalized.reuseTitle });
 +	}
 +});
 +
@@ -17042,6 +17622,7 @@ new file mode 100644
 +				case 'project':
 +				case 'editors': await this.instantiation.invokeFunction(enableProjectArea); break;
 +				case 'file': await this.editors.openEditor({ resource: URI.revive(content.resource), options: { pinned: true } }); break;
++				case 'browser': await this.editors.openEditor({ resource: BrowserViewUri.forId(generateUuid()), options: { pinned: true, viewState: content.url ? { url: content.url } : undefined } }); break;
 +				case 'terminal': {
 +					const restored = this.groups.activeGroup.editors.find(input => input.typeId === 'workbench.editors.terminal');
 +					if (restored) { await this.editors.openEditor(restored, { pinned: true }); }
@@ -17404,9 +17985,10 @@ index 00000000000..0363d47232d
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
 new file mode 100644
+index 00000000000..a5906a5944f
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,494 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -17440,7 +18022,7 @@ new file mode 100644
 +import { captureProjectEditorPart, restoreProjectEditorPart, verifyProjectEditorPart, ProjectEditorPartState, ProjectEditorStateInput } from './projectEditorState.js';
 +import { URI } from '../../../base/common/uri.js';
 +import { generateUuid } from '../../../base/common/uuid.js';
-+import { ProjectAreaEditorInput } from '../../contrib/projectArea/common/projectAreaEditorInput.js';
++import { isProjectAreaBaseUtility, ProjectAreaEditorInput } from '../../contrib/projectArea/common/projectAreaEditorInput.js';
 +import { ProjectAreaEditor } from '../../contrib/projectArea/browser/projectAreaEditor.js';
 +import { restoreProjectAreaTerminalLayout, serializeProjectAreaTerminalLayout } from '../../contrib/projectArea/browser/projectAreaEditorSerializer.js';
 +import { IEditorResolverService, ResolvedStatus } from '../../services/editor/common/editorResolverService.js';
@@ -17449,7 +18031,7 @@ new file mode 100644
 +import { IWorkingAreaSurfaces, WorkingAreaSurfaces, ProjectSurfaceState } from './workingAreaSurfaces.js';
 +import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
 +import { IWorkbenchLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
-+import { PROJECT_AREA_ENABLED_STORAGE_KEY } from '../../contrib/projectArea/common/projectArea.js';
++import { PROJECT_AREA_ENABLED_STORAGE_KEY, PROJECT_AREA_LAST_UTILITY_STORAGE_KEY } from '../../contrib/projectArea/common/projectArea.js';
 +
 +import { PROJECT_HANDLE_MIME } from './workingAreaDocking.js';
 +import type { DropTarget } from '../../../platform/multiplexer/common/splitTreeLayout.js';
@@ -17641,7 +18223,9 @@ new file mode 100644
 +			});
 +			const terminalLayout = serializeProjectAreaTerminalLayout(editor, indexByTerminalId);
 +			return { projectArea: {
-+				files: editor.files.map(captureChild), terminals: editor.terminalInputs.map(captureChild),
++				files: editor.files.map(captureChild),
++				...(editor.panels.length ? { panels: editor.panels.map(captureChild), activePanel: editor.activePanel ? editor.panels.indexOf(editor.activePanel) : -1 } : {}),
++				terminals: editor.terminalInputs.map(captureChild),
 +				activeFile: editor.activeFile ? editor.files.indexOf(editor.activeFile) : -1,
 +				activeTerminal: editor.terminalInput ? editor.terminalInputs.indexOf(editor.terminalInput) : -1,
 +				...(terminalLayout ? { terminalLayout } : {}),
@@ -17669,7 +18253,14 @@ new file mode 100644
 +			area.openFile(editor, { inactive: true, pinned: index !== saved.previewFile });
 +		}
 +		if (saved.activeFile >= 0) { area.activateFile(area.files[saved.activeFile]); }
-+		const options = { ...input.options, preserveFocus: true, viewState: { projectArea: true, files: saved.files.map(child => child.options?.viewState) } };
++		for (const panel of saved.panels ?? []) {
++			const resolved = await this.resolver.resolveEditor(panel, group);
++			if (resolved === ResolvedStatus.ABORT) { throw new Error('Nested editor recreation was cancelled'); }
++			const editor = resolved === ResolvedStatus.NONE ? await this.textEditors.resolveTextEditor(panel) : resolved.editor;
++			area.openPanel(editor, { inactive: true });
++		}
++		if (saved.activePanel !== undefined && saved.activePanel >= 0) { area.activatePanel(area.panels[saved.activePanel]); }
++		const options = { ...input.options, preserveFocus: true, viewState: { projectArea: true, files: saved.files.map(child => child.options?.viewState), ...(saved.panels?.length ? { panels: saved.panels.map(child => child.options?.viewState) } : {}) } };
 +		await group.openEditor(area, options);
 +		const terminalIdByIndex = new Map<number, string>();
 +		for (let index = 0; index < saved.terminals.length; index++) {
@@ -17690,6 +18281,9 @@ new file mode 100644
 +		}
 +		area.setActiveUtility(saved.activeUtility);
 +		if (saved.standaloneUtility) { area.setStandaloneUtility(saved.standaloneUtility); }
++		else if (isProjectAreaBaseUtility(saved.activeUtility)) {
++			this.storage.store(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, saved.activeUtility, StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		}
 +		return group.openEditor(area, options);
 +	}
 +
@@ -17706,7 +18300,7 @@ new file mode 100644
 +			let restored = 0;
 +			const restoreInput = async (input: ProjectEditorStateInput): Promise<void> => {
 +				if (input.projectArea) {
-+					for (const child of [...input.projectArea.files, ...input.projectArea.terminals]) { await restoreInput(child); }
++					for (const child of [...input.projectArea.files, ...(input.projectArea.panels ?? []), ...input.projectArea.terminals]) { await restoreInput(child); }
 +				} else if (isResourceDiffEditorInput(input)) {
 +					await restoreInput(input.original);
 +					await restoreInput(input.modified);
@@ -17953,9 +18547,10 @@ index 00000000000..6778806b81e
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/projectEditorState.ts b/src/vs/workbench/electron-browser/multiplexer/projectEditorState.ts
 new file mode 100644
+index 00000000000..d0e52067982
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/projectEditorState.ts
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,144 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -17971,8 +18566,10 @@ new file mode 100644
 +export type ProjectEditorStateInput = IUntypedEditorInput & {
 +	readonly projectArea?: {
 +		readonly files: readonly ProjectEditorStateInput[];
++		readonly panels?: readonly ProjectEditorStateInput[];
 +		readonly terminals: readonly ProjectEditorStateInput[];
 +		readonly activeFile: number;
++		readonly activePanel?: number;
 +		readonly activeTerminal: number;
 +		readonly terminalLayout?: SerializedTerminalLayout;
 +		readonly previewFile: number;
@@ -18019,13 +18616,14 @@ new file mode 100644
 +	if (input.projectArea) {
 +		const before = input.projectArea;
 +		const after = restored.projectArea;
-+		if (!after || before.activeFile !== after.activeFile || before.activeTerminal !== after.activeTerminal || before.previewFile !== after.previewFile ||
++		if (!after || before.activeFile !== after.activeFile || (before.activePanel ?? -1) !== (after.activePanel ?? -1) || before.activeTerminal !== after.activeTerminal || before.previewFile !== after.previewFile ||
 +			before.activeUtility !== after.activeUtility || before.standaloneUtility !== after.standaloneUtility ||
-+			before.files.length !== after.files.length || before.terminals.length !== after.terminals.length ||
++			before.files.length !== after.files.length || (before.panels?.length ?? 0) !== (after.panels?.length ?? 0) || before.terminals.length !== after.terminals.length ||
 +			JSON.stringify(before.terminalLayout) !== JSON.stringify(after.terminalLayout)) {
 +			throw new Error('Destination nested editor topology differs from source');
 +		}
 +		before.files.forEach((child, index) => verifyEditor(child, after.files[index]));
++		(before.panels ?? []).forEach((child, index) => verifyEditor(child, after.panels![index]));
 +		before.terminals.forEach((child, index) => verifyEditor(child, after.terminals[index]));
 +		return;
 +	}
@@ -18861,9 +19459,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaDocking.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaDocking.ts
 new file mode 100644
+index 00000000000..947c5d061fe
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaDocking.ts
-@@ -0,0 +1,514 @@
+@@ -0,0 +1,522 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19173,7 +19772,7 @@ new file mode 100644
 +	};
 +
 +	lifetime.add(addDisposableListener(document, 'dragstart', event => {
-+		localNestedDrag = !!(event.target as HTMLElement | null)?.closest('.project-area-file');
++		localNestedDrag = !!(event.target as HTMLElement | null)?.closest('.project-area-file, .project-area-utility-panel');
 +		const id = client.snapshot?.tileId;
 +		if (id) {
 +			event.dataTransfer?.setData(OWNER_MIME, id);
@@ -19182,7 +19781,7 @@ new file mode 100644
 +		if (viewId) {
 +			event.dataTransfer?.setData(VIEW_MIME, viewId);
 +		}
-+		// .project-area-file stops propagation on dragstart, so register its surface session here.
++		// .project-area-file / .project-area-utility-panel stop propagation on dragstart, so register their surface session here.
 +		if (localNestedDrag && id) {
 +			const session: MultiplexerDragSession = { sessionId: generateUuid(), sourceTileId: id, kind: 'surface' };
 +			activeDragSession = session;
@@ -19219,6 +19818,10 @@ new file mode 100644
 +			return;
 +		}
 +		if (shouldYieldToInnerTerminalHost(event, kind)) {
++			sendPreview({ clear: true, immediate: true });
++			return;
++		}
++		if (localNestedDrag && (event.target as HTMLElement | null)?.closest('.project-area-file, .project-area-utility-panel')) {
 +			sendPreview({ clear: true, immediate: true });
 +			return;
 +		}
@@ -19266,6 +19869,10 @@ new file mode 100644
 +			sendPreview({ clear: true, immediate: true });
 +			return;
 +		}
++		if (localNestedDrag && (event.target as HTMLElement | null)?.closest('.project-area-file, .project-area-utility-panel')) {
++			sendPreview({ clear: true, immediate: true });
++			return;
++		}
 +
 +		sendPreview({ clear: true, immediate: true });
 +
@@ -19310,7 +19917,7 @@ new file mode 100644
 +		const resolved = resolveEventDrop(event, 'surface');
 +		const owner = transfer.getData(OWNER_MIME);
 +		if (!resolved) {
-+			if (localNestedDrag && (event.target as HTMLElement | null)?.closest('.project-area-file')) {
++			if (localNestedDrag && (event.target as HTMLElement | null)?.closest('.project-area-file, .project-area-utility-panel')) {
 +				return;
 +			}
 +			const bounds = getBounds();
@@ -19380,9 +19987,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSashes.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSashes.ts
 new file mode 100644
+index 00000000000..f26ecc11086
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSashes.ts
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,229 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19511,7 +20119,10 @@ new file mode 100644
 +
 +function describeTile(tile: LayoutTile): string {
 +	const content = tile.content;
-+	const name = content.kind === 'file' ? basename(content.resource) : content.kind === 'view' ? content.viewId : content.kind === 'utility' ? content.utility : content.kind;
++	if (content.kind === 'browser') {
++		return content.title ?? 'Browser';
++	}
++	const name = content.kind === 'file' ? basename(content.resource) : content.kind === 'editors' ? (content.title ?? 'editors') : content.kind === 'view' ? content.viewId : content.kind === 'utility' ? content.utility : content.kind;
 +	return `${name} — ${tile.runtimeTarget.label}`;
 +}
 +
@@ -19611,9 +20222,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
+index 00000000000..9915de66407
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,615 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19630,7 +20242,7 @@ new file mode 100644
 +import { registerSingleton, InstantiationType } from '../../../platform/instantiation/common/extensions.js';
 +import { TerminalLocation } from '../../../platform/terminal/common/terminal.js';
 +import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
-+import { TileContent, TILE_HEADER_HEIGHT } from '../../../platform/multiplexer/common/multiplexer.js';
++import { RuntimeTarget, TileContent, TILE_HEADER_HEIGHT } from '../../../platform/multiplexer/common/multiplexer.js';
 +import { LayoutTile, LayoutDirection } from '../../../platform/multiplexer/common/multiplexerLayout.js';
 +import type { DropTarget } from '../../../platform/multiplexer/common/splitTreeLayout.js';
 +import { IEditorGroupsService, IAuxiliaryEditorPart, IEditorGroup, IEditorPart } from '../../services/editor/common/editorGroupsService.js';
@@ -19646,6 +20258,8 @@ new file mode 100644
 +import { ViewPaneContainer } from '../../browser/parts/views/viewPaneContainer.js';
 +import { EditorInput } from '../../common/editor/editorInput.js';
 +import { AbstractTextResourceEditorInput } from '../../common/editor/textResourceEditorInput.js';
++import { BrowserViewUri } from '../../../platform/browserView/common/browserViewUri.js';
++import { BrowserEditorInput } from '../../contrib/browserView/common/browserEditorInput.js';
 +import { ProjectAreaEditorInput } from '../../contrib/projectArea/common/projectAreaEditorInput.js';
 +import { ProjectAreaEditor } from '../../contrib/projectArea/browser/projectAreaEditor.js';
 +import { ITerminalService, ITerminalInstance, ITerminalEditorService } from '../../contrib/terminal/browser/terminal.js';
@@ -19670,13 +20284,83 @@ new file mode 100644
 +export const IWorkingAreaSurfaces = createDecorator<WorkingAreaSurfaces>('workingAreaSurfaces');
 +export const WorkingAreaProjectContext = new RawContextKey<boolean>('workingAreaProject', false);
 +
++/**
++ * Removes URL fragments (such as short-lived one-use Atlas bootstrap tickets) before
++ * persisting a browser tile URL into layout storage, and normalizes `/atlas/bootstrap`
++ * to `/atlas/` so reloads land cleanly on the authenticated app.
++ */
++export function sanitizePersistedBrowserUrl(url: string | undefined): string | undefined {
++	if (!url) { return undefined; }
++	try {
++		const parsed = new URL(url);
++		if (!['http:', 'https:', 'file:', 'about:'].includes(parsed.protocol)) { return undefined; }
++		parsed.hash = '';
++		if (parsed.pathname === '/atlas/bootstrap' || parsed.pathname === '/atlas/bootstrap/') {
++			parsed.pathname = '/atlas/';
++			parsed.search = '';
++		}
++		return parsed.toString();
++	} catch {
++		return undefined;
++	}
++}
++
++function sanitizeSurfaceTitle(value: string | undefined): string | undefined {
++	const cleaned = value?.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 256);
++	return cleaned ? cleaned : undefined;
++}
++
++function isPromotableFileUri(resource: URI, ownerRuntimeTarget?: RuntimeTarget): boolean {
++	if (resource.scheme === 'untitled') {
++		return true;
++	}
++	if (!resource.path.startsWith('/') || resource.query || resource.fragment) {
++		return false;
++	}
++	if (resource.scheme !== 'file' && !(resource.scheme === 'vscode-remote' && /^ssh-remote\+[^/\\\s]+$/.test(resource.authority))) {
++		return false;
++	}
++	if (ownerRuntimeTarget) {
++		const workspace = URI.revive(ownerRuntimeTarget.workspace);
++		if (resource.scheme !== workspace.scheme || resource.authority !== workspace.authority) {
++			return false;
++		}
++	}
++	return true;
++}
++
++/**
++ * Classifies a live EditorInput into the proper Working Area TileContent so non-file
++ * editors (Integrated Browser, extension WebviewPanels, Settings, etc.) and file inputs
++ * with query/fragment or mismatched runtime authority never fail file-URI workspace validation.
++ */
++export function classifyPromotedEditorContent(input: EditorInput, ownerRuntimeTarget?: RuntimeTarget): TileContent {
++	if (input.typeId === 'workbench.editors.terminal') {
++		return { kind: 'terminal' };
++	}
++	if (input instanceof BrowserEditorInput || input.typeId === BrowserEditorInput.ID) {
++		const browser = input as BrowserEditorInput;
++		const url = sanitizePersistedBrowserUrl(browser.url);
++		const title = sanitizeSurfaceTitle(input.getName());
++		return { kind: 'browser', ...(url ? { url } : {}), ...(title ? { title } : {}) };
++	}
++	const resource = input.resource;
++	if (resource && isPromotableFileUri(resource, ownerRuntimeTarget)) {
++		return { kind: 'file', resource };
++	}
++	const title = sanitizeSurfaceTitle(input.getName());
++	return { kind: 'editors', ...(title ? { title } : {}) };
++}
++
 +/** Native auxiliary documents share this renderer's actual editor/terminal/extension services. */
 +export class WorkingAreaSurfaces extends Disposable {
 +	declare readonly _serviceBrand: undefined;
 +	private readonly client = this._register(new MultiplexerClient());
 +	private readonly entries = new Map<string, SurfaceEntry>();
 +	private readonly creating = new Map<string, Promise<void>>();
++	private readonly openingReuseTiles = new Map<string, Promise<void>>();
 +	private readonly pendingInputs = new Map<string, PendingInput>();
++	private readonly pendingBrowserUrls = new Map<string, string>();
 +	private readonly failed = new Set<string>();
 +	private readonly pendingTerminals = new Map<string, ITerminalInstance>();
 +	private readonly restoring = new Set<string>();
@@ -19701,7 +20385,7 @@ new file mode 100644
 +		this._register(this.client.onDidChangeSnapshot(snapshot => {
 +			projectContext.set(!!snapshot.tileId);
 +			if (!snapshot.tileId) { return; }
-+			for (const id of this.failed) { if (!snapshot.layout?.tiles.some(tile => tile.id === id)) { this.failed.delete(id); this.pendingInputs.delete(id); this.pendingTerminals.delete(id); } }
++			for (const id of this.failed) { if (!snapshot.layout?.tiles.some(tile => tile.id === id)) { this.failed.delete(id); this.pendingInputs.delete(id); this.pendingBrowserUrls.delete(id); this.pendingTerminals.delete(id); } }
 +			for (const tile of snapshot.layout?.tiles ?? []) {
 +				if (tile.ownerTileId !== snapshot.tileId || this.entries.has(tile.id) || this.creating.has(tile.id) || this.failed.has(tile.id)) { continue; }
 +				const task = this.mount(tile).catch(error => {
@@ -19733,6 +20417,14 @@ new file mode 100644
 +		};
 +		ipcRenderer.on('vscode:workingAreaDockSurface', dock);
 +		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:workingAreaDockSurface', dock)));
++		const navigateBrowser = (_event: unknown, payload: unknown) => {
++			const value = payload as { tileId?: string; url?: string };
++			if (typeof value?.tileId === 'string') {
++				void this.navigateMountedBrowserSurface(value.tileId, value.url).catch(error => this.notifications.error(error));
++			}
++		};
++		ipcRenderer.on('vscode:workingAreaNavigateBrowser', navigateBrowser);
++		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:workingAreaNavigateBrowser', navigateBrowser)));
 +		void this.client.query().catch(error => this.notifications.error(error));
 +	}
 +
@@ -19799,15 +20491,92 @@ new file mode 100644
 +		}
 +	}
 +
++	private getOwnRuntimeTarget(): RuntimeTarget | undefined {
++		const snapshot = this.client.snapshot;
++		return snapshot?.tileId ? snapshot.layout?.tiles.find(tile => tile.id === snapshot.tileId)?.runtimeTarget : undefined;
++	}
++
++	private async navigateMountedBrowserSurface(tileId: string, url?: string): Promise<void> {
++		if (url && this.creating.has(tileId)) {
++			this.pendingBrowserUrls.set(tileId, url);
++		}
++		await this.creating.get(tileId);
++		const entry = this.entries.get(tileId);
++		if (!entry || !url) { return; }
++		const browserInput = entry.part.groups.flatMap(g => g.editors).find((ed): ed is BrowserEditorInput => ed instanceof BrowserEditorInput);
++		if (browserInput) {
++			browserInput.navigate(url);
++		} else {
++			await this.editors.openEditor({ resource: BrowserViewUri.forId(generateUuid()), options: { pinned: true, viewState: { url } } }, entry.part.activeGroup);
++		}
++	}
++
++	async promoteInput(input: EditorInput, source: IEditorGroup, direction: LayoutDirection = 'right', relativeTo?: string, dropTarget?: DropTarget): Promise<void> {
++		const content = classifyPromotedEditorContent(input, this.getOwnRuntimeTarget());
++		await this.create(content, input, source, direction, relativeTo, dropTarget);
++	}
++
++	async openBrowserTile(url?: string, options?: { readonly title?: string; readonly reuseTitle?: string; readonly direction?: LayoutDirection; readonly relativeTo?: string; readonly dropTarget?: DropTarget }): Promise<void> {
++		if (!this.client.snapshot?.tileId) { throw new Error('Open a project in the working area first'); }
++		const reuseTitle = sanitizeSurfaceTitle(options?.reuseTitle);
++		if (reuseTitle) {
++			const inflight = this.openingReuseTiles.get(reuseTitle);
++			if (inflight) {
++				await inflight;
++			}
++		}
++		const run = async (): Promise<void> => {
++			if (reuseTitle) {
++				const snapshot = this.client.snapshot;
++				const existingTile = snapshot?.layout?.tiles.find(tile => tile.ownerTileId && tile.content.kind === 'browser' && tile.content.title === reuseTitle);
++				if (existingTile) {
++					if (existingTile.ownerTileId === snapshot?.tileId) {
++						await this.navigateMountedBrowserSurface(existingTile.id, url);
++						await this.client.command({ type: 'activate', tileId: existingTile.id });
++					} else {
++						await this.client.command({ type: 'navigateBrowserSurface', tileId: existingTile.id, ...(url ? { url } : {}) });
++					}
++					return;
++				}
++			}
++			const persistedUrl = sanitizePersistedBrowserUrl(url);
++			const title = sanitizeSurfaceTitle(options?.title);
++			const content: TileContent = { kind: 'browser', ...(persistedUrl ? { url: persistedUrl } : {}), ...(title ? { title } : {}) };
++			const id = generateUuid();
++			if (url) { this.pendingBrowserUrls.set(id, url); }
++			try {
++				await this.client.command({ type: 'addSurface', tileId: id, content, direction: options?.direction ?? 'right', relativeTo: options?.relativeTo, dropTarget: options?.dropTarget });
++			} catch (error) {
++				this.pendingBrowserUrls.delete(id);
++				throw error;
++			}
++		};
++		if (!reuseTitle) {
++			await run();
++			return;
++		}
++		const task = run().finally(() => {
++			if (this.openingReuseTiles.get(reuseTitle) === task) {
++				this.openingReuseTiles.delete(reuseTitle);
++			}
++		});
++		this.openingReuseTiles.set(reuseTitle, task);
++		await task;
++	}
++
 +	async promoteResource(resource: URI, direction: LayoutDirection = 'right', relativeTo?: string, dropTarget?: DropTarget): Promise<void> {
 +		for (const source of this.groups.groups) {
 +			for (const editor of source.editors) {
 +				const children = editor instanceof ProjectAreaEditorInput ? editor.editors : [editor];
 +				const input = children.find(input => input.resource?.toString() === resource.toString());
-+				if (input) { await this.create({ kind: 'file', resource }, input, source, direction, relativeTo, dropTarget); return; }
++				if (input) { await this.promoteInput(input, source, direction, relativeTo, dropTarget); return; }
 +			}
 +		}
-+		await this.create({ kind: 'file', resource }, undefined, undefined, direction, relativeTo, dropTarget);
++		if (isPromotableFileUri(resource, this.getOwnRuntimeTarget())) {
++			await this.create({ kind: 'file', resource }, undefined, undefined, direction, relativeTo, dropTarget);
++			return;
++		}
++		throw new Error('The dragged editor is no longer open in its source project');
 +	}
 +
 +	async nestResource(resource: URI, target: IEditorGroup = this.groups.mainPart.activeGroup): Promise<void> {
@@ -19831,7 +20600,7 @@ new file mode 100644
 +
 +	async create(content: TileContent, input?: EditorInput, source?: IEditorGroup, direction: LayoutDirection = 'right', relativeTo?: string, dropTarget?: DropTarget): Promise<void> {
 +		if (!this.client.snapshot?.tileId) { throw new Error('Open a project in the working area first'); }
-+		if ((content.kind === 'view' && this.views.getViewWithId(content.viewId)) || (input && !(input instanceof AbstractTextResourceEditorInput) && input.typeId !== 'workbench.editors.terminal')) {
++		if ((content.kind === 'view' && this.views.getViewWithId(content.viewId)) || (input && !(input instanceof AbstractTextResourceEditorInput) && input.typeId !== 'workbench.editors.terminal' && input.typeId !== BrowserEditorInput.ID)) {
 +			const answer = await this.dialogs.confirm({ type: 'warning', message: 'Move this view to the working area?', detail: 'This existing view must be recreated in a movable container. Its extension may not restore unfinished forms or other transient UI state. Cancel keeps the view unchanged.', primaryButton: 'Recreate and Move' });
 +			if (!answer.confirmed) { return; }
 +		}
@@ -19900,6 +20669,12 @@ new file mode 100644
 +						break;
 +					}
 +					case 'file': await this.editors.openEditor({ resource: URI.revive(tile.content.resource), options: { pinned: true } }, part.activeGroup); break;
++					case 'browser': {
++						const liveUrl = this.pendingBrowserUrls.get(tile.id) ?? tile.content.url;
++						this.pendingBrowserUrls.delete(tile.id);
++						await this.editors.openEditor({ resource: BrowserViewUri.forId(generateUuid()), options: { pinned: true, viewState: liveUrl ? { url: liveUrl } : undefined } }, part.activeGroup);
++						break;
++					}
 +					case 'terminal': await this.terminals.createTerminal({ location: { viewColumn: editorGroupToColumn(this.groups, part.activeGroup) } }); break;
 +					case 'utility': {
 +						const input = this.instantiation.createInstance(ProjectAreaEditorInput);
@@ -19938,7 +20713,12 @@ new file mode 100644
 +			lifetime.add(addDisposableListener(element, 'click', () => { void action().catch(error => this.notifications.error(error)); }));
 +			return element;
 +		};
-+		const titleHandle = button(`${tile.content.kind} — ${tile.runtimeTarget.label}`, () => this.client.command({ type: 'activate', tileId: tile.id }), true);
++		const titleLabel = tile.content.kind === 'browser'
++			? (tile.content.title ?? 'Browser')
++			: tile.content.kind === 'editors' && tile.content.title
++				? `${tile.content.title} — ${tile.runtimeTarget.label}`
++				: `${tile.content.kind} — ${tile.runtimeTarget.label}`;
++		const titleHandle = button(titleLabel, () => this.client.command({ type: 'activate', tileId: tile.id }), true);
 +		button('Return to Project', () => this.close(tile.id));
 +		button('Layout', async () => {
 +			await this.instantiation.invokeFunction(async accessor => {
@@ -19947,6 +20727,7 @@ new file mode 100644
 +				await openWorkingAreaLayoutMenu(current, this.client.snapshot, this.client, accessor.get(IQuickInputService), this.notifications);
 +			});
 +		});
++		button('Close', () => this.dismiss(tile.id));
 +		lifetime.add(addDisposableListener(titleHandle, 'dragstart', event => {
 +			event.dataTransfer?.setData(WORKING_AREA_TILE_MIME, tile.id);
 +			if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; }
@@ -20019,6 +20800,21 @@ new file mode 100644
 +		} catch (error) { mounted.dispose(); throw error; }
 +	}
 +
++	async dismiss(id: string): Promise<void> {
++		await this.creating.get(id);
++		const entry = this.entries.get(id);
++		if (!entry) {
++			if (this.failed.has(id)) { ipcRenderer.send('vscode:workingAreaSurfaceState', { tileId: id, status: 'closed' }); }
++			return;
++		}
++		for (const group of entry.part.groups) {
++			if (!await group.closeAllEditors()) { return; }
++		}
++		if (!entry.part.close()) { return; }
++		this.entries.delete(id);
++		entry.lifetime.dispose();
++	}
++
 +	async close(id: string): Promise<void> {
 +		await this.creating.get(id);
 +		const entry = this.entries.get(id);
@@ -20027,7 +20823,7 @@ new file mode 100644
 +			return;
 +		}
 +		const tile = this.client.snapshot?.layout?.tiles.find(tile => tile.id === id);
-+		if (tile?.content.kind === 'view' || entry.part.groups.some(group => group.editors.some(input => !(input instanceof AbstractTextResourceEditorInput) && input.typeId !== 'workbench.editors.terminal'))) {
++		if (tile?.content.kind === 'view' || entry.part.groups.some(group => group.editors.some(input => !(input instanceof AbstractTextResourceEditorInput) && input.typeId !== 'workbench.editors.terminal' && input.typeId !== BrowserEditorInput.ID))) {
 +			const answer = await this.dialogs.confirm({ type: 'warning', message: 'Return this content to its project?', detail: 'The extension interface may be recreated and lose transient UI state. Cancel leaves this tile unchanged. Unsaved files and running terminals are not discarded.', primaryButton: 'Recreate and Return' });
 +			if (!answer.confirmed) { return; }
 +		}
@@ -24609,9 +25405,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
 new file mode 100644
+index 00000000000..f646ac37ff0
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
-@@ -0,0 +1,290 @@
+@@ -0,0 +1,292 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -24709,6 +25506,8 @@ new file mode 100644
 +function secondaryContentLabel(content: TileContent): string | undefined {
 +	switch (content.kind) {
 +		case 'file': return `file · ${basename(content.resource)}`;
++		case 'browser': return content.title ?? 'Browser';
++		case 'editors': return content.title;
 +		case 'view': return `view · ${content.viewId}`;
 +		case 'utility': return content.utility;
 +		case 'terminal': return 'terminal';
@@ -24735,7 +25534,7 @@ new file mode 100644
 +	const tags: readonly TileTagChip[] = showTags && visual?.tags?.length ? visual.tags : [];
 +
 +	const tooltipParts = [
-+		`${tile.content.kind === 'file' ? basename(tile.content.resource) : tile.content.kind === 'view' ? tile.content.viewId : tile.content.kind === 'utility' ? tile.content.utility : tile.content.kind} — ${projectLabel}`,
++		`${tile.content.kind === 'file' ? basename(tile.content.resource) : tile.content.kind === 'browser' ? (tile.content.title ?? 'Browser') : tile.content.kind === 'editors' ? (tile.content.title ?? 'editors') : tile.content.kind === 'view' ? tile.content.viewId : tile.content.kind === 'utility' ? tile.content.utility : tile.content.kind} — ${projectLabel}`,
 +		`(${machineLabel}${tile.runtimeTarget.remoteAuthority ? ` · ${tile.runtimeTarget.remoteAuthority}` : ' · local'})`,
 +	];
 +	if (tags.length) {
@@ -25475,10 +26274,10 @@ index 00000000000..c430537f5fc
 +});
 diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts
 new file mode 100644
-index 00000000000..d66ba05f197
+index 00000000000..730056fbfe2
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,249 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -25494,7 +26293,7 @@ index 00000000000..d66ba05f197
 +import { IEditorOptions } from '../../../../../platform/editor/common/editor.js';
 +import { SyncDescriptor } from '../../../../../platform/instantiation/common/descriptors.js';
 +import { Registry } from '../../../../../platform/registry/common/platform.js';
-+import { IStorageService } from '../../../../../platform/storage/common/storage.js';
++import { IStorageService, StorageScope, StorageTarget } from '../../../../../platform/storage/common/storage.js';
 +import { ITelemetryService } from '../../../../../platform/telemetry/common/telemetry.js';
 +import { IThemeService } from '../../../../../platform/theme/common/themeService.js';
 +import { IWorkspaceTrustManagementService } from '../../../../../platform/workspace/common/workspaceTrust.js';
@@ -25505,7 +26304,9 @@ index 00000000000..d66ba05f197
 +import { EditorInput } from '../../../../common/editor/editorInput.js';
 +import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
 +import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
++import { enableProjectArea } from '../../browser/projectArea.contribution.js';
 +import { ProjectAreaEditor } from '../../browser/projectAreaEditor.js';
++import { PROJECT_AREA_LAST_UTILITY_STORAGE_KEY } from '../../common/projectArea.js';
 +import { ProjectAreaEditorInput } from '../../common/projectAreaEditorInput.js';
 +
 +class StubChildInput extends EditorInput {
@@ -25656,5 +26457,332 @@ index 00000000000..d66ba05f197
 +
 +		assert.ok(editor.activeChildPane instanceof StubChildPane);
 +		assert.strictEqual(editor.activeChildPane?.getId(), StubChildPane.ID);
++	});
++
++	test('renders panel tabs in upper utility bar, hides file tabs row, and uses 35px header height', async () => {
++		registerStubPane();
++		const instantiation = workbenchInstantiationService(undefined, store);
++		const group = new TestEditorGroupView(1);
++		const editor = store.add(instantiation.createInstance(ProjectAreaEditor, group));
++		const host = document.createElement('div');
++		document.body.appendChild(host);
++		store.add(toDisposable(() => host.remove()));
++
++		editor.create(host);
++		editor.setVisible(true);
++		editor.layout(new Dimension(600, 500), { top: 67, left: 348 });
++
++		const area = store.add(instantiation.createInstance(ProjectAreaEditorInput));
++		const fileChild = store.add(new StubChildInput('index.ts'));
++		const panelChild = store.add(new StubChildInput('Project Hub'));
++		area.openFile(fileChild);
++		area.openPanel(panelChild);
++
++		await editor.setInput(area, undefined, Object.create(null), CancellationToken.None);
++
++		const utilityPanelTabs = host.querySelectorAll('.project-area-utilities .project-area-utility-panel');
++		assert.strictEqual(utilityPanelTabs.length, 1);
++		assert.strictEqual(utilityPanelTabs[0].querySelector('button[role="tab"]')?.textContent, 'Project Hub');
++		assert.strictEqual(utilityPanelTabs[0].querySelector('button[role="tab"]')?.getAttribute('aria-selected'), 'true');
++		assert.strictEqual((host.querySelector('.project-area-files') as HTMLElement).hidden, true);
++		assert.ok(editor.activeChildPane instanceof StubChildPane);
++		const panelPane = editor.activeChildPane as StubChildPane;
++		// Only 35px upper utilities bar (file tabs row is hidden for panel tabs)
++		assert.deepStrictEqual(panelPane.lastDimension, new Dimension(600, 465));
++		assert.deepStrictEqual(panelPane.lastPosition, { top: 102, left: 348 });
++	});
++
++	test('enableProjectArea defaults new windows to terminal and restores remembered workspace tab', async () => {
++		const instantiation = workbenchInstantiationService(undefined, store);
++		const storage = instantiation.get(IStorageService);
++
++		const makeGroup = () => {
++			const group = new TestEditorGroupView(1);
++			const editors: EditorInput[] = [];
++			group.editors = editors;
++			group.openEditor = async (input: EditorInput) => {
++				if (!editors.includes(input)) { editors.push(input); }
++				group.activeEditor = input;
++				return undefined!;
++			};
++			return group;
++		};
++
++		// New project window with no remembered utility defaults to 'terminal'
++		const freshGroup = makeGroup();
++		const freshArea = store.add(await instantiation.invokeFunction(accessor => enableProjectArea(accessor, freshGroup)));
++		assert.strictEqual(freshArea.activeUtility, 'terminal');
++		assert.strictEqual(storage.get(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, StorageScope.WORKSPACE), 'terminal');
++
++		// Project window with remembered utility ('ports') restores 'ports'
++		storage.store(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, 'ports', StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		const reopenedGroup = makeGroup();
++		const reopenedArea = store.add(await instantiation.invokeFunction(accessor => enableProjectArea(accessor, reopenedGroup)));
++		assert.strictEqual(reopenedArea.activeUtility, 'ports');
++
++		// Project window with remembered utility ('files') restores 'files'
++		storage.store(PROJECT_AREA_LAST_UTILITY_STORAGE_KEY, 'files', StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		const filesGroup = makeGroup();
++		const filesArea = store.add(await instantiation.invokeFunction(accessor => enableProjectArea(accessor, filesGroup)));
++		assert.strictEqual(filesArea.activeUtility, 'files');
++	});
++});
+diff --git a/src/vs/platform/browserView/electron-main/browserViewMainService.ts b/src/vs/platform/browserView/electron-main/browserViewMainService.ts
+index 6071bc729a8..0e90fe52585 100644
+--- a/src/vs/platform/browserView/electron-main/browserViewMainService.ts
++++ b/src/vs/platform/browserView/electron-main/browserViewMainService.ts
+@@ -716,10 +716,11 @@ export class BrowserViewMainService extends Disposable implements IBrowserViewMa
+ 		}));
+ 
+ 		const viewBounds = view.getWebContentsView().getBounds();
++		const hostOrigin = view.getHostViewOrigin();
+ 		menu.popup({
+ 			window: win,
+-			x: viewBounds.x + params.x,
+-			y: viewBounds.y + params.y,
++			x: hostOrigin.x + viewBounds.x + params.x,
++			y: hostOrigin.y + viewBounds.y + params.y,
+ 			sourceType: params.menuSourceType
+ 		});
+ 	}
+diff --git a/src/vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures.ts b/src/vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures.ts
+index 6f22079896d..da336cbac75 100644
+--- a/src/vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures.ts
++++ b/src/vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures.ts
+@@ -266,6 +266,9 @@ class QuickOpenBrowserAction extends Action2 {
+ interface IOpenBrowserOptions {
+ 	url?: string;
+ 	openToSide?: boolean;
++	openInWorkingArea?: boolean;
++	title?: string;
++	reuseTitle?: string;
+ 
+ 	/**
+ 	 * If set, the first existing tab with a URL matching this glob pattern will be reused / focused instead of opening a new tab.
+@@ -275,6 +278,19 @@ interface IOpenBrowserOptions {
+ 	reuseUrlFilter?: string;
+ }
+ 
++export function isAtlasBootstrapUrl(url: string | undefined): boolean {
++	if (!url) {
++		return false;
++	}
++	try {
++		const parsed = new URL(url);
++		return (parsed.protocol === 'https:' || parsed.protocol === 'http:')
++			&& (parsed.pathname === '/atlas/bootstrap' || parsed.pathname === '/atlas/bootstrap/');
++	} catch {
++		return false;
++	}
++}
++
+ class OpenIntegratedBrowserAction extends Action2 {
+ 	constructor() {
+ 		super({
+@@ -290,9 +306,22 @@ class OpenIntegratedBrowserAction extends Action2 {
+ 		const editorService = accessor.get(IEditorService);
+ 		const telemetryService = accessor.get(ITelemetryService);
+ 		const browserViewService = accessor.get(IBrowserViewWorkbenchService);
++		const contextKeyService = accessor.get(IContextKeyService);
++		const commandService = accessor.get(ICommandService);
+ 
+ 		// Parse arguments
+ 		const options = typeof urlOrOptions === 'string' ? { url: urlOrOptions } : (urlOrOptions ?? {});
++		const isAtlasUrl = isAtlasBootstrapUrl(options.url);
++		if ((options.openInWorkingArea || isAtlasUrl) && contextKeyService.getContextKeyValue<boolean>('workingAreaProject') === true) {
++			logBrowserOpen(telemetryService, options.url ? 'commandWithUrl' : 'commandWithoutUrl');
++			await commandService.executeCommand('workbench.action.workingArea.openBrowserTile', {
++				url: options.url,
++				title: options.title ?? (isAtlasUrl ? 'Atlas' : undefined),
++				reuseTitle: options.reuseTitle ?? (isAtlasUrl ? 'Atlas' : undefined),
++			});
++			return;
++		}
++
+ 		const resource = BrowserViewUri.forId(generateUuid());
+ 		const group = await browserViewService.getPreferredGroup(options.openToSide ? SIDE_GROUP : undefined);
+ 
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
+new file mode 100644
+index 00000000000..fd987e7abba
+--- /dev/null
++++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
+@@ -0,0 +1,178 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { URI } from '../../../../base/common/uri.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
++import { EditorInput } from '../../../common/editor/editorInput.js';
++import { BrowserEditorInput } from '../../../contrib/browserView/common/browserEditorInput.js';
++import { isAtlasBootstrapUrl } from '../../../contrib/browserView/electron-browser/features/browserTabManagementFeatures.js';
++import { classifyPromotedEditorContent, sanitizePersistedBrowserUrl } from '../workingAreaSurfaces.js';
++import { ICommandService } from '../../../../platform/commands/common/commands.js';
++import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
++import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
++import { IBrowserViewWorkbenchService } from '../../../contrib/browserView/common/browserView.js';
++import { IEditorService } from '../../../services/editor/common/editorService.js';
++import { workbenchInstantiationService } from '../../../test/browser/workbenchTestServices.js';
++import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
++
++class FakeEditorInput extends EditorInput {
++	constructor(
++		private readonly id: string,
++		override readonly resource: URI | undefined,
++		private readonly label: string,
++		readonly url?: string
++	) {
++		super();
++	}
++	override get typeId(): string { return this.id; }
++	override getName(): string { return this.label; }
++}
++
++suite('WorkingAreaSurfaces helpers', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	test('sanitizePersistedBrowserUrl strips bootstrap ticket fragments and rejects unsafe schemes', () => {
++		assert.strictEqual(
++			sanitizePersistedBrowserUrl('https://auth.example.com/atlas/bootstrap#secret-one-use-ticket'),
++			'https://auth.example.com/atlas/'
++		);
++		assert.strictEqual(
++			sanitizePersistedBrowserUrl('https://example.com/docs/page?q=1#section'),
++			'https://example.com/docs/page?q=1'
++		);
++		assert.strictEqual(sanitizePersistedBrowserUrl('javascript:alert(1)'), undefined);
++		assert.strictEqual(sanitizePersistedBrowserUrl('vscode-browser://1234'), undefined);
++		assert.strictEqual(sanitizePersistedBrowserUrl(undefined), undefined);
++	});
++
++	test('classifyPromotedEditorContent maps browser and extension panels without triggering file-URI errors', () => {
++		const atlasBrowser = store.add(new FakeEditorInput(
++			BrowserEditorInput.ID,
++			URI.from({ scheme: 'vscode-browser', authority: 'uuid-1' }),
++			'Atlas',
++			'https://auth.example.com/atlas/bootstrap#ticket123'
++		));
++		assert.deepStrictEqual(classifyPromotedEditorContent(atlasBrowser), {
++			kind: 'browser',
++			url: 'https://auth.example.com/atlas/',
++			title: 'Atlas'
++		});
++
++		const webviewPanel = store.add(new FakeEditorInput(
++			'workbench.editors.webviewInput',
++			URI.from({ scheme: 'webview-panel', path: 'webview-panel/webview-hub-1' }),
++			'Project Hub'
++		));
++		assert.deepStrictEqual(classifyPromotedEditorContent(webviewPanel), {
++			kind: 'editors',
++			title: 'Project Hub'
++		});
++
++		const settingsPanel = store.add(new FakeEditorInput(
++			'workbench.input.settings2',
++			URI.from({ scheme: 'vscode-settings', path: 'settingseditor' }),
++			'Settings'
++		));
++		assert.deepStrictEqual(classifyPromotedEditorContent(settingsPanel), {
++			kind: 'editors',
++			title: 'Settings'
++		});
++
++		const localFile = store.add(new FakeEditorInput(
++			'workbench.editors.files.fileEditorInput',
++			URI.file('/work/app.ts'),
++			'app.ts'
++		));
++		assert.deepStrictEqual(classifyPromotedEditorContent(localFile), {
++			kind: 'file',
++			resource: localFile.resource
++		});
++
++		// File with query/fragment, non-SSH remote, or mismatched runtime authority falls back to titled editors
++		const fileWithQuery = store.add(new FakeEditorInput(
++			'workbench.editors.files.fileEditorInput',
++			URI.file('/work/app.ts').with({ query: 'rev=1' }),
++			'app.ts (rev 1)'
++		));
++		assert.deepStrictEqual(classifyPromotedEditorContent(fileWithQuery), {
++			kind: 'editors',
++			title: 'app.ts (rev 1)'
++		});
++		const nonSshRemote = store.add(new FakeEditorInput(
++			'workbench.editors.files.fileEditorInput',
++			URI.from({ scheme: 'vscode-remote', authority: 'wsl+Ubuntu', path: '/home/dev/app.ts' }),
++			'app.ts'
++		));
++		assert.deepStrictEqual(classifyPromotedEditorContent(nonSshRemote), {
++			kind: 'editors',
++			title: 'app.ts'
++		});
++		const sshOwnerTarget = {
++			id: 'rt-ssh',
++			label: 'remote-repo',
++			workspace: URI.from({ scheme: 'vscode-remote', authority: 'ssh-remote+box', path: '/repo' }),
++			remoteAuthority: 'ssh-remote+box'
++		};
++		assert.deepStrictEqual(classifyPromotedEditorContent(localFile, sshOwnerTarget), {
++			kind: 'editors',
++			title: 'app.ts'
++		});
++
++		const terminal = store.add(new FakeEditorInput(
++			'workbench.editors.terminal',
++			URI.from({ scheme: 'vscode-terminal', path: '/1' }),
++			'bash'
++		));
++		assert.deepStrictEqual(classifyPromotedEditorContent(terminal), { kind: 'terminal' });
++	});
++
++	test('OpenIntegratedBrowserAction routes Atlas bootstrap URLs to Working Area browser tile when in Working Area', async () => {
++		assert.strictEqual(isAtlasBootstrapUrl('https://auth.example.com/atlas/bootstrap#ticket'), true);
++		assert.strictEqual(isAtlasBootstrapUrl('http://localhost:8080/atlas/bootstrap/#ticket'), true);
++		assert.strictEqual(isAtlasBootstrapUrl('https://example.com/docs'), false);
++		assert.strictEqual(isAtlasBootstrapUrl('javascript:alert(1)'), false);
++
++		const instantiation = workbenchInstantiationService(undefined, store);
++		const executed: { id: string; args: unknown[] }[] = [];
++		const openedEditors: unknown[] = [];
++		let inWorkingArea = true;
++
++		instantiation.stub(IContextKeyService, { getContextKeyValue: (key: string) => key === 'workingAreaProject' ? inWorkingArea : undefined } as Partial<IContextKeyService>);
++		instantiation.stub(ICommandService, {
++			executeCommand: async (id: string, ...args: unknown[]) => {
++				executed.push({ id, args });
++			}
++		} as Partial<ICommandService>);
++		instantiation.stub(IBrowserViewWorkbenchService, { getPreferredGroup: async () => undefined } as Partial<IBrowserViewWorkbenchService>);
++		instantiation.stub(IEditorService, {
++			openEditor: async (input: unknown) => {
++				openedEditors.push(input);
++				return undefined;
++			}
++		} as Partial<IEditorService>);
++
++		const command = CommandsRegistry.getCommand(BrowserViewCommandId.Open);
++		assert.ok(command, 'BrowserViewCommandId.Open should be registered');
++
++		await instantiation.invokeFunction(command.handler, 'https://auth.example.com/atlas/bootstrap#ticket123');
++		assert.strictEqual(openedEditors.length, 0);
++		assert.deepStrictEqual(executed, [{
++			id: 'workbench.action.workingArea.openBrowserTile',
++			args: [{
++				url: 'https://auth.example.com/atlas/bootstrap#ticket123',
++				title: 'Atlas',
++				reuseTitle: 'Atlas'
++			}]
++		}]);
++
++		// Outside Working Area, Atlas opens as an ordinary Integrated Browser editor
++		inWorkingArea = false;
++		executed.length = 0;
++		await instantiation.invokeFunction(command.handler, 'https://auth.example.com/atlas/bootstrap#ticket456');
++		assert.strictEqual(executed.length, 0);
++		assert.strictEqual(openedEditors.length, 1);
 +	});
 +});
