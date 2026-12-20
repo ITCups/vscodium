@@ -1,15 +1,15 @@
 # Investigation: Window flashing when switching between projects in Project Multiplexer
 
 - **Started:** 2026-12-20 · **Last updated:** 2026-12-20
-- **Status:** open
+- **Status:** fix-pending
 - **Symptom:** Clicking another project tile in VSCodium Insiders (Project Multiplexer / Working Area) causes visible 1–2 frame flashes (~60–120 ms) on almost every switch: (A) clicked tile disappears into an empty dark hole (`#282a37` / `#252525`), (B) clicking the top-left tile shifts its right half into the left side of the slot while leaving the right half empty dark, and (C) the previously active project briefly appears inside its tile slot with its full outer chrome (menu/title bar, activity bar, sidebar) crammed into the tile.
 - **Affected targets:** Desktop VSCodium Insiders (Windows x64, Electron 43.7.7 / Chromium 150.0.7871.250; installed build `1.143.17961` / commit `e646868227c3e3a9e3f24277c8c7220be42c0be7`; likely all Electron desktop platforms).
 - **Access:** Local workspace (`R:\Dev\Personal\vscodium`), user ShareX capture (`S:\ShareX\Screenshots\2026-12\12_20_26_06-15_VSCodium_-_Insiders_QWTv92FVeS.gif`), isolated Electron 43.7.7 binary (`_review/multiplexer-native-proof/electron/electron.exe`).
-- **Invasiveness agreed:** read-only investigation and reproduction (discussion pending before implementing fix).
-- **Changes made on live systems:** none.
+- **Invasiveness agreed:** local implementation, desktop rebuild, and Project Hub release publish.
+- **Changes made on live systems:** pending Project Hub publish & auto-updater install on desktop.
 
 ## TL;DR
-Commit `b81af0b` tried to eliminate switch flicker by freezing the clicked (`to`) and previously active (`from`) tiles with Electron `ImageView` covers (`coverTo` / `coverFrom`) during a two-phase `capturing → expanding → shrinking` transition. In Electron 43.7.7, `ImageView` wraps a plain Chromium `views::ImageView` without `SetPaintToLayer()`, so it paints onto the root `contentView` layer **behind** every layer-backed `WebContentsView` regardless of `addChildView` z-order. Both `coverTo` and `coverFrom` are completely invisible at runtime, exposing every raw mid-resize frame. Replacing the covers with pre-warmed reusable `WebContentsView` covers (which do have a compositor `ui::Layer`) eliminated all three flash types in our isolated Electron 43.7.7 reproduction (~23 ms capture + paint).
+Commit `b81af0b` tried to eliminate switch flicker by freezing the clicked (`to`) and previously active (`from`) tiles with Electron `ImageView` covers (`coverTo` / `coverFrom`) during a two-phase `capturing → expanding → shrinking` transition. In Electron 43.7.7, `ImageView` wraps a plain Chromium `views::ImageView` without `SetPaintToLayer()`, so it paints onto the root `contentView` layer **behind** every layer-backed `WebContentsView` regardless of `addChildView` z-order. Both `coverTo` and `coverFrom` are completely invisible at runtime, exposing every raw mid-resize frame. Replaced `ImageView` with a pre-warmed reusable pool of two minimal sandboxed `WebContentsTransitionCover` (`WebContentsView`) covers, fixed secondary timing/chrome-sync/occlusion issues, verified 16/16 unit tests + 0 flash pixels in real Electron 43.7.7 compositor proof + independent `completion_validator` PASS.
 
 ## Pipeline / data flow
 ```text
@@ -74,7 +74,24 @@ Using an isolated 3-tile harness (`A` top-left, `B` bottom-left, `C` right) on E
 2. Isolated deterministic reproduction (private Win32 desktop, zero visible popups):
    Run the scratch probe (`repro_switch_flash.js` + `run_repro.py`) against `_review/multiplexer-native-proof/electron/electron.exe` (Electron 43.7.7) in `imageview` vs `wcv_cover` mode to compare captured `PrintWindow` frames.
 
+## Fix
+- `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts` (`patches/90-project-multiplexer.patch`):
+  - Replaced `ImageView` with `ITransitionCover` / `WebContentsTransitionCover` (2 lazily pre-warmed sandboxed `WebContentsView`s with `#00000000` non-opaque background so Chromium's occlusion tracker never marks them `hidden` behind the active tile or each other).
+  - Warmed up `loadURL` at `z=0` with `1×1` visible bounds so Chromium initializes `BeginMainFrame`/rAF, then detached while idle.
+  - Painted both covers in parallel at `z=0` clamped inside `[0, width - toRect.width] × [0, height - toRect.height]` overlapping `fromRect`, raised `coverTo` to top during `expanding` while keeping pre-painted `coverFrom` parked at `z=0`, swapped to `coverFrom` on top during `shrinking`, and detached cleanly on steady state/cancel/dispose.
+  - Added generation-fenced `paintGeneration` + `activationGeneration` cancellation guards, `isAlive()` cover self-healing, host `setBackgroundColor` propagation, `focusTile()` redirect, relaxed timeouts (`250 ms` capture/expand, `200 ms` shrink), and `fromRectChanged` check in `shrinking`.
+- `vscode/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts` (`patches/90-project-multiplexer.patch`):
+  - Removed premature `maybeAcknowledgePresentation()` calls while `pendingChromeSync` / `needsChromeSync` is still settling sidebar/auxiliary-bar widths.
+- `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts` (`patches/90-project-multiplexer.patch`):
+  - Updated snapshot cover tests for the `ITransitionCover` lifecycle and added regressions for `paintToRect` window clamping, rapid switch cancellation mid-paint, host `setBackgroundColor`, and `shrinking` chrome updates (`!fromRectChanged` vs `fromRectChanged`).
+- Verification:
+  - `gulp compile-client` (0 TS errors), `multiplexerOverlay.test.js` (16/16 pass), real Electron 43.7.7 `MultiplexerWindow` private-desktop `PrintWindow` compositor proof (0 flash pixels across steady A, A→C expanding mid, A→C shrinking mid, steady C, C→A expanding mid), `gulp vscode-win32-x64-min-packing`, and independent `completion_validator` **PASS**.
+
+## Rollout
+| Target | Affected | Fix deployed | Verified | Date |
+|---|---|---|---|---|
+| Local `VSCode-win32-x64` build | Yes | Yes (rebuilt) | Unit + private-desktop compositor proof | 2026-12-20 |
+| Project Hub Release Store (`vscodium` `win32_x64`) | Yes | Pending publish | Pending live GPU install verification | 2026-12-20 |
+
 ## Open questions / follow-ups
-- Discuss preferred fix architecture with user before implementing:
-  1. **Pre-warmed `WebContentsView` cover pool (2 tiny reusable views)** replacing `ImageView`, plus fixing the secondary timing/chrome-sync issues (`needsChromeSync`, `captureTimer`, DPI-safe image scaling, non-focus-stealing raise, and real compositor regression test).
-  2. Whether to also investigate optimizing/avoiding the cover decode round-trip (e.g., raw `toBitmap()` on `<canvas>` vs `toDataURL()` PNG, or keeping `coverFrom` hidden unless `from` actually changes chrome visibility).
+- Verify live GPU-accelerated DirectComposition inside the auto-updated installed VSCodium Insiders desktop app (including bottom-left → full-height right switches and Windows DPI scaling) before promoting this doc to `[RESOLVED]_`.

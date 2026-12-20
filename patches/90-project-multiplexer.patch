@@ -9789,13 +9789,13 @@ diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/sr
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,893 @@
+@@ -0,0 +1,1129 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
-+import { ImageView, type NativeImage, type Rectangle, type WebContents, type Input, type Event as ElectronEvent, type WebContentsViewConstructorOptions } from 'electron';
++import { WebContentsView, type NativeImage, type Rectangle, type WebContents, type Input, type Event as ElectronEvent, type WebContentsViewConstructorOptions } from 'electron';
 +import { Emitter, Event } from '../../../base/common/event.js';
 +import { Disposable, DisposableStore, toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
 +import { validatedIpcMain } from '../../../base/parts/ipc/electron-main/ipcMain.js';
@@ -9810,6 +9810,126 @@ new file mode 100644
 +import { HostedSurface, getHostedSurface } from './hostedSurface.js';
 +import type { TileDescriptor } from '../common/multiplexer.js';
 +export type MultiplexerUnloadGuardResult = boolean | { readonly veto: boolean; readonly lease?: IDisposable };
++
++export interface ITransitionCover {
++	readonly view: Electron.View;
++	isAlive(): boolean;
++	paint(image: NativeImage, bounds: Rectangle): Promise<boolean>;
++	reset(): void;
++	dispose(): void;
++}
++
++const TRANSITION_COVER_HTML = 'data:text/html;charset=utf-8,' + encodeURIComponent(
++	'<!doctype html><html><head><style>'
++	+ 'html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent}'
++	+ '#c{width:100vw;height:100vh;display:block;object-fit:fill;pointer-events:none;user-select:none}'
++	+ '</style></head><body><img id="c"><script>'
++	+ 'window.__showCover=async(u)=>{const i=document.getElementById("c");i.src=u;'
++	+ 'if(typeof i.decode==="function"){try{await i.decode();}catch{}}'
++	+ 'await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));return true;};'
++	+ '</script></body></html>'
++);
++
++/**
++ * Compositor-layer-backed snapshot cover. Electron's native ImageView wraps a non-layer
++ * views::ImageView and paints underneath WebContentsView layers regardless of child order;
++ * a minimal sandboxed WebContentsView owns a ui::Layer and composites strictly in z-order.
++ */
++class WebContentsTransitionCover implements ITransitionCover {
++	readonly view: WebContentsView;
++	private readonly ready: Promise<boolean>;
++	private disposed = false;
++	private paintGeneration = 0;
++	private readonly focusListener: () => void;
++
++	constructor(
++		onFocus: () => void,
++		warmupAttach?: (view: WebContentsView) => void,
++		warmupDetach?: (view: WebContentsView) => void
++	) {
++		this.view = new WebContentsView({
++			webPreferences: {
++				nodeIntegration: false,
++				contextIsolation: true,
++				sandbox: true,
++				backgroundThrottling: false
++			}
++		});
++		// Keep native layer non-opaque so coverTo and coverFrom never occlude each other while
++		// painting behind the active tile's non-opaque WebContentsView at (0, 0); the captured PNG
++		// fills 100% of the cover viewport opaquely.
++		this.view.setBackgroundColor('#00000000');
++		// Attach at z=0 with 1x1 visible bounds during initial loadURL so Chromium initializes
++		// its BeginMainFrame/rAF pipeline; once loaded, detach while idle until a switch starts.
++		this.view.setBounds({ x: 0, y: 0, width: 1, height: 1 });
++		this.view.setVisible(true);
++		warmupAttach?.(this.view);
++		this.focusListener = () => { if (!this.disposed) { onFocus(); } };
++		this.view.webContents.on('focus', this.focusListener);
++		this.ready = this.view.webContents.loadURL(TRANSITION_COVER_HTML).then(() => {
++			if (!this.disposed && this.paintGeneration === 0 && !this.view.webContents.isDestroyed()) {
++				this.view.setVisible(false);
++				warmupDetach?.(this.view);
++			}
++			return true;
++		}, () => {
++			if (!this.disposed && this.paintGeneration === 0 && !this.view.webContents.isDestroyed()) {
++				this.view.setVisible(false);
++				warmupDetach?.(this.view);
++			}
++			return false;
++		});
++	}
++
++	isAlive(): boolean {
++		const wc = this.view.webContents;
++		return !this.disposed && !wc.isDestroyed() && !wc.isCrashed();
++	}
++
++	async paint(image: NativeImage, bounds: Rectangle): Promise<boolean> {
++		const gen = ++this.paintGeneration;
++		if (this.disposed || image.isEmpty() || bounds.width <= 0 || bounds.height <= 0) {
++			return false;
++		}
++		this.view.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
++		this.view.setVisible(true);
++		const loaded = await this.ready;
++		const wc = this.view.webContents;
++		if (!loaded || this.disposed || this.paintGeneration !== gen || wc.isDestroyed() || wc.isCrashed()) {
++			return false;
++		}
++		const dataUrl = image.toDataURL();
++		if (!dataUrl || this.disposed || this.paintGeneration !== gen || wc.isDestroyed() || wc.isCrashed()) {
++			return false;
++		}
++		try {
++			await wc.executeJavaScript(`window.__showCover(${JSON.stringify(dataUrl)})`);
++			return !this.disposed && this.paintGeneration === gen && !wc.isDestroyed() && !wc.isCrashed();
++		} catch {
++			return false;
++		}
++	}
++
++	reset(): void {
++		this.paintGeneration++;
++		if (this.disposed || this.view.webContents.isDestroyed()) {
++			return;
++		}
++		this.view.setVisible(false);
++		this.view.setBounds({ x: 0, y: 0, width: 1, height: 1 });
++	}
++
++	dispose(): void {
++		if (this.disposed) { return; }
++		this.disposed = true;
++		this.paintGeneration++;
++		const wc = this.view.webContents;
++		if (!wc.isDestroyed()) {
++			wc.removeListener('focus', this.focusListener);
++			wc.close({ waitForBeforeUnload: false });
++		}
++	}
++}
 +
 +/** Owns native stacking. A tile renderer never receives another tile's IPC/configuration. */
 +export class MultiplexerWindow extends Disposable {
@@ -9842,15 +9962,18 @@ new file mode 100644
 +	private dragPreviewClearTimer: ReturnType<typeof setTimeout> | undefined;
 +	private activeDragSession: MultiplexerDragSession | undefined;
 +	private activationGeneration = 0;
++	private readonly coverFactory: (() => ITransitionCover | undefined) | undefined;
++	private coverPoolTo: ITransitionCover | undefined;
++	private coverPoolFrom: ITransitionCover | undefined;
 +	private pendingActivation: {
 +		phase: 'capturing' | 'expanding' | 'shrinking';
 +		readonly from: TileWorkbenchView;
 +		readonly to: TileWorkbenchView;
 +		generation: number;
 +		timer?: ReturnType<typeof setTimeout>;
-+		coverTo?: Electron.View;
-+		coverFrom?: Electron.View;
-+		fromImage?: NativeImage;
++		coverTo?: ITransitionCover;
++		coverFrom?: ITransitionCover;
++		coverFromReady?: boolean;
 +		fromRect?: Rectangle;
 +		toRect?: Rectangle;
 +	} | undefined;
@@ -9858,11 +9981,34 @@ new file mode 100644
 +	get isUnloading(): boolean { return this.unloadTransactions.size > 0 || this.committedUnloads.size > 0; }
 +	get isPreparingUnload(): boolean { return this.unloadTransactions.size > 0; }
 +
-+	constructor(readonly host: ICodeWindow, private readonly dialogs: IDialogMainService, initialBackgroundColor?: string) {
++	constructor(
++		readonly host: ICodeWindow,
++		private readonly dialogs: IDialogMainService,
++		initialBackgroundColor?: string,
++		coverFactory?: () => ITransitionCover | undefined
++	) {
 +		super();
 +		this.backgroundColor = initialBackgroundColor;
 +		const native = host.win;
 +		if (!native || native.isDestroyed()) { throw new Error('Multiplexer host is unavailable'); }
++		this.coverFactory = coverFactory ?? (typeof WebContentsView === 'function' && typeof native.getNativeWindowHandle === 'function'
++			? () => new WebContentsTransitionCover(
++				() => {
++					if (this.state?.activeTileId) { this.focusTile(this.state.activeTileId); }
++				},
++				view => {
++					if (!this.closed && !native.isDestroyed()) {
++						try { (native.contentView as { addChildView(v: Electron.View, index?: number): void }).addChildView(view, 0); } catch { /* ignore */ }
++					}
++				},
++				view => {
++					if (!this.closed && !native.isDestroyed()) {
++						try { native.contentView.removeChildView(view); } catch { /* ignore */ }
++					}
++					this.forgetView(view);
++				}
++			)
++			: undefined);
 +		this._register(Event.fromNodeEventEmitter(native, 'resize')(() => { this.cancelPendingActivation(); this.layout(); }));
 +		this._register(Event.fromNodeEventEmitter(native, 'blur')(() => this.clearDragPreview(true)));
 +		this._register(host.onDidClose(() => this.dispose()));
@@ -10041,6 +10187,10 @@ new file mode 100644
 +	setBackgroundColor(color: string): void {
 +		if (!color || this.closed) { return; }
 +		this.backgroundColor = color;
++		const native = this.host.win;
++		if (native && !native.isDestroyed() && typeof native.setBackgroundColor === 'function') {
++			native.setBackgroundColor(color);
++		}
 +		for (const tile of this.tiles.values()) { tile.setBackgroundColor(color); }
 +		for (const surface of this.surfaces.values()) { surface.setBackgroundColor(color); }
 +	}
@@ -10207,6 +10357,9 @@ new file mode 100644
 +		this._register(subscriptions);
 +		this.setLayout(next);
 +		syncProfile();
++		if (this.tiles.size >= 2) {
++			this.ensureCoverPool();
++		}
 +	}
 +
 +	private broadcastToAllViews(channel: string, payload: unknown): void {
@@ -10357,80 +10510,111 @@ new file mode 100644
 +		this.viewOrder = desired.slice();
 +	}
 +
-+	private removeCoverView(view: Electron.View | undefined): void {
-+		if (!view) { return; }
-+		const native = this.host.win;
-+		if (native && !native.isDestroyed()) {
-+			try { native.contentView.removeChildView(view); } catch { /* view may already be detached */ }
++	private ensureCoverPool(): { readonly to: ITransitionCover | undefined; readonly from: ITransitionCover | undefined } {
++		if (this.closed || !this.coverFactory) {
++			return { to: undefined, from: undefined };
 +		}
-+		this.forgetView(view);
++		if (this.coverPoolTo && !this.coverPoolTo.isAlive()) {
++			this.releaseCover(this.coverPoolTo);
++			this.coverPoolTo.dispose();
++			this.coverPoolTo = undefined;
++		}
++		if (this.coverPoolFrom && !this.coverPoolFrom.isAlive()) {
++			this.releaseCover(this.coverPoolFrom);
++			this.coverPoolFrom.dispose();
++			this.coverPoolFrom = undefined;
++		}
++		if (!this.coverPoolTo) {
++			try { this.coverPoolTo = this.coverFactory(); } catch { this.coverPoolTo = undefined; }
++		}
++		if (!this.coverPoolFrom) {
++			try { this.coverPoolFrom = this.coverFactory(); } catch { this.coverPoolFrom = undefined; }
++		}
++		return { to: this.coverPoolTo, from: this.coverPoolFrom };
 +	}
 +
-+	private createCoverView(image: NativeImage | undefined, bounds: Rectangle | undefined): Electron.View | undefined {
-+		if (!image || !bounds || typeof ImageView !== 'function' || image.isEmpty()) {
-+			return undefined;
-+		}
++	private attachCoverBehind(cover: ITransitionCover): void {
++		const native = this.host.win;
++		if (!native || native.isDestroyed()) { return; }
 +		try {
-+			const cover = new ImageView();
-+			cover.setImage(image);
-+			cover.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
-+			return cover;
++			(native.contentView as { addChildView(view: Electron.View, index?: number): void }).addChildView(cover.view, 0);
 +		} catch {
-+			return undefined;
++			return;
 +		}
++		const existing = this.viewOrder.indexOf(cover.view);
++		if (existing >= 0) { this.viewOrder.splice(existing, 1); }
++		this.viewOrder.unshift(cover.view);
++	}
++
++	private releaseCover(cover: ITransitionCover | undefined): void {
++		if (!cover) { return; }
++		cover.reset();
++		const native = this.host.win;
++		if (native && !native.isDestroyed()) {
++			try { native.contentView.removeChildView(cover.view); } catch { /* view may already be detached */ }
++		}
++		this.forgetView(cover.view);
 +	}
 +
 +	private cancelPendingActivation(): void {
 +		if (!this.pendingActivation) { return; }
++		this.activationGeneration++;
 +		if (this.pendingActivation.timer !== undefined) {
 +			clearTimeout(this.pendingActivation.timer);
 +		}
-+		this.removeCoverView(this.pendingActivation.coverTo);
-+		this.removeCoverView(this.pendingActivation.coverFrom);
++		this.releaseCover(this.pendingActivation.coverTo);
++		this.releaseCover(this.pendingActivation.coverFrom);
 +		this.pendingActivation = undefined;
 +	}
 +
-+	private enterExpandingPhase(toImage: NativeImage | undefined, fromImage: NativeImage | undefined): void {
++	private enterExpandingPhase(coverTo: ITransitionCover | undefined, coverFrom: ITransitionCover | undefined): void {
 +		const pending = this.pendingActivation;
 +		if (!pending || pending.phase !== 'capturing') { return; }
 +		if (pending.timer !== undefined) {
 +			clearTimeout(pending.timer);
 +			pending.timer = undefined;
 +		}
++		if (!coverTo && pending.coverTo) {
++			this.releaseCover(pending.coverTo);
++		}
++		if (!coverFrom && pending.coverFrom) {
++			this.releaseCover(pending.coverFrom);
++		}
 +		pending.phase = 'expanding';
-+		pending.fromImage = fromImage;
-+		pending.coverTo = this.createCoverView(toImage, pending.toRect);
++		pending.coverTo = coverTo;
++		pending.coverFrom = coverFrom;
++		pending.coverFromReady = !!coverFrom;
 +		const generation = pending.generation;
 +		pending.timer = setTimeout(() => {
 +			if (this.pendingActivation?.generation === generation && this.pendingActivation.phase === 'expanding') {
 +				this.commitExpandingPhase();
 +			}
-+		}, 150);
++		}, 250);
 +		this.layout();
 +	}
 +
 +	private commitExpandingPhase(): void {
 +		const pending = this.pendingActivation;
 +		if (!pending || pending.phase !== 'expanding') { return; }
-+		const { from, to, fromImage, fromRect, coverTo } = pending;
++		const { from, to, coverTo, coverFrom, coverFromReady, fromRect } = pending;
 +		if (pending.timer !== undefined) {
 +			clearTimeout(pending.timer);
 +		}
-+		this.removeCoverView(coverTo);
++		this.releaseCover(coverTo);
 +		if (this.activeTile === to) {
 +			this.presentedActiveTile = to;
 +		}
 +		const fromStillAlive = this.tiles.get(from.descriptor.id) === from;
-+		const coverFrom = fromStillAlive ? this.createCoverView(fromImage, fromRect) : undefined;
-+		if (coverFrom && fromRect) {
++		if (fromStillAlive && coverFrom && coverFromReady && fromRect) {
 +			const shrinkGen = ++this.activationGeneration;
 +			const timer = setTimeout(() => {
 +				if (this.pendingActivation?.generation === shrinkGen && this.pendingActivation.phase === 'shrinking') {
 +					this.commitShrinkingPhase();
 +				}
-+			}, 120);
-+			this.pendingActivation = { phase: 'shrinking', from, to, generation: shrinkGen, timer, coverFrom, fromRect };
++			}, 200);
++			this.pendingActivation = { phase: 'shrinking', from, to, generation: shrinkGen, timer, coverFrom, coverFromReady: true, fromRect };
 +		} else {
++			this.releaseCover(coverFrom);
 +			this.pendingActivation = undefined;
 +		}
 +		this.layout();
@@ -10442,7 +10626,7 @@ new file mode 100644
 +		if (pending.timer !== undefined) {
 +			clearTimeout(pending.timer);
 +		}
-+		this.removeCoverView(pending.coverFrom);
++		this.releaseCover(pending.coverFrom);
 +		this.pendingActivation = undefined;
 +		this.layout();
 +	}
@@ -10509,9 +10693,9 @@ new file mode 100644
 +		}
 +		const active = this.activeTile;
 +		const fullBounds: Rectangle = { x: 0, y: 0, width, height };
-+		// Two-phase activation with snapshot covers: freeze the clicked tile and previous
-+		// active tile with native ImageViews while the views expand/shrink behind them so
-+		// neither tile flickers grey or stale chrome on any frame.
++		// Two-phase activation with compositor-backed snapshot covers: freeze the clicked tile and
++		// previous active tile with pre-warmed WebContentsView covers while the views expand/shrink
++		// behind them so neither tile flickers dark, shifted, or with stale chrome on any frame.
 +		if (active && this.presentedActiveTile && this.presentedActiveTile !== active) {
 +			const previousActive = this.presentedActiveTile;
 +			const previousRect = bounds.find(rect => rect.id === previousActive.descriptor.id);
@@ -10529,32 +10713,59 @@ new file mode 100644
 +					const toRect: Rectangle = { x: nextRect.x, y: nextRect.y, width: nextRect.width, height: nextRect.height };
 +					const toWc = active.getWebContents();
 +					const fromWc = previousActive.getWebContents();
-+					const canCapture = typeof ImageView === 'function'
++					const pool = this.ensureCoverPool();
++					const canCapture = !!pool.to && !!pool.from
 +						&& typeof toWc.capturePage === 'function'
 +						&& typeof fromWc.capturePage === 'function'
 +						&& !toWc.isDestroyed() && !fromWc.isDestroyed();
 +					if (canCapture) {
++						const coverTo = pool.to!;
++						const coverFrom = pool.from!;
 +						const captureTimer = setTimeout(() => {
 +							if (this.pendingActivation?.generation === generation && this.pendingActivation.phase === 'capturing') {
 +								this.enterExpandingPhase(undefined, undefined);
 +							}
-+						}, 60);
-+						this.pendingActivation = { phase: 'capturing', from: previousActive, to: active, generation, timer: captureTimer, fromRect, toRect };
++						}, 250);
++						this.pendingActivation = { phase: 'capturing', from: previousActive, to: active, generation, timer: captureTimer, coverTo, coverFrom, fromRect, toRect };
 +						void Promise.all([
 +							toWc.capturePage().catch(() => undefined),
 +							fromWc.capturePage(fromRect).catch(() => undefined)
-+						]).then(([toImage, fromImage]) => {
++						]).then(async ([toImage, fromImage]) => {
 +							if (this.closed || this.pendingActivation?.generation !== generation || this.pendingActivation.phase !== 'capturing') {
 +								return;
 +							}
-+							this.enterExpandingPhase(toImage, fromImage);
++							// Paint both covers at z=0 anchored to overlap fromRect while clamped fully inside
++							// the host window bounds. Overlap with fromRect (covered by the active tile's non-opaque
++							// WebContentsView #00000000) keeps visibilityState === 'visible' for rAF even in
++							// hidden-sidebar/Zen layouts, while clamping prevents Chromium from skipping rasterization
++							// of offscreen portions during bottom-to-tall or right-to-wide switches.
++							const paintToRect: Rectangle = {
++								x: Math.max(0, Math.min(fromRect.x, width - toRect.width)),
++								y: Math.max(0, Math.min(fromRect.y, height - toRect.height)),
++								width: toRect.width,
++								height: toRect.height
++							};
++							const paintFromRect: Rectangle = { x: fromRect.x, y: fromRect.y, width: fromRect.width, height: fromRect.height };
++							const paintTo = toImage && !toImage.isEmpty()
++								? (this.attachCoverBehind(coverTo), coverTo.paint(toImage, paintToRect).catch(() => false))
++								: Promise.resolve(false);
++							const paintFrom = fromImage && !fromImage.isEmpty()
++								? (this.attachCoverBehind(coverFrom), coverFrom.paint(fromImage, paintFromRect).catch(() => false))
++								: Promise.resolve(false);
++							const [toPainted, fromPainted] = await Promise.all([paintTo, paintFrom]);
++							if (this.closed || this.pendingActivation?.generation !== generation || this.pendingActivation.phase !== 'capturing') {
++								if (toPainted && this.pendingActivation?.coverTo !== coverTo) { this.releaseCover(coverTo); }
++								if (fromPainted && this.pendingActivation?.coverFrom !== coverFrom) { this.releaseCover(coverFrom); }
++								return;
++							}
++							this.enterExpandingPhase(toPainted ? coverTo : undefined, fromPainted ? coverFrom : undefined);
 +						});
 +					} else {
 +						const timer = setTimeout(() => {
 +							if (this.pendingActivation?.generation === generation && this.pendingActivation.phase === 'expanding') {
 +								this.commitExpandingPhase();
 +							}
-+						}, 150);
++						}, 250);
 +						this.pendingActivation = { phase: 'expanding', from: previousActive, to: active, generation, timer, fromRect, toRect };
 +					}
 +				}
@@ -10562,8 +10773,17 @@ new file mode 100644
 +				this.cancelPendingActivation();
 +				this.presentedActiveTile = active;
 +			}
-+		} else if (this.pendingActivation?.phase === 'shrinking' && this.pendingActivation.to === active && !boundsChanged) {
-+			// Keep shrinking cover alive until previous active tile finishes compact paint.
++		} else if (this.pendingActivation?.phase === 'shrinking' && this.pendingActivation.to === active) {
++			// Keep shrinking cover alive as long as the shrinking tile's slot geometry did not change.
++			const shrinkingRect = bounds.find(rect => rect.id === this.pendingActivation!.from.descriptor.id);
++			const prevFromRect = this.pendingActivation.fromRect;
++			const fromRectChanged = !shrinkingRect || !prevFromRect
++				|| shrinkingRect.x !== prevFromRect.x || shrinkingRect.y !== prevFromRect.y
++				|| shrinkingRect.width !== prevFromRect.width || shrinkingRect.height !== prevFromRect.height;
++			if (fromRectChanged) {
++				this.cancelPendingActivation();
++				this.presentedActiveTile = active;
++			}
 +		} else {
 +			this.cancelPendingActivation();
 +			this.presentedActiveTile = active;
@@ -10575,8 +10795,12 @@ new file mode 100644
 +		}
 +		const desiredOrder: object[] = [];
 +		if (pending?.phase === 'expanding') {
-+			// Phase 1: new active at bottom (preparing full-window frame), old active right above it (keeping chrome solid),
-+			// and coverTo freezing the clicked tile's pixels so the old active tile's empty gap never flashes grey.
++			// Phase 1: pre-painted coverFrom parked at bottom (ready for instant Phase 2 swap),
++			// new active right above it (preparing full-window frame), old active above that (keeping chrome solid),
++			// and coverTo at top freezing the clicked tile's pixels.
++			if (pending.coverFrom && pending.coverFromReady) {
++				desiredOrder.push(pending.coverFrom.view);
++			}
 +			pending.to.setTransparentBackground?.(hasSiblings);
 +			pending.from.setTransparentBackground?.(hasSiblings);
 +			this.setViewBounds(pending.to.view, fullBounds);
@@ -10652,9 +10876,15 @@ new file mode 100644
 +			this.setViewVisible(surface.view, this.surfaceStates.get(rect.id)?.status === 'ready');
 +		}
 +		if (pending?.phase === 'expanding' && pending.coverTo) {
-+			desiredOrder.push(pending.coverTo);
++			if (pending.toRect) {
++				this.setViewBounds(pending.coverTo.view, pending.toRect);
++			}
++			desiredOrder.push(pending.coverTo.view);
 +		} else if (pending?.phase === 'shrinking' && pending.coverFrom) {
-+			desiredOrder.push(pending.coverFrom);
++			if (pending.fromRect) {
++				this.setViewBounds(pending.coverFrom.view, pending.fromRect);
++			}
++			desiredOrder.push(pending.coverFrom.view);
 +		}
 +		this.syncViewOrder(native, desiredOrder);
 +		if (boundsChanged) { this.changeEmitter.fire(this.state); }
@@ -10670,6 +10900,12 @@ new file mode 100644
 +		this.activeDragPreview = undefined;
 +		this.activeDragSession = undefined;
 +		this.cancelPendingActivation();
++		this.releaseCover(this.coverPoolTo);
++		this.coverPoolTo?.dispose();
++		this.coverPoolTo = undefined;
++		this.releaseCover(this.coverPoolFrom);
++		this.coverPoolFrom?.dispose();
++		this.coverPoolFrom = undefined;
 +		this.presentedActiveTile = undefined;
 +		this.viewOrder = [];
 +		this.overlayOwners.clear();
@@ -19136,7 +19372,7 @@ diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.t
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,320 @@
+@@ -0,0 +1,318 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19341,7 +19577,6 @@ new file mode 100644
 +		// Ignore stale compact-grid measurements during native expansion; they otherwise shrink the shell repeatedly.
 +		if (!this.overlayVisible && this.presentation.active && Math.abs(dimension.width * zoom - viewport.width) <= 1 && Math.abs(dimension.height * zoom - viewport.height) <= 1) {
 +			if (this.pendingChromeSync) {
-+				this.maybeAcknowledgePresentation();
 +				return;
 +			}
 +			let needsChromeSync = false;
@@ -19385,7 +19620,6 @@ new file mode 100644
 +				});
 +			}
 +			if (needsChromeSync) {
-+				this.maybeAcknowledgePresentation();
 +				return;
 +			}
 +			const naturalBounds = this.layoutService.getContainer(mainWindow, Parts.EDITOR_PART)?.parentElement?.getBoundingClientRect();
@@ -20845,7 +21079,7 @@ diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.t
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,488 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -20860,7 +21094,7 @@ new file mode 100644
 +import type { IDialogMainService } from '../../../dialogs/electron-main/dialogMainService.js';
 +import type { ICodeWindow, ILoadEvent } from '../../../window/electron-main/window.js';
 +import type { TilePresentation } from '../../common/multiplexer.js';
-+import { MultiplexerWindow } from '../../electron-main/multiplexerWindow.js';
++import { MultiplexerWindow, type ITransitionCover } from '../../electron-main/multiplexerWindow.js';
 +import type { TileWorkbenchView } from '../../electron-main/tileWorkbenchView.js';
 +
 +suite('Multiplexer workbench overlays', () => {
@@ -21003,15 +21237,21 @@ new file mode 100644
 +	function readyFixture(initialBg = '#1e1e1e') {
 +		const order: object[] = [];
 +		let addChildCalls = 0;
++		let hostBg = initialBg;
 +		const native = Object.assign(new EventEmitter(), {
 +			isDestroyed: () => false,
 +			getContentSize: () => [1000, 700],
++			setBackgroundColor: (color: string) => { hostBg = color; },
 +			contentView: {
-+				addChildView: (view: object) => {
++				addChildView: (view: object, index?: number) => {
 +					addChildCalls++;
-+					const index = order.indexOf(view);
-+					if (index >= 0) { order.splice(index, 1); }
-+					order.push(view);
++					const existing = order.indexOf(view);
++					if (existing >= 0) { order.splice(existing, 1); }
++					if (typeof index === 'number' && index >= 0 && index <= order.length) {
++						order.splice(index, 0, view);
++					} else {
++						order.push(view);
++					}
 +				},
 +				removeChildView: (view: object) => {
 +					const index = order.indexOf(view);
@@ -21058,7 +21298,7 @@ new file mode 100644
 +			second.state.boundsCalls = 0;
 +			third.state.boundsCalls = 0;
 +		};
-+		return { window, first, second, third, order, ready, resetCounters, getAddChildCalls: () => addChildCalls };
++		return { window, first, second, third, order, ready, resetCounters, getAddChildCalls: () => addChildCalls, getHostBg: () => hostBg };
 +	}
 +
 +	test('two-phase activation keeps old active chrome intact until new tile acks, then commits with zero z-order churn', () => {
@@ -21116,7 +21356,7 @@ new file mode 100644
 +		const full = { x: 0, y: 0, width: 1000, height: 700 };
 +		window.activate('second');
 +		assert.deepStrictEqual(first.state.bounds, full);
-+		await new Promise(resolve => setTimeout(resolve, 180));
++		await new Promise(resolve => setTimeout(resolve, 280));
 +		assert.notDeepStrictEqual(first.state.bounds, full);
 +		assert.strictEqual(first.state.presentation?.active, false);
 +		assert.deepStrictEqual(second.state.bounds, full);
@@ -21133,9 +21373,10 @@ new file mode 100644
 +		assert.deepStrictEqual(second.state.bounds, full);
 +	});
 +
-+	test('setBackgroundColor and setTileBackgroundColor propagate theme colors to tiles', () => {
-+		const { window, first, second } = readyFixture('#1e1e1e');
++	test('setBackgroundColor and setTileBackgroundColor propagate theme colors to host and tiles', () => {
++		const { window, first, second, getHostBg } = readyFixture('#1e1e1e');
 +		window.setBackgroundColor('#252526');
++		assert.strictEqual(getHostBg(), '#252526');
 +		assert.strictEqual(first.state.bg, '#252526');
 +		assert.strictEqual(second.state.bg, '#252526');
 +		window.setTileBackgroundColor('second', '#000000');
@@ -21159,16 +21400,20 @@ new file mode 100644
 +		assert.strictEqual(first.state.presentation?.auxiliaryBarWidth, undefined);
 +	});
 +
-+	test('snapshot-backed activation freezes clicked and previous tiles with ImageView covers across expanding and shrinking phases', async () => {
++	test('snapshot-backed activation paints reusable covers behind live tiles, raises coverTo/coverFrom in order, and handles cancellation safely', async () => {
 +		const order: object[] = [];
 +		const native = Object.assign(new EventEmitter(), {
 +			isDestroyed: () => false,
 +			getContentSize: () => [1000, 700],
 +			contentView: {
-+				addChildView: (view: object) => {
-+					const index = order.indexOf(view);
-+					if (index >= 0) { order.splice(index, 1); }
-+					order.push(view);
++				addChildView: (view: object, index?: number) => {
++					const existing = order.indexOf(view);
++					if (existing >= 0) { order.splice(existing, 1); }
++					if (typeof index === 'number' && index >= 0 && index <= order.length) {
++						order.splice(index, 0, view);
++					} else {
++						order.push(view);
++					}
 +				},
 +				removeChildView: (view: object) => {
 +					const index = order.indexOf(view);
@@ -21176,12 +21421,41 @@ new file mode 100644
 +				}
 +			}
 +		});
++		const createdCovers: { cover: ITransitionCover; view: object; paintCalls: number; lastPaintBounds: Rectangle | undefined; resets: number; disposed: boolean; pendingResolvers: ((ok: boolean) => void)[] }[] = [];
++		let autoResolvePaint = true;
++		const coverFactory = (): ITransitionCover => {
++			const view = { id: `cover-${createdCovers.length}`, setBounds: () => { }, setVisible: () => { } } as unknown as Electron.View;
++			const entry = {
++				view,
++				paintCalls: 0,
++				lastPaintBounds: undefined as Rectangle | undefined,
++				resets: 0,
++				disposed: false,
++				pendingResolvers: [] as ((ok: boolean) => void)[],
++				cover: undefined as unknown as ITransitionCover
++			};
++			entry.cover = {
++				view,
++				isAlive: () => !entry.disposed,
++				paint: (_image, bounds) => {
++					entry.paintCalls++;
++					entry.lastPaintBounds = bounds;
++					if (autoResolvePaint) { return Promise.resolve(true); }
++					return new Promise<boolean>(resolve => { entry.pendingResolvers.push(resolve); });
++				},
++				reset: () => { entry.resets++; },
++				dispose: () => { entry.disposed = true; }
++			};
++			createdCovers.push(entry);
++			return entry.cover;
++		};
 +		const host = { win: native, onDidClose: Event.None, getWebContents: () => undefined } as unknown as ICodeWindow;
-+		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService, '#1e1e1e'));
++		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService, '#1e1e1e', coverFactory));
 +		const { nativeImage } = await import('electron');
 +		const dummyImage = nativeImage.createFromBuffer(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
 +		let captureResolveA: ((img: Electron.NativeImage) => void) | undefined;
 +		let captureResolveB: ((img: Electron.NativeImage) => void) | undefined;
++		let captureResolveC: ((img: Electron.NativeImage) => void) | undefined;
 +		const makeTile = (id: string, onCapture: () => Promise<Electron.NativeImage>) => {
 +			const close = store.add(new Emitter<void>());
 +			const destroy = store.add(new Emitter<void>());
@@ -21199,6 +21473,7 @@ new file mode 100644
 +				view, getWebContents: () => contents, matches: (sender: WebContents) => sender === contents,
 +				onDidClose: close.event, onDidDestroy: destroy.event, onWillLoad: load.event, onDidChangeProfile: Event.None,
 +				setPresentation: (presentation: TilePresentation) => { state.presentation = presentation; },
++				setBackgroundColor: () => { },
 +				dispose: () => close.fire()
 +			} as unknown as TileWorkbenchView;
 +			window.addTile(runtime);
@@ -21206,44 +21481,91 @@ new file mode 100644
 +		};
 +		const first = makeTile('first', () => new Promise(resolve => { captureResolveA = resolve; }));
 +		const second = makeTile('second', () => new Promise(resolve => { captureResolveB = resolve; }));
++		const third = makeTile('third', () => new Promise(resolve => { captureResolveC = resolve; }));
++		// Cover pool pre-warms two reusable covers once 2+ tiles exist
++		assert.strictEqual(createdCovers.length, 2);
++		const [coverToEntry, coverFromEntry] = createdCovers;
++
 +		window.activate('first');
 +		const full = { x: 0, y: 0, width: 1000, height: 700 };
 +		const secondRectBefore = { ...second.state.bounds };
-+		assert.deepStrictEqual(order, [first.view, second.view]);
++		assert.deepStrictEqual(order, [first.view, second.view, third.view]);
 +
-+		// Start switch: enters capturing phase without moving views yet
++		// Start switch: enters capturing phase without moving live tiles yet
 +		window.activate('second');
-+		assert.deepStrictEqual(order, [first.view, second.view]);
++		assert.deepStrictEqual(order, [first.view, second.view, third.view]);
 +		assert.deepStrictEqual(second.state.bounds, secondRectBefore);
 +
-+		// Resolve captures -> enters expanding phase with coverTo on top
++		// Resolve captures -> covers paint behind live tiles, then expanding phase parks coverFrom at bottom and raises coverTo on top
 +		captureResolveA!(dummyImage);
 +		captureResolveB!(dummyImage);
-+		await new Promise(resolve => setTimeout(resolve, 10));
-+		assert.strictEqual(order.length, 3);
-+		assert.strictEqual(order[0], second.view);
-+		assert.strictEqual(order[1], first.view);
-+		const coverTo = order[2];
-+		assert.notStrictEqual(coverTo, first.view);
-+		assert.notStrictEqual(coverTo, second.view);
++		await new Promise(resolve => setTimeout(resolve, 15));
++		assert.strictEqual(order[0], coverFromEntry.view);
++		assert.strictEqual(order[1], second.view);
++		assert.strictEqual(order[2], first.view);
++		assert.strictEqual(order[3], third.view);
++		assert.strictEqual(order[4], coverToEntry.view);
 +		assert.deepStrictEqual(second.state.bounds, full);
 +		assert.deepStrictEqual(first.state.bounds, full);
 +
-+		// Ack expanding phase -> coverTo removed, coverFrom added on top while first shrinks
++		// Verify coverTo painted completely within window bounds (no offscreen clip)
++		assert.ok(coverToEntry.lastPaintBounds);
++		assert.ok(coverToEntry.lastPaintBounds.x >= 0 && coverToEntry.lastPaintBounds.y >= 0);
++		assert.ok(coverToEntry.lastPaintBounds.x + coverToEntry.lastPaintBounds.width <= 1000);
++		assert.ok(coverToEntry.lastPaintBounds.y + coverToEntry.lastPaintBounds.height <= 700);
++
++		// Ack expanding phase -> coverTo detaches, coverFrom raises to top while first shrinks
 +		const expandGen = second.state.presentation!.generation!;
 +		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: second.contents }, expandGen);
-+		assert.strictEqual(order.length, 3);
++		assert.strictEqual((order as unknown[]).includes(coverToEntry.view), false);
 +		assert.strictEqual(order[0], second.view);
-+		assert.strictEqual(order[1], first.view);
-+		const coverFrom = order[2];
-+		assert.notStrictEqual(coverFrom, coverTo);
++		assert.strictEqual(order.at(-1), coverFromEntry.view);
 +		assert.strictEqual(first.state.presentation?.active, false);
 +		const shrinkGen = first.state.presentation!.generation!;
 +		assert.strictEqual(typeof shrinkGen, 'number');
 +
-+		// Ack shrinking phase -> coverFrom removed, steady state [second, first]
-+		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: first.contents }, shrinkGen);
-+		assert.deepStrictEqual(order, [second.view, first.view]);
++		// A chrome update that shifts contentArea width by +1px without moving first's rounded slot keeps coverFrom alive
++		const currentContent = window.contentBounds!;
++		ipcMain.emit('vscode:multiplexerChrome', { sender: second.contents }, { ...currentContent, width: currentContent.width - 1 });
++		assert.strictEqual(order.at(-1), coverFromEntry.view);
++
++		// A chrome update that genuinely moves first's slot cancels shrinking and detaches coverFrom
++		ipcMain.emit('vscode:multiplexerChrome', { sender: second.contents }, { ...currentContent, x: currentContent.x + 20, width: currentContent.width - 20 });
++		assert.strictEqual((order as unknown[]).includes(coverFromEntry.view), false);
++		// Restore original contentArea for subsequent assertions
++		ipcMain.emit('vscode:multiplexerChrome', { sender: second.contents }, { ...currentContent });
++		assert.strictEqual(order.length, 3);
++		assert.strictEqual(order[0], second.view);
++
++		// Regression: rapid switch cancellation mid-paint does not allow stale paint to detach the new switch's covers
++		autoResolvePaint = false;
++		window.activate('third');
++		captureResolveB!(dummyImage);
++		captureResolveC!(dummyImage);
++		await new Promise(resolve => setTimeout(resolve, 10));
++		assert.strictEqual(coverToEntry.pendingResolvers.length, 1);
++		assert.strictEqual(coverFromEntry.pendingResolvers.length, 1);
++		const staleResolveTo = coverToEntry.pendingResolvers.shift()!;
++		const staleResolveFrom = coverFromEntry.pendingResolvers.shift()!;
++
++		// Immediately switch to first before third's covers finish painting
++		autoResolvePaint = true;
++		window.activate('first');
++		captureResolveB!(dummyImage);
++		captureResolveA!(dummyImage);
++		await new Promise(resolve => setTimeout(resolve, 15));
++		assert.strictEqual(order.at(-1), coverToEntry.view);
++		// Late resolution from cancelled switch must not detach the active coverTo/coverFrom
++		staleResolveTo(true);
++		staleResolveFrom(true);
++		await new Promise(resolve => setTimeout(resolve, 10));
++		assert.strictEqual(order.at(-1), coverToEntry.view);
++		assert.strictEqual(order[0], coverFromEntry.view);
++
++		// Dispose cleans up reusable cover pool
++		window.dispose();
++		assert.strictEqual(coverToEntry.disposed, true);
++		assert.strictEqual(coverFromEntry.disposed, true);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerCli.test.ts
