@@ -6,7 +6,7 @@
 - **Affected targets:** Desktop VSCodium Insiders (Windows x64, Electron 43.7.7 / Chromium 150.0.7871.250; installed build `1.143.17961` / commit `e646868227c3e3a9e3f24277c8c7220be42c0be7`; likely all Electron desktop platforms).
 - **Access:** Local workspace (`R:\Dev\Personal\vscodium`), user ShareX capture (`S:\ShareX\Screenshots\2026-12\12_20_26_06-15_VSCodium_-_Insiders_QWTv92FVeS.gif`), isolated Electron 43.7.7 binary (`_review/multiplexer-native-proof/electron/electron.exe`).
 - **Invasiveness agreed:** local implementation, desktop rebuild, and Project Hub release publish.
-- **Changes made on live systems:** pending Project Hub publish & auto-updater install on desktop.
+- **Changes made on live systems:** Published `vscodium-1.143.17963-win32-x64.zip` (`sha256:4f096b3efd460cab5de4e12f5234f21cd35059d651d3655987ff724c4b3a0fba`, commit `b4fa5e2`) to Project Hub Release Store (prior `1.143.17962` retained; undo: install `1.143.17962` or revert `b4fa5e2`, rebuild, and publish next patch).
 
 ## TL;DR
 Commit `b81af0b` tried to eliminate switch flicker by freezing the clicked (`to`) and previously active (`from`) tiles with Electron `ImageView` covers (`coverTo` / `coverFrom`) during a two-phase `capturing → expanding → shrinking` transition. In Electron 43.7.7, `ImageView` wraps a plain Chromium `views::ImageView` without `SetPaintToLayer()`, so it paints onto the root `contentView` layer **behind** every layer-backed `WebContentsView` regardless of `addChildView` z-order. Both `coverTo` and `coverFrom` are completely invisible at runtime, exposing every raw mid-resize frame. Replaced `ImageView` with a pre-warmed reusable pool of two minimal sandboxed `WebContentsTransitionCover` (`WebContentsView`) covers, fixed secondary timing/chrome-sync/occlusion issues, verified 16/16 unit tests + 0 flash pixels in real Electron 43.7.7 compositor proof + independent `completion_validator` PASS.
@@ -90,8 +90,8 @@ Using an isolated 3-tile harness (`A` top-left, `B` bottom-left, `C` right) on E
 ## Rollout
 | Target | Affected | Fix deployed | Verified | Date |
 |---|---|---|---|---|
-| Local `VSCode-win32-x64` build | Yes | Yes (rebuilt) | Unit + private-desktop compositor proof | 2026-12-20 |
-| Project Hub Release Store (`vscodium` `win32_x64`) | Yes | Pending publish | Pending live GPU install verification | 2026-12-20 |
+| Local `VSCode-win32-x64` build | Yes | Yes (`b4fa5e2`) | Unit (16/16) + private-desktop compositor proof (0 flash px) | 2026-12-20 |
+| Project Hub Release Store (`vscodium` `win32_x64`) | Yes | Yes (`v1.143.17963`) | Pending live GPU install verification on desktop | 2026-12-20 |
 
 ## Open questions / follow-ups
 - Verify live GPU-accelerated DirectComposition inside the auto-updated installed VSCodium Insiders desktop app (including bottom-left → full-height right switches and Windows DPI scaling) before promoting this doc to `[RESOLVED]_`.
