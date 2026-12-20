@@ -71,8 +71,9 @@ Using an isolated 3-tile harness (`A` top-left, `B` bottom-left, `C` right) on E
 
 ## How to reproduce / check
 1. In VSCodium Insiders Working Area with 3 projects (e.g. top-left, bottom-left, right), click rapidly between the three project tiles; record at ≥15 fps to observe Flashes A, B, and C.
-2. Isolated deterministic reproduction (private Win32 desktop, zero visible popups):
-   Run the scratch probe (`repro_switch_flash.js` + `run_repro.py`) against `_review/multiplexer-native-proof/electron/electron.exe` (Electron 43.7.7) in `imageview` vs `wcv_cover` mode to compare captured `PrintWindow` frames.
+2. Automated verification harness (Windows private Win32 desktop, zero visible popups):
+   `python scripts/verify_multiplexer_compositor.py`
+   Runs `multiplexerOverlay.test.js`, the 8-stage Electron 43.7.7 `MultiplexerWindow` compositor `PrintWindow` proof (A→C, C→A, B→C), and `tileWorkbenchLayout.test.js`.
 
 ## Fix
 - `vscode/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts` (`patches/90-project-multiplexer.patch`):
@@ -85,7 +86,7 @@ Using an isolated 3-tile harness (`A` top-left, `B` bottom-left, `C` right) on E
 - `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts` (`patches/90-project-multiplexer.patch`):
   - Updated snapshot cover tests for the `ITransitionCover` lifecycle and added regressions for `paintToRect` window clamping, rapid switch cancellation mid-paint, host `setBackgroundColor`, and `shrinking` chrome updates (`!fromRectChanged` vs `fromRectChanged`).
 - Verification:
-  - `gulp compile-client` (0 TS errors), `multiplexerOverlay.test.js` (16/16 pass), real Electron 43.7.7 `MultiplexerWindow` private-desktop `PrintWindow` compositor proof (0 flash pixels across steady A, A→C expanding mid, A→C shrinking mid, steady C, C→A expanding mid), `gulp vscode-win32-x64-min-packing`, and independent `completion_validator` **PASS**.
+  - `gulp compile-client` (0 TS errors), `python scripts/verify_multiplexer_compositor.py` (electron-main `multiplexerOverlay.test.js` 16/16 pass, real Electron 43.7.7 `MultiplexerWindow` private-desktop `PrintWindow` compositor proof 8/8 stages with 0 pixel errors across A→C, C→A, and B→C bottom-to-tall switches, plus Electron renderer `tileWorkbenchLayout.test.js` 3/3 pass), `gulp vscode-win32-x64-min-packing`, and independent `completion_validator` **PASS**.
 
 ## Rollout
 | Target | Affected | Fix deployed | Verified | Date |

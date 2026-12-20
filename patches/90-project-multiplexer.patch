@@ -21079,7 +21079,7 @@ diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.t
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,507 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -21524,16 +21524,35 @@ new file mode 100644
 +		const shrinkGen = first.state.presentation!.generation!;
 +		assert.strictEqual(typeof shrinkGen, 'number');
 +
-+		// A chrome update that shifts contentArea width by +1px without moving first's rounded slot keeps coverFrom alive
++		// A chrome update that shifts contentArea width by -1px without moving first's rounded slot keeps coverFrom alive
 +		const currentContent = window.contentBounds!;
 +		ipcMain.emit('vscode:multiplexerChrome', { sender: second.contents }, { ...currentContent, width: currentContent.width - 1 });
 +		assert.strictEqual(order.at(-1), coverFromEntry.view);
 +
-+		// A chrome update that genuinely moves first's slot cancels shrinking and detaches coverFrom
-+		ipcMain.emit('vscode:multiplexerChrome', { sender: second.contents }, { ...currentContent, x: currentContent.x + 20, width: currentContent.width - 20 });
++		// Normal shrinking ack detaches coverFrom and restores steady state containing only live tiles
++		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: first.contents }, shrinkGen);
 +		assert.strictEqual((order as unknown[]).includes(coverFromEntry.view), false);
-+		// Restore original contentArea for subsequent assertions
-+		ipcMain.emit('vscode:multiplexerChrome', { sender: second.contents }, { ...currentContent });
++		assert.strictEqual(order.length, 3);
++		assert.strictEqual(order[0], second.view);
++
++		// A chrome update that genuinely moves the shrinking tile's slot cancels shrinking and detaches coverFrom early
++		window.activate('first');
++		captureResolveB!(dummyImage);
++		captureResolveA!(dummyImage);
++		await new Promise(resolve => setTimeout(resolve, 15));
++		const expandBackGen = first.state.presentation!.generation!;
++		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: first.contents }, expandBackGen);
++		assert.strictEqual(order.at(-1), coverFromEntry.view);
++		ipcMain.emit('vscode:multiplexerChrome', { sender: first.contents }, { ...currentContent, x: currentContent.x + 20, width: currentContent.width - 20 });
++		assert.strictEqual((order as unknown[]).includes(coverFromEntry.view), false);
++		// Restore original contentArea and second active for subsequent cancellation test
++		ipcMain.emit('vscode:multiplexerChrome', { sender: first.contents }, { ...currentContent });
++		window.activate('second');
++		captureResolveA!(dummyImage);
++		captureResolveB!(dummyImage);
++		await new Promise(resolve => setTimeout(resolve, 15));
++		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: second.contents }, second.state.presentation!.generation!);
++		ipcMain.emit('vscode:multiplexerPresentationReady', { sender: first.contents }, first.state.presentation!.generation!);
 +		assert.strictEqual(order.length, 3);
 +		assert.strictEqual(order[0], second.view);
 +
@@ -27106,5 +27125,236 @@ index 00000000000..fd987e7abba
 +		await instantiation.invokeFunction(command.handler, 'https://auth.example.com/atlas/bootstrap#ticket456');
 +		assert.strictEqual(executed.length, 0);
 +		assert.strictEqual(openedEditors.length, 1);
++	});
++});
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
+@@ -0,0 +1,226 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { Emitter, Event } from '../../../../base/common/event.js';
++import { toDisposable } from '../../../../base/common/lifecycle.js';
++import { mainWindow } from '../../../../base/browser/window.js';
++import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
++import type { IpcRendererEvent } from '../../../../base/parts/sandbox/electron-browser/electronTypes.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
++import type { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
++import type { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
++import type { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
++import type { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
++import type { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
++import type { TilePresentation } from '../../../../platform/multiplexer/common/multiplexer.js';
++import { TileWorkbenchLayout } from '../tileWorkbenchLayout.js';
++
++suite('TileWorkbenchLayout presentation ack and chrome sync', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	function createHarness(initialSideBarWidth = 220, initialAuxBarWidth = 200) {
++		const listeners = new Map<string, Set<(event: IpcRendererEvent, ...args: unknown[]) => void>>();
++		const sent: { channel: string; args: unknown[] }[] = [];
++		const origSend = ipcRenderer.send;
++		const origOn = ipcRenderer.on;
++		const origRemove = ipcRenderer.removeListener;
++		const origInvoke = ipcRenderer.invoke;
++
++		(ipcRenderer as { send: typeof ipcRenderer.send }).send = (channel: string, ...args: unknown[]) => {
++			sent.push({ channel, args });
++		};
++		(ipcRenderer as { on: typeof ipcRenderer.on }).on = (channel: string, listener: (event: IpcRendererEvent, ...args: unknown[]) => void) => {
++			let set = listeners.get(channel);
++			if (!set) { set = new Set(); listeners.set(channel, set); }
++			set.add(listener);
++			return ipcRenderer;
++		};
++		(ipcRenderer as { removeListener: typeof ipcRenderer.removeListener }).removeListener = (channel: string, listener: (event: IpcRendererEvent, ...args: unknown[]) => void) => {
++			listeners.get(channel)?.delete(listener);
++			return ipcRenderer;
++		};
++		(ipcRenderer as { invoke: typeof ipcRenderer.invoke }).invoke = async () => ({
++			schemaVersion: 1,
++			enabled: true,
++			runtimes: []
++		});
++		store.add(toDisposable(() => {
++			(ipcRenderer as { send: typeof ipcRenderer.send }).send = origSend;
++			(ipcRenderer as { on: typeof ipcRenderer.on }).on = origOn;
++			(ipcRenderer as { removeListener: typeof ipcRenderer.removeListener }).removeListener = origRemove;
++			(ipcRenderer as { invoke: typeof ipcRenderer.invoke }).invoke = origInvoke;
++		}));
++
++		// Deterministic rAF queue to verify exact ordering vs chrome sync microtasks
++		let nextRafId = 1;
++		const rafCallbacks = new Map<number, FrameRequestCallback>();
++		const origRaf = mainWindow.requestAnimationFrame;
++		const origCancelRaf = mainWindow.cancelAnimationFrame;
++		(mainWindow as { requestAnimationFrame: typeof mainWindow.requestAnimationFrame }).requestAnimationFrame = (cb: FrameRequestCallback) => {
++			const id = nextRafId++;
++			rafCallbacks.set(id, cb);
++			return id;
++		};
++		(mainWindow as { cancelAnimationFrame: typeof mainWindow.cancelAnimationFrame }).cancelAnimationFrame = (id: number) => {
++			rafCallbacks.delete(id);
++		};
++		store.add(toDisposable(() => {
++			(mainWindow as { requestAnimationFrame: typeof mainWindow.requestAnimationFrame }).requestAnimationFrame = origRaf;
++			(mainWindow as { cancelAnimationFrame: typeof mainWindow.cancelAnimationFrame }).cancelAnimationFrame = origCancelRaf;
++		}));
++
++		const flushRaf = () => {
++			const batch = [...rafCallbacks.entries()];
++			rafCallbacks.clear();
++			for (const [, cb] of batch) { cb(performance.now()); }
++		};
++
++		const onDidLayoutMainContainer = store.add(new Emitter<void>());
++		const onDidLayoutEditorPart = store.add(new Emitter<void>());
++		let sideBarWidth = initialSideBarWidth;
++		let auxBarWidth = initialAuxBarWidth;
++		const appliedEvents: string[] = [];
++
++		const editorParent = mainWindow.document.createElement('div');
++		editorParent.getBoundingClientRect = () => new DOMRect(sideBarWidth, 36, 1000 - sideBarWidth, 664);
++		const editorEl = mainWindow.document.createElement('div');
++		editorParent.appendChild(editorEl);
++
++		const layoutService = {
++			activeContainer: mainWindow.document.body,
++			mainContainerDimension: { width: 1000, height: 700 },
++			onDidLayoutMainContainer: onDidLayoutMainContainer.event,
++			setEditorTileBounds: () => { },
++			setViewTileBounds: async () => { },
++			layout: () => { },
++			getContainer: () => editorEl,
++			getSideBarWidth: () => sideBarWidth,
++			setSideBarWidth: (w: number) => {
++				appliedEvents.push(`sideBar:${w}`);
++				sideBarWidth = w;
++				// Simulate VS Code firing main container layout synchronously inside setSideBarWidth;
++				// pendingChromeSync must keep rAF ack unscheduled during this re-entrant layout call.
++				onDidLayoutMainContainer.fire();
++				assert.strictEqual(rafCallbacks.size, 0, 'rAF ack must remain deferred during pendingChromeSync (sideBarWidth)');
++			},
++			getAuxiliaryBarWidth: () => auxBarWidth,
++			setAuxiliaryBarWidth: (w: number) => {
++				appliedEvents.push(`auxBar:${w}`);
++				auxBarWidth = w;
++				onDidLayoutMainContainer.fire();
++				assert.strictEqual(rafCallbacks.size, 0, 'rAF ack must remain deferred during pendingChromeSync (auxiliaryBarWidth)');
++			}
++		} as unknown as IWorkbenchLayoutService;
++
++		const editorGroupsService = {
++			mainPart: { onDidLayout: onDidLayoutEditorPart.event }
++		} as unknown as IEditorGroupsService;
++
++		const dialogService = {
++			model: { dialogs: [], onWillShowDialog: Event.None, onDidShowDialog: Event.None }
++		} as unknown as IDialogService;
++
++		const quickInputService = {
++			currentQuickInput: undefined,
++			onShow: Event.None,
++			onHide: Event.None
++		} as unknown as IQuickInputService;
++
++		const contextMenuService = {
++			onDidShowContextMenu: Event.None,
++			onDidHideContextMenu: Event.None
++		} as unknown as IContextMenuService;
++
++		const contextViewService = {
++			getContextViewElement: () => undefined
++		} as unknown as IContextViewService;
++
++		const layout = store.add(new TileWorkbenchLayout(
++			layoutService,
++			editorGroupsService,
++			dialogService,
++			quickInputService,
++			contextMenuService,
++			contextViewService
++		));
++
++		const emitPresentation = (presentation: TilePresentation) => {
++			for (const listener of listeners.get('vscode:multiplexerPresentation') ?? []) {
++				listener({} as IpcRendererEvent, presentation);
++			}
++		};
++
++		return {
++			layout,
++			sent,
++			appliedEvents,
++			rafCallbacks,
++			flushRaf,
++			emitPresentation,
++			readyAcks: () => sent.filter(m => m.channel === 'vscode:multiplexerPresentationReady').map(m => m.args[0]),
++			chromeReports: () => sent.filter(m => m.channel === 'vscode:multiplexerChrome').map(m => m.args)
++		};
++	}
++
++	test('defers multiplexerPresentationReady until needsChromeSync applies sidebar and auxiliary bar widths', async () => {
++		const h = createHarness(220, 200);
++		h.emitPresentation({
++			active: true,
++			viewport: { width: 1000, height: 700 },
++			bounds: { x: 280, y: 36, width: 720, height: 664 },
++			generation: 7,
++			sideBarWidth: 280,
++			auxiliaryBarWidth: 260
++		});
++
++		// Before microtask runs: widths not yet synced, rAF ack MUST NOT be scheduled yet
++		assert.deepStrictEqual(h.appliedEvents, []);
++		assert.strictEqual(h.rafCallbacks.size, 0);
++		assert.deepStrictEqual(h.readyAcks(), []);
++
++		// Flush microtask: both widths apply (even with synchronous layout re-entry), then chrome reports and rAF schedules
++		await Promise.resolve();
++		assert.deepStrictEqual(h.appliedEvents, ['sideBar:280', 'auxBar:260']);
++		assert.strictEqual(h.chromeReports().length, 1);
++		assert.strictEqual(h.chromeReports()[0][1], 280);
++		assert.strictEqual(h.chromeReports()[0][2], 260);
++		assert.strictEqual(h.rafCallbacks.size, 1);
++		assert.deepStrictEqual(h.readyAcks(), []);
++
++		// Two animation frames later, generation 7 is acknowledged
++		h.flushRaf();
++		assert.strictEqual(h.rafCallbacks.size, 1);
++		assert.deepStrictEqual(h.readyAcks(), []);
++		h.flushRaf();
++		assert.deepStrictEqual(h.readyAcks(), [7]);
++	});
++
++	test('cancels pending presentation ack when a newer generation arrives before two frames complete', () => {
++		const h = createHarness(220, 200);
++		h.emitPresentation({
++			active: true,
++			viewport: { width: 1000, height: 700 },
++			bounds: { x: 220, y: 36, width: 780, height: 664 },
++			generation: 11
++		});
++		assert.strictEqual(h.rafCallbacks.size, 1);
++		h.flushRaf();
++		assert.strictEqual(h.rafCallbacks.size, 1);
++		assert.deepStrictEqual(h.readyAcks(), []);
++
++		// Supersede generation 11 before second frame
++		h.emitPresentation({
++			active: false,
++			viewport: { width: 1000, height: 700 },
++			bounds: { x: 0, y: 0, width: 780, height: 664 },
++			generation: 12
++		});
++		h.flushRaf();
++		assert.deepStrictEqual(h.readyAcks(), []);
++		h.flushRaf();
++		assert.deepStrictEqual(h.readyAcks(), [12]);
 +	});
 +});
