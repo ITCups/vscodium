@@ -63,7 +63,7 @@ index 11037accc23..095459e0ec9 100644
  
  			return { protocol, onDidClientDisconnect };
 diff --git a/src/vs/code/electron-main/app.ts b/src/vs/code/electron-main/app.ts
-index 7b2619817e3..d75f0ee77c2 100644
+index ca0d6bc..d75f0ee 100644
 --- a/src/vs/code/electron-main/app.ts
 +++ b/src/vs/code/electron-main/app.ts
 @@ -3,7 +3,7 @@
@@ -137,15 +137,6 @@ index 7b2619817e3..d75f0ee77c2 100644
  
  					return {
  						action: 'allow',
-@@ -697,7 +714,7 @@ export class CodeApplication extends Disposable {
- 
- 	async startup(): Promise<void> {
- 		mark('code/willStartCodeApplication');
--		this.logService.debug('Starting VS Code');
-+		this.logService.debug('Starting VSCodium');
- 		this.logService.debug(`from: ${this.environmentMainService.appRoot}`);
- 		this.logService.debug('args:', this.environmentMainService.args);
- 		logNodeCompileCacheStatus(message => this.logService.info(message));
 @@ -795,6 +812,7 @@ export class CodeApplication extends Disposable {
  		// Open Windows
  		mark('code/willOpenFirstWindow');
@@ -1222,7 +1213,7 @@ index fa2e9b47ff4..8956d651f97 100644
  
  		// Remember credentials for the session in case
 diff --git a/src/vs/platform/native/electron-main/nativeHostMainService.ts b/src/vs/platform/native/electron-main/nativeHostMainService.ts
-index 657345f1572..6904d4c0c4d 100644
+index 177ec7e..6904d4c 100644
 --- a/src/vs/platform/native/electron-main/nativeHostMainService.ts
 +++ b/src/vs/platform/native/electron-main/nativeHostMainService.ts
 @@ -535,7 +535,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
@@ -1234,24 +1225,6 @@ index 657345f1572..6904d4c0c4d 100644
  	}
  
  	//#endregion
-@@ -624,7 +624,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
- 	}
- 
- 	private async getShellCommandLink(): Promise<{ readonly source: string; readonly target: string }> {
--		const target = resolve(this.environmentMainService.appRoot, 'bin', 'code');
-+		const target = resolve(this.environmentMainService.appRoot, 'bin', this.productService.applicationName);
- 		const source = `/usr/local/bin/${this.productService.applicationName}`;
- 
- 		// Ensure source exists
-@@ -909,7 +909,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
- 
- 		// macOS
- 		if (this.environmentMainService.isBuilt) {
--			return join(this.environmentMainService.appRoot, 'bin', 'code');
-+			return join(this.environmentMainService.appRoot, 'bin', `${this.productService.applicationName}`);
- 		}
- 
- 		return join(this.environmentMainService.appRoot, 'scripts', 'code-cli.sh');
 @@ -957,7 +957,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
  
  	async getScreenshot(windowId: number | undefined, rect?: IRectangle, options?: INativeHostOptions): Promise<VSBuffer | undefined> {
@@ -1279,7 +1252,7 @@ index 657345f1572..6904d4c0c4d 100644
  	}
  
  	async readImage(): Promise<Uint8Array> {
-@@ -1208,18 +1208,18 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
+@@ -1208,7 +1208,7 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
  
  	async resolveProxy(windowId: number | undefined, url: string): Promise<string | undefined> {
  		const window = this.codeWindowById(windowId);
@@ -1288,19 +1261,6 @@ index 657345f1572..6904d4c0c4d 100644
  
  		return session ? session.resolveProxy(url) : app.resolveProxy(url);
  	}
- 
- 	async resolveProxyWithPackage(_windowId: number | undefined, url: string): Promise<IOSProxy[]> {
--		const { resolveProxy } = await import('@vscode/os-proxy-resolver');
-+		const { resolveProxy } = await import('@vscodium/os-proxy-resolver');
- 		return resolveProxy(url);
- 	}
- 
- 	async readProxyConfigWithPackage(_windowId: number | undefined): Promise<IOSProxyConfig> {
--		const { readProxyConfig } = await import('@vscode/os-proxy-resolver');
-+		const { readProxyConfig } = await import('@vscodium/os-proxy-resolver');
- 		return readProxyConfig();
- 	}
- 
 @@ -1253,12 +1253,12 @@ export class NativeHostMainService extends Disposable implements INativeHostMain
  
  	async openDevTools(windowId: number | undefined, options?: Partial<OpenDevToolsOptions> & INativeHostOptions): Promise<void> {
@@ -1317,27 +1277,9 @@ index 657345f1572..6904d4c0c4d 100644
  
  	async openDevToolsWindow(windowId: number | undefined, url: string): Promise<void> {
 diff --git a/src/vs/platform/policy/test/node/nativeManagedSettingsService.test.ts b/src/vs/platform/policy/test/node/nativeManagedSettingsService.test.ts
-index bfd9f77db20..0c492ae5a22 100644
+index d1b057e..0c492ae 100644
 --- a/src/vs/platform/policy/test/node/nativeManagedSettingsService.test.ts
 +++ b/src/vs/platform/policy/test/node/nativeManagedSettingsService.test.ts
-@@ -22,7 +22,7 @@ suite('NativeManagedSettingsService', () => {
- 
- 	test('watches managed-settings keys from policy definitions and exposes raw managed settings', async () => {
- 		let onDidChange: ((update: Record<string, PolicyValue | undefined>) => void) | undefined;
--		const watcherFactory: NativePolicyWatcherFactory = (_productName, policies, callback) => {
-+		const watcherFactory: NativePolicyWatcherFactory = (_venderName, _productName, policies, callback) => {
- 			assert.deepStrictEqual(policies, {
- 				[COPILOT_DISABLE_BYPASS_PERMISSIONS_MODE_KEY]: { type: 'string' },
- 				...MANAGED_SETTINGS_CONTROL_DEFINITIONS,
-@@ -51,7 +51,7 @@ suite('NativeManagedSettingsService', () => {
- 
- 	test('watches transport controls without a managed-settings policy definition', async () => {
- 		let watchedSettings: Record<string, { type: 'string' | 'number' | 'boolean' }> = {};
--		const watcherFactory: NativePolicyWatcherFactory = (_productName, policies, callback) => {
-+		const watcherFactory: NativePolicyWatcherFactory = (_venderName, _productName, policies, callback) => {
- 			watchedSettings = policies;
- 			callback({ [COPILOT_FORCE_REMOTE_SETTINGS_REFRESH_KEY]: true });
- 			return Disposable.None;
 @@ -72,7 +72,7 @@ suite('NativeManagedSettingsService', () => {
  	test('applies native telemetry file path updates and removals without watcher metadata', async () => {
  		const filePath = 'telemetry.filePath';
@@ -1382,42 +1324,6 @@ index bfd9f77db20..0c492ae5a22 100644
 +		const service = disposables.add(new NativeManagedSettingsService(new NullLogService(), 'com.github.copilot', undefined, (_vendorName, _name, policies, callback) => {
  			watched = Object.fromEntries(Object.entries(policies).filter(([key]) => key.startsWith('permissions.')));
  			callback({ 'permissions.disableAssistedPermissionsMode': false, 'permissions.defaultMode': 'manual' });
- 			return Disposable.None;
-@@ -186,7 +186,7 @@ suite('NativeManagedSettingsService', () => {
- 		const removableKey = 'test.removableSetting';
- 		let onDidChange: ((update: Record<string, PolicyValue | undefined>) => void) | undefined;
- 		let disposeCount = 0;
--		const watcherFactory: NativePolicyWatcherFactory = (_productName, _policies, callback) => {
-+		const watcherFactory: NativePolicyWatcherFactory = (_venderName, _productName, _policies, callback) => {
- 			onDidChange = callback;
- 			callback({});
- 			return { dispose: () => disposeCount++ };
-@@ -211,7 +211,7 @@ suite('NativeManagedSettingsService', () => {
- 	test('keeps raw managed settings while definitions are unchanged', async () => {
- 		let onDidChange: ((update: Record<string, PolicyValue | undefined>) => void) | undefined;
- 		let watcherCreateCount = 0;
--		const watcherFactory: NativePolicyWatcherFactory = (_productName, _policies, callback) => {
-+		const watcherFactory: NativePolicyWatcherFactory = (_venderName, _productName, _policies, callback) => {
- 			watcherCreateCount++;
- 			onDidChange = callback;
- 			callback({});
-@@ -249,7 +249,7 @@ suite('NativeManagedSettingsService', () => {
- 
- 	test('retries watcher creation after initialization fails', async () => {
- 		let watcherCreateCount = 0;
--		const watcherFactory: NativePolicyWatcherFactory = (_productName, _policies, callback) => {
-+		const watcherFactory: NativePolicyWatcherFactory = (_venderName, _productName, _policies, callback) => {
- 			watcherCreateCount++;
- 			if (watcherCreateCount === 1) {
- 				throw new Error('initial watcher creation failed');
-@@ -273,7 +273,7 @@ suite('NativeManagedSettingsService', () => {
- 	test('removes raw managed settings whose definitions are no longer watched', async () => {
- 		let onDidChange: ((update: Record<string, PolicyValue | undefined>) => void) | undefined;
- 		const otherManagedSettingKey = 'permissions.otherManagedSetting';
--		const watcherFactory: NativePolicyWatcherFactory = (_productName, _policies, callback) => {
-+		const watcherFactory: NativePolicyWatcherFactory = (_venderName, _productName, _policies, callback) => {
- 			onDidChange = callback;
- 			callback({});
  			return Disposable.None;
 diff --git a/src/vs/platform/terminal/common/requestStore.ts b/src/vs/platform/terminal/common/requestStore.ts
 index d3ad4f6b68a..6ac9e3e9d04 100644
@@ -2251,6 +2157,27 @@ index 5fc850b3bc2..cd18a635ade 100644
 +		}
 +	});
  });
+diff --git a/src/vs/platform/test/electron-main/workbenchTestServices.ts b/src/vs/platform/test/electron-main/workbenchTestServices.ts
+index 1a56d22..2680950 100644
+--- a/src/vs/platform/test/electron-main/workbenchTestServices.ts
++++ b/src/vs/platform/test/electron-main/workbenchTestServices.ts
+@@ -10,6 +10,7 @@ import { NativeParsedArgs } from '../../environment/common/argv.js';
+ import { ILifecycleMainService, IRelaunchHandler, LifecycleMainPhase, ShutdownEvent, ShutdownReason } from '../../lifecycle/electron-main/lifecycleMainService.js';
+ import { IStateService } from '../../state/node/state.js';
+ import { ICodeWindow, UnloadReason } from '../../window/electron-main/window.js';
++import { TransferCloseState } from '../../lifecycle/common/transferClose.js';
+ 
+ export class TestLifecycleMainService implements ILifecycleMainService {
+ 
+@@ -45,6 +46,8 @@ export class TestLifecycleMainService implements ILifecycleMainService {
+ 	registerAuxWindow(auxWindow: IAuxiliaryWindow): void { }
+ 	async reload(window: ICodeWindow, cli?: NativeParsedArgs): Promise<void> { }
+ 	async unload(window: ICodeWindow, reason: UnloadReason): Promise<boolean> { return true; }
++	async closeForTransfer(window: ICodeWindow, operationId: string): Promise<TransferCloseState> { throw new Error('Not implemented in TestLifecycleMainService'); }
++	getTransferClose(operationId: string): TransferCloseState | undefined { throw new Error('Not implemented in TestLifecycleMainService'); }
+ 	setRelaunchHandler(handler: IRelaunchHandler): void { }
+ 	async relaunch(options?: { addArgs?: string[] | undefined; removeArgs?: string[] | undefined }): Promise<void> { }
+ 	async quit(willRestart?: boolean): Promise<boolean> { return true; }
 diff --git a/src/vs/platform/userDataProfile/common/userDataProfile.ts b/src/vs/platform/userDataProfile/common/userDataProfile.ts
 index 6e800e47805..dd6576b245e 100644
 --- a/src/vs/platform/userDataProfile/common/userDataProfile.ts
@@ -3448,7 +3375,7 @@ index c0dedd3814b..83c8c0fc0a7 100644
  		const modalGroup = new class extends mock<IEditorGroup>() {
  			override readonly id = 2;
 diff --git a/src/vs/workbench/browser/layout.ts b/src/vs/workbench/browser/layout.ts
-index 75f9238fd75..3650785c4ad 100644
+index 75f9238..f41fffb 100644
 --- a/src/vs/workbench/browser/layout.ts
 +++ b/src/vs/workbench/browser/layout.ts
 @@ -203,7 +203,13 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
@@ -3492,7 +3419,7 @@ index 75f9238fd75..3650785c4ad 100644
  		this.panelPartView = panelPart;
  		this.auxiliaryBarPartView = auxiliaryBarPart;
  		this.statusBarPartView = statusBar;
-@@ -1750,6 +1772,134 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1750,6 +1773,134 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  		}));
  	}
  
@@ -3627,7 +3554,7 @@ index 75f9238fd75..3650785c4ad 100644
  	layout(): void {
  		if (!this.disposed) {
  			this._mainContainerDimension = getClientArea(this.state.runtime.mainWindowFullscreen ?
-@@ -1762,8 +1912,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
+@@ -1762,8 +1913,10 @@ export abstract class Layout extends Disposable implements IWorkbenchLayoutServi
  
  			size(this.mainContainer, this._mainContainerDimension.width, this._mainContainerDimension.height);
  
@@ -3640,6 +3567,47 @@ index 75f9238fd75..3650785c4ad 100644
  			this.initialized = true;
  
  			// Emit as event
+diff --git a/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts b/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts
+index 9e5aa38..4fad1de 100644
+--- a/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts
++++ b/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts
+@@ -34,6 +34,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
+ import { IsAuxiliaryWindowContext, IsAuxiliaryWindowFocusedContext, IsCompactTitleBarContext } from '../../../common/contextkeys.js';
+ import { Categories } from '../../../../platform/action/common/actionCommonCategories.js';
+ import { GroupIdentifier } from '../../../common/editor.js';
++import { TILE_HEADER_HEIGHT } from '../../../../platform/multiplexer/common/multiplexer.js';
+ 
+ export interface IAuxiliaryEditorPartOpenOptions extends IAuxiliaryWindowOpenOptions {
+ 	readonly state?: IEditorPartUIState;
+@@ -130,7 +131,7 @@ export class AuxiliaryEditorPart {
+ 		let compact = Boolean(options?.compact);
+ 
+ 		function computeEditorPartHeightOffset(): number {
+-			let editorPartHeightOffset = 0;
++			let editorPartHeightOffset = options?.workingAreaSurfaceId ? TILE_HEADER_HEIGHT : 0;
+ 
+ 			if (statusbarVisible) {
+ 				editorPartHeightOffset += statusbarPart.height;
+@@ -208,7 +209,7 @@ export class AuxiliaryEditorPart {
+ 		// Titlebar
+ 		let titlebarPart: IAuxiliaryTitlebarPart | undefined = undefined;
+ 		let titlebarVisible = false;
+-		const useCustomTitle = isNative && hasCustomTitlebar(this.configurationService); // custom title in aux windows only enabled in native
++		const useCustomTitle = !options?.workingAreaSurfaceId && isNative && hasCustomTitlebar(this.configurationService);
+ 		if (useCustomTitle) {
+ 			titlebarPart = disposables.add(this.titleService.createAuxiliaryTitlebarPart(auxiliaryWindow.container, editorPart, scopedEditorPartInstantiationService));
+ 			titlebarPart.updateOptions({ compact });
+@@ -286,8 +287,8 @@ export class AuxiliaryEditorPart {
+ 			const titlebarPartHeight = titlebarPart?.height ?? 0;
+ 			titlebarPart?.layout(dimension.width, titlebarPartHeight, 0, 0);
+ 
+-			const editorPartHeight = dimension.height - computeEditorPartHeightOffset();
+-			editorPart.layout(dimension.width, editorPartHeight, titlebarPartHeight, 0);
++			const editorPartHeight = Math.max(0, dimension.height - computeEditorPartHeightOffset());
++			editorPart.layout(dimension.width, editorPartHeight, titlebarPartHeight + (options?.workingAreaSurfaceId ? TILE_HEADER_HEIGHT : 0), 0);
+ 
+ 			statusbarPart.layout(dimension.width, statusbarPart.height, dimension.height - statusbarPart.height, 0);
+ 		}));
 diff --git a/src/vs/workbench/browser/parts/editor/editorCommands.ts b/src/vs/workbench/browser/parts/editor/editorCommands.ts
 index 0cb56b53506..dde93a48a5d 100644
 --- a/src/vs/workbench/browser/parts/editor/editorCommands.ts
@@ -4019,7 +3987,7 @@ index 73d35bdeb9e..be5693212e8 100644
  		this.twistiesContainer = append(container, $(`.twisty-container${ThemeIcon.asCSSSelector(this.getTwistyIcon(this.isExpanded()))}`));
  
 diff --git a/src/vs/workbench/contrib/issue/browser/baseIssueReporterService.ts b/src/vs/workbench/contrib/issue/browser/baseIssueReporterService.ts
-index b7734ab7876..c5b5042ee68 100644
+index 42d4143..c5b5042 100644
 --- a/src/vs/workbench/contrib/issue/browser/baseIssueReporterService.ts
 +++ b/src/vs/workbench/contrib/issue/browser/baseIssueReporterService.ts
 @@ -83,7 +83,6 @@ export class BaseIssueReporterService extends Disposable {
@@ -4030,92 +3998,6 @@ index b7734ab7876..c5b5042ee68 100644
  		@IIssueFormService public readonly issueFormService: IIssueFormService,
  		@IThemeService public readonly themeService: IThemeService,
  		@IFileService public readonly fileService: IFileService,
-@@ -849,10 +848,10 @@ export class BaseIssueReporterService extends Disposable {
- 		return selectedExtension && selectedExtension.bugsUrl;
- 	}
- 
--	public searchVSCodeIssues(title: string, issueDescription?: string): void {
-+	public searchVSCodeIssues(title: string, _issueDescription?: string): void {
- 		this.clearSearchResults();
- 		if (title) {
--			this.searchDuplicates(title, issueDescription, this.similarIssueSearchGeneration);
-+			this.searchGitHub('VSCodium/vscodium', title, this.similarIssueSearchGeneration);
- 		}
- 	}
- 
-@@ -869,8 +868,7 @@ export class BaseIssueReporterService extends Disposable {
- 			return this.searchMarketplaceIssues(title);
- 		}
- 
--		const description = this.issueReporterModel.getData().issueDescription;
--		this.searchDuplicates(title, description, this.similarIssueSearchGeneration);
-+		this.searchGitHub('VSCodium/vscodium', title, this.similarIssueSearchGeneration);
- 	}
- 
- 	private searchExtensionIssues(title: string): void {
-@@ -937,42 +935,6 @@ export class BaseIssueReporterService extends Disposable {
- 		});
- 	}
- 
--	@debounce(300)
--	private searchDuplicates(title: string, body: string | undefined, generation: number): void {
--		if (this._store.isDisposed || generation !== this.similarIssueSearchGeneration) {
--			return;
--		}
--		const controller = new AbortController();
--		this.similarIssueSearch.value = toDisposable(() => controller.abort());
--		const url = 'https://vscode-probot.westus.cloudapp.azure.com:7890/duplicate_candidates';
--		const init = {
--			method: 'POST',
--			body: JSON.stringify({
--				title,
--				body
--			}),
--			headers: new Headers({
--				'Content-Type': 'application/json'
--			}),
--			signal: controller.signal,
--		};
--
--		void this.fetcher(url, init).then(async response => {
--			const result: { candidates?: readonly ISimilarIssue[] } | null = await response.json();
--			if (controller.signal.aborted) {
--				return;
--			}
--			if (!result || !Array.isArray(result.candidates)) {
--				throw new Error('Unexpected response, no candidates property');
--			}
--			this.displaySearchResults(result.candidates);
--		}).catch(error => {
--			if (!controller.signal.aborted) {
--				this.logService.warn('[IssueReporter] Error fetching duplicate issues', error);
--			}
--		});
--	}
--
- 	private displaySearchResults(results: readonly ISimilarIssue[]) {
- 		// eslint-disable-next-line no-restricted-syntax
- 		const similarIssues = this.getElementById('similar-issues')!;
-@@ -1063,8 +1025,8 @@ export class BaseIssueReporterService extends Disposable {
- 
- 		sourceSelect.innerText = '';
- 		sourceSelect.append(this.makeOption('', localize('selectSource', "Select source"), true));
--		sourceSelect.append(this.makeOption(IssueSource.VSCode, localize('vscode', "Visual Studio Code"), false));
--		sourceSelect.append(this.makeOption(IssueSource.Extension, localize('extension', "A VS Code extension"), false));
-+		sourceSelect.append(this.makeOption(IssueSource.VSCode, localize('vscode', "VSCodium"), false));
-+		sourceSelect.append(this.makeOption(IssueSource.Extension, localize('extension', "A VSCodium extension"), false));
- 		if (this.product.reportMarketplaceIssueUrl) {
- 			sourceSelect.append(this.makeOption(IssueSource.Marketplace, localize('marketplace', "Extensions Marketplace"), false));
- 		}
-@@ -1167,7 +1129,7 @@ export class BaseIssueReporterService extends Disposable {
- 		if (selectedExtension && this.nonGitHubIssueUrl) {
- 			hide(titleTextArea);
- 			hide(descriptionTextArea);
--			reset(descriptionTitle, localize('handlesIssuesElsewhere', "This extension handles issues outside of VS Code"));
-+			reset(descriptionTitle, localize('handlesIssuesElsewhere', "This extension handles issues outside of VSCodium"));
- 			reset(descriptionSubtitle, localize('elsewhereDescription', "The '{0}' extension prefers to use an external issue reporter. To be taken to that issue reporting experience, click the button below.", selectedExtension.displayName));
- 			this.publicGithubButton.label = localize('openIssueReporter', "Open External Issue Reporter");
- 			return;
 diff --git a/src/vs/workbench/contrib/issue/browser/issueReporterService.ts b/src/vs/workbench/contrib/issue/browser/issueReporterService.ts
 index 9f14e20b5ce..8bbaa10b370 100644
 --- a/src/vs/workbench/contrib/issue/browser/issueReporterService.ts
@@ -5130,7 +5012,7 @@ index 08dd4027d11..c47142c2825 100644
  			let location: TerminalLocation | { viewColumn: number; preserveState?: boolean } | { splitActiveTerminal: boolean } | undefined;
  			if (splitActiveTerminal) {
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalView.ts b/src/vs/workbench/contrib/terminal/browser/terminalView.ts
-index d845f788366..40b3c6b0a94 100644
+index 9530d54..40b3c6b 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalView.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalView.ts
 @@ -142,6 +142,7 @@ export class TerminalViewPane extends ViewPane {
@@ -5141,15 +5023,6 @@ index d845f788366..40b3c6b0a94 100644
  		if (this.isBodyVisible() && this._terminalService.isProcessSupportRegistered && this._terminalService.connectionState === TerminalConnectionState.Connected) {
  			const wasInitialized = this._isInitialized;
  			this._isInitialized = true;
-@@ -208,7 +209,7 @@ export class TerminalViewPane extends ViewPane {
- 						label: nls.localize('terminal.useMonospace', "Use 'monospace'"),
- 						run: () => this.configurationService.updateValue(TerminalSettingId.FontFamily, 'monospace'),
- 					}];
--					this._notificationService.prompt(Severity.Warning, nls.localize('terminal.monospaceOnly', "The terminal only supports monospace fonts. Be sure to restart VS Code if this is a newly installed font."), choices);
-+					this._notificationService.prompt(Severity.Warning, nls.localize('terminal.monospaceOnly', "The terminal only supports monospace fonts. Be sure to restart VSCodium if this is a newly installed font."), choices);
- 				}
- 			}
- 		}));
 diff --git a/src/vs/workbench/contrib/terminal/common/basePty.ts b/src/vs/workbench/contrib/terminal/common/basePty.ts
 index ace591d0ee3..99548db75d0 100644
 --- a/src/vs/workbench/contrib/terminal/common/basePty.ts
@@ -5717,18 +5590,10 @@ index 1a35eedb270..baed30456c1 100644
  
  	protected override createAuxiliaryWindow(targetWindow: CodeWindow, container: HTMLElement, stylesHaveLoaded: Barrier): AuxiliaryWindow {
 diff --git a/src/vs/workbench/services/commands/common/commandService.ts b/src/vs/workbench/services/commands/common/commandService.ts
-index 9e38f1ff9d2..494c913c687 100644
+index 82832da..494c913 100644
 --- a/src/vs/workbench/services/commands/common/commandService.ts
 +++ b/src/vs/workbench/services/commands/common/commandService.ts
-@@ -6,11 +6,15 @@
- import { CancelablePromise, notCancellablePromise, raceCancellablePromises, timeout } from '../../../../base/common/async.js';
- import { Emitter, Event } from '../../../../base/common/event.js';
- import { Disposable } from '../../../../base/common/lifecycle.js';
-+import Severity from '../../../../base/common/severity.js';
- import { CommandsRegistry, ICommandEvent, ICommandService } from '../../../../platform/commands/common/commands.js';
-+import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
-+import { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
- import { InstantiationType, registerSingleton } from '../../../../platform/instantiation/common/extensions.js';
+@@ -14,6 +14,7 @@ import { InstantiationType, registerSingleton } from '../../../../platform/insta
  import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
  import { ILogService } from '../../../../platform/log/common/log.js';
  import { IExtensionService } from '../../extensions/common/extensions.js';
@@ -5736,69 +5601,21 @@ index 9e38f1ff9d2..494c913c687 100644
  
  export class CommandService extends Disposable implements ICommandService {
  
-@@ -18,6 +22,7 @@ export class CommandService extends Disposable implements ICommandService {
- 
- 	private _extensionHostIsReady: boolean = false;
- 	private _starActivation: CancelablePromise<void> | null;
-+	private _commandFilters: Record<string, "ask" | "off" | "on">
- 
- 	private readonly _onWillExecuteCommand: Emitter<ICommandEvent> = this._register(new Emitter<ICommandEvent>());
- 	public readonly onWillExecuteCommand: Event<ICommandEvent> = this._onWillExecuteCommand.event;
-@@ -28,11 +33,20 @@ export class CommandService extends Disposable implements ICommandService {
- 	constructor(
- 		@IInstantiationService private readonly _instantiationService: IInstantiationService,
- 		@IExtensionService private readonly _extensionService: IExtensionService,
--		@ILogService private readonly _logService: ILogService
-+		@ILogService private readonly _logService: ILogService,
-+		@IConfigurationService private readonly _configurationService: IConfigurationService,
-+		@IDialogService private readonly _dialogService: IDialogService
- 	) {
- 		super();
- 		this._extensionService.whenInstalledExtensionsRegistered().then(value => this._extensionHostIsReady = value);
+@@ -41,11 +42,11 @@ export class CommandService extends Disposable implements ICommandService {
  		this._starActivation = null;
-+		this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
-+
+ 		this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
+ 
+-		this._configurationService.onDidChangeConfiguration(async (event) => {
 +		this._register(this._configurationService.onDidChangeConfiguration(async (event) => {
-+			if (event.affectsConfiguration('commands.filters')) {
-+				this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
-+			}
+ 			if (event.affectsConfiguration('commands.filters')) {
+ 				this._commandFilters = this._configurationService.getValue('commands.filters') ?? { 'workbench.action.terminal.newLocal': 'off' };
+ 			}
+-		})
 +		}));
  	}
  
  	private _activateStar(): Promise<void> {
-@@ -55,6 +69,31 @@ export class CommandService extends Disposable implements ICommandService {
- 		const activationEvent = `onCommand:${id}`;
- 		const commandIsRegistered = !!CommandsRegistry.getCommand(id);
- 
-+		const filter = this._commandFilters[id];
-+		if (filter === 'off') {
-+			return Promise.reject(new Error(`command '${id}' not authorized`));
-+		}
-+		else if (filter === 'ask') {
-+			const { result } = await this._dialogService.prompt({
-+				type: Severity.Error,
-+				message: `Are you sure you want to execute the command "${id}"?`,
-+				buttons: [
-+					{
-+						label: 'Yes',
-+						run: () => true
-+					},
-+					{
-+						label: 'No',
-+						run: () => false
-+					}
-+				],
-+			});
-+
-+			if (!result) {
-+				return Promise.reject(new Error(`command '${id}' not authorized`));
-+			}
-+		}
-+
- 		if (commandIsRegistered) {
- 
- 			// if the activation event has already resolved (i.e. subsequent call),
-@@ -96,7 +135,12 @@ export class CommandService extends Disposable implements ICommandService {
+@@ -134,7 +135,12 @@ export class CommandService extends Disposable implements ICommandService {
  		}
  		try {
  			this._onWillExecuteCommand.fire({ commandId: id, args });
@@ -5813,20 +5630,13 @@ index 9e38f1ff9d2..494c913c687 100644
  			return Promise.resolve(result);
  		} catch (err) {
 diff --git a/src/vs/workbench/services/commands/test/common/commandService.test.ts b/src/vs/workbench/services/commands/test/common/commandService.test.ts
-index ca3be11a7f0..f8e96ddf363 100644
+index fb456a3..f8e96dd 100644
 --- a/src/vs/workbench/services/commands/test/common/commandService.test.ts
 +++ b/src/vs/workbench/services/commands/test/common/commandService.test.ts
-@@ -10,12 +10,34 @@ import { InstantiationService } from '../../../../../platform/instantiation/comm
- import { NullLogService } from '../../../../../platform/log/common/log.js';
- import { NullExtensionService } from '../../../extensions/common/extensions.js';
- import { CommandService } from '../../common/commandService.js';
--
-+import { NullPolicyService } from '../../../../../platform/policy/common/policy.js';
-+import { FileService } from '../../../../../platform/files/common/fileService.js';
-+import { URI } from '../../../../../base/common/uri.js';
-+import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
-+import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
-+
+@@ -16,17 +16,22 @@ import { URI } from '../../../../../base/common/uri.js';
+ import { ConfigurationService } from '../../../../../platform/configuration/common/configurationService.js';
+ import { TestDialogService } from '../../../../../platform/dialogs/test/common/testDialogService.js';
+ 
 +import { IEditorService } from '../../../editor/common/editorService.js';
 +import { ServiceCollection } from '../../../../../platform/instantiation/common/serviceCollection.js';
 +
@@ -5836,23 +5646,21 @@ index ca3be11a7f0..f8e96ddf363 100644
  suite('CommandService', function () {
  
  	const store = ensureNoDisposablesAreLeakedInTestSuite();
-+	let nullConfigService: ConfigurationService
+-	const testDisposables = ensureNoDisposablesAreLeakedInTestSuite();
+ 	let nullConfigService: ConfigurationService
  
  	setup(function () {
-+		const nullPolicyService = new NullPolicyService();
+ 		const nullPolicyService = new NullPolicyService();
+-		const nullLogService = testDisposables.add(new NullLogService());
+-		const nullFileService = testDisposables.add(new FileService(nullLogService));
+-		nullConfigService = testDisposables.add(new ConfigurationService(
 +		const nullLogService = store.add(new NullLogService());
 +		const nullFileService = store.add(new FileService(nullLogService));
 +		nullConfigService = store.add(new ConfigurationService(
-+			URI.file('/config.json'),
-+			nullFileService,
-+			nullPolicyService,
-+			nullLogService,
-+		));
-+
- 		store.add(CommandsRegistry.registerCommand('foo', function () { }));
- 	});
- 
-@@ -23,12 +45,12 @@ suite('CommandService', function () {
+ 			URI.file('/config.json'),
+ 			nullFileService,
+ 			nullPolicyService,
+@@ -40,7 +45,7 @@ suite('CommandService', function () {
  
  		let lastEvent: string;
  
@@ -5861,22 +5669,16 @@ index ca3be11a7f0..f8e96ddf363 100644
  			override activateByEvent(activationEvent: string): Promise<void> {
  				lastEvent = activationEvent;
  				return super.activateByEvent(activationEvent);
- 			}
--		}, new NullLogService()));
-+		}, new NullLogService(), nullConfigService, new TestDialogService()));
- 
- 		return service.executeCommand('foo').then(() => {
- 			assert.ok(lastEvent, 'onCommand:foo');
-@@ -48,7 +70,7 @@ suite('CommandService', function () {
+@@ -65,7 +70,7 @@ suite('CommandService', function () {
  			}
  		};
  
--		const service = store.add(new CommandService(new InstantiationService(), extensionService, new NullLogService()));
+-		const service = store.add(new CommandService(new InstantiationService(), extensionService, new NullLogService(), nullConfigService, new TestDialogService()));
 +		const service = store.add(new CommandService(commandInstantiationService(), extensionService, new NullLogService(), nullConfigService, new TestDialogService()));
  
  		await extensionService.whenInstalledExtensionsRegistered();
  
-@@ -62,11 +84,11 @@ suite('CommandService', function () {
+@@ -79,7 +84,7 @@ suite('CommandService', function () {
  		let callCounter = 0;
  		const reg = CommandsRegistry.registerCommand('bar', () => callCounter += 1);
  
@@ -5885,12 +5687,7 @@ index ca3be11a7f0..f8e96ddf363 100644
  			override whenInstalledExtensionsRegistered() {
  				return new Promise<boolean>(_resolve => { /*ignore*/ });
  			}
--		}, new NullLogService()));
-+		}, new NullLogService(), nullConfigService, new TestDialogService()));
- 
- 		service.executeCommand('bar');
- 		assert.strictEqual(callCounter, 1);
-@@ -79,11 +101,11 @@ suite('CommandService', function () {
+@@ -96,7 +101,7 @@ suite('CommandService', function () {
  		let resolveFunc: Function;
  		const whenInstalledExtensionsRegistered = new Promise<boolean>(_resolve => { resolveFunc = _resolve; });
  
@@ -5899,12 +5696,7 @@ index ca3be11a7f0..f8e96ddf363 100644
  			override whenInstalledExtensionsRegistered() {
  				return whenInstalledExtensionsRegistered;
  			}
--		}, new NullLogService()));
-+		}, new NullLogService(), nullConfigService, new TestDialogService()));
- 
- 		const r = service.executeCommand('bar');
- 		assert.strictEqual(callCounter, 0);
-@@ -102,7 +124,7 @@ suite('CommandService', function () {
+@@ -119,7 +124,7 @@ suite('CommandService', function () {
  		let callCounter = 0;
  		const disposable = new DisposableStore();
  		const events: string[] = [];
@@ -5913,16 +5705,7 @@ index ca3be11a7f0..f8e96ddf363 100644
  
  			override activateByEvent(event: string): Promise<void> {
  				events.push(event);
-@@ -123,7 +145,7 @@ suite('CommandService', function () {
- 				return Promise.resolve();
- 			}
- 
--		}, new NullLogService()));
-+		}, new NullLogService(), nullConfigService, new TestDialogService()));
- 
- 		return service.executeCommand('farboo').then(() => {
- 			assert.strictEqual(callCounter, 1);
-@@ -137,7 +159,7 @@ suite('CommandService', function () {
+@@ -154,7 +159,7 @@ suite('CommandService', function () {
  		const expectedOrder: string[] = ['registering command', 'resolving activation event', 'executing command'];
  		const actualOrder: string[] = [];
  		const disposables = new DisposableStore();
@@ -5931,20 +5714,11 @@ index ca3be11a7f0..f8e96ddf363 100644
  
  			override activateByEvent(event: string): Promise<void> {
  				if (event === '*') {
-@@ -164,7 +186,7 @@ suite('CommandService', function () {
- 				return Promise.resolve();
- 			}
- 
--		}, new NullLogService()));
-+		}, new NullLogService(), nullConfigService, new TestDialogService()));
- 
- 		return service.executeCommand('farboo2').then(() => {
- 			assert.deepStrictEqual(actualOrder, expectedOrder);
-@@ -185,7 +207,7 @@ suite('CommandService', function () {
+@@ -202,7 +207,7 @@ suite('CommandService', function () {
  				return true;
  			}
  		};
--		const service = store.add(new CommandService(new InstantiationService(), extensionService, new NullLogService()));
+-		const service = store.add(new CommandService(new InstantiationService(), extensionService, new NullLogService(), nullConfigService, new TestDialogService()));
 +		const service = store.add(new CommandService(commandInstantiationService(), extensionService, new NullLogService(), nullConfigService, new TestDialogService()));
  
  		await extensionService.whenInstalledExtensionsRegistered();
@@ -6122,6 +5896,19 @@ index 5d5da924731..2d65dfdf985 100644
  			saveResults.push(result);
  
  			if (!result) {
+diff --git a/src/vs/workbench/services/editor/common/editorGroupsService.ts b/src/vs/workbench/services/editor/common/editorGroupsService.ts
+index 0897af3..3d22c7d 100644
+--- a/src/vs/workbench/services/editor/common/editorGroupsService.ts
++++ b/src/vs/workbench/services/editor/common/editorGroupsService.ts
+@@ -678,7 +678,7 @@ export interface IEditorGroupsService extends IEditorGroupsContainer {
+ 	 * Opens a new window with a full editor part instantiated
+ 	 * in there at the optional position and size on screen.
+ 	 */
+-	createAuxiliaryEditorPart(options?: { bounds?: Partial<IRectangle>; compact?: boolean; alwaysOnTop?: boolean }): Promise<IAuxiliaryEditorPart>;
++	createAuxiliaryEditorPart(options?: { bounds?: Partial<IRectangle>; compact?: boolean; alwaysOnTop?: boolean; workingAreaSurfaceId?: string }): Promise<IAuxiliaryEditorPart>;
+ 
+ 	/**
+ 	 * Creates a modal editor part that shows in a modal overlay
 diff --git a/src/vs/workbench/services/environment/common/environmentService.ts b/src/vs/workbench/services/environment/common/environmentService.ts
 index 3ad7edaa434..225f0b9c6eb 100644
 --- a/src/vs/workbench/services/environment/common/environmentService.ts
@@ -6393,7 +6180,7 @@ index fe043e7004d..3e114136f84 100644
  		let vetoCalled = false;
  		let finalVetoCalled = false;
 diff --git a/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts b/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts
-index 43da4619741..22a4ba8b74b 100644
+index 6114e46..22a4ba8 100644
 --- a/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts
 +++ b/src/vs/workbench/services/userDataProfile/browser/userDataProfileManagement.ts
 @@ -16,7 +16,7 @@ import { ILogService } from '../../../../platform/log/common/log.js';
@@ -6425,15 +6212,6 @@ index 43da4619741..22a4ba8b74b 100644
  	}
  
  	private getProfileToUseForCurrentWorkspace(): IUserDataProfile {
-@@ -197,7 +201,7 @@ export class UserDataProfileManagementService extends Disposable implements IUse
- 		if (shouldRestartExtensionHosts) {
- 			if (isRemoteWindow) {
- 				const { confirmed } = await this.dialogService.confirm({
--					message: reloadMessage ?? localize('reload message', "Switching a profile requires reloading VS Code."),
-+					message: reloadMessage ?? localize('reload message', "Switching a profile requires reloading VSCodium."),
- 					primaryButton: localize('reload button', "&&Reload"),
- 				});
- 				if (confirmed) {
 diff --git a/src/vs/workbench/services/views/browser/viewsService.ts b/src/vs/workbench/services/views/browser/viewsService.ts
 index 69c6c0c252a..0dd644f9c81 100644
 --- a/src/vs/workbench/services/views/browser/viewsService.ts

@@ -1,0 +1,37 @@
+diff --git a/build/next/nls-plugin.ts b/build/next/nls-plugin.ts
+index b74149d..0d4c0af 100644
+--- a/build/next/nls-plugin.ts
++++ b/build/next/nls-plugin.ts
+@@ -394,6 +394,23 @@ function replaceInOutput(
+ // Plugin
+ // ============================================================================
+ 
++const MAX_CONCURRENT_READS = 64;
++let activeReads = 0;
++const readQueue: (() => void)[] = [];
++
++async function readFileBounded(filePath: string): Promise<string> {
++	if (activeReads >= MAX_CONCURRENT_READS) {
++		await new Promise<void>(resolve => readQueue.push(resolve));
++	}
++	activeReads++;
++	try {
++		return await fs.promises.readFile(filePath, 'utf-8');
++	} finally {
++		activeReads--;
++		readQueue.shift()?.();
++	}
++}
++
+ export function nlsPlugin(options: NLSPluginOptions): esbuild.Plugin {
+ 	const { collector } = options;
+ 
+@@ -407,7 +424,7 @@ export function nlsPlugin(options: NLSPluginOptions): esbuild.Plugin {
+ 					return undefined;
+ 				}
+ 
+-				const source = await fs.promises.readFile(args.path, 'utf-8');
++				const source = await readFileBounded(args.path);
+ 
+ 				// Compute module ID (e.g., "vs/editor/editor" from "src/vs/editor/editor.ts")
+ 				const relativePath = path.relative(options.baseDir, args.path);
