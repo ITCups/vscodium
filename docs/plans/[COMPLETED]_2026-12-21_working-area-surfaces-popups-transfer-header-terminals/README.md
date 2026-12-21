@@ -48,9 +48,9 @@ Fixes five interconnected Project Multiplexer issues (plus two related regressio
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [Hosted surfaces: Project Hub & Atlas tiles](phase01_hosted-surfaces-project-hub-and-atlas.md) | pending |
-| 02 | [Tile-anchored notifications & broadened popup overlays](phase02_tile-anchored-notifications-and-popup-overlays.md) | pending |
-| 03 | [Project transfer rollback, remote fallback & accessor fixes](phase03_project-transfer-rollback-fallback-and-accessor-fixes.md) | pending |
-| 04 | [Portrait two-tier tile header & kebab actions menu](phase04_portrait-two-tier-header-and-kebab-menu.md) | pending |
-| 05 | [Working Area terminal persistence & agy/omp auto-resume](phase05_terminal-persistence-and-agent-session-resume.md) | pending |
-| 06 | [Patch sync, build verification, docs & Project Hub publish](phase06_patch-sync-build-verification-and-rollout.md) | pending |
+| 01 | [Hosted surfaces: Project Hub & Atlas tiles]([COMPLETED]_phase01_hosted-surfaces-project-hub-and-atlas.md) | done |
+| 02 | [Tile-anchored notifications & broadened popup overlays]([COMPLETED]_phase02_tile-anchored-notifications-and-popup-overlays.md) | done |
+| 03 | [Project transfer rollback, remote fallback & accessor fixes]([COMPLETED]_phase03_project-transfer-rollback-fallback-and-accessor-fixes.md) | done |
+| 04 | [Portrait two-tier tile header & kebab actions menu]([COMPLETED]_phase04_portrait-two-tier-header-and-kebab-menu.md) | done |
+| 05 | [Working Area terminal persistence & agy/omp auto-resume]([COMPLETED]_phase05_terminal-persistence-and-agent-session-resume.md) | done |
+| 06 | [Patch sync, build verification, docs & Project Hub publish]([COMPLETED]_phase06_patch-sync-build-verification-and-rollout.md) | done — published `v1.143.17971` (`497e874`) |
