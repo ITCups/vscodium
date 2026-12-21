@@ -7029,10 +7029,10 @@ index 0000000..0f1da85
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
-index 0000000..77ef09f
+index 0000000..270c56b
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,1568 @@
+@@ -0,0 +1,1601 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -7138,6 +7138,7 @@ index 0000000..77ef09f
 +	private readonly hubBridge: HubNotifierBridgeClient;
 +	private readonly pendingFocusAcks = new Map<string, (ok: boolean, reason?: string) => void>();
 +	private readonly localAckBySession = new Map<string, number>();
++	private readonly localAbortedAckBySession = new Map<string, number>();
 +	private syncedMachineMetadata: SyncedMachineMetadataPayload | undefined;
 +	private readonly sessions = new Map<number, ShellSession>();
 +	private readonly openingByHost = new Map<number, Promise<ShellSession>>();
@@ -7182,6 +7183,13 @@ index 0000000..77ef09f
 +					this.localAckBySession.delete(sid);
 +				}
 +			}
++			for (const [sid, ackAt] of [...this.localAbortedAckBySession.entries()]) {
++				const live = payload.sessions[sid];
++				const ref = live ? (live.attention_since > 0 ? live.attention_since : live.updated_at) : 0;
++				if (!live || live.detail_state !== 'aborted' || ref > ackAt) {
++					this.localAbortedAckBySession.delete(sid);
++				}
++			}
 +			this.broadcastTerminalAttention(payload);
 +		}));
 +		this._register(this.hubBridge.onDidRequestFocus(ev => {
@@ -7220,11 +7228,22 @@ index 0000000..77ef09f
 +			const trigger: 'dwell' | 'input' | 'focus' = obj.trigger === 'input' ? 'input' : obj.trigger === 'focus' ? 'focus' : 'dwell';
 +			const observed = typeof obj.observedState === 'string' ? (obj.observedState as AttentionDetail | AttentionLevel) : 'done';
 +			if (sid) {
++				if (trigger === 'input' && observed === 'aborted') {
++					const live = this.hubBridge.getSnapshot().sessions[sid];
++					const prev = this.localAbortedAckBySession.get(sid) ?? 0;
++					const ref = live ? (live.attention_since > 0 ? live.attention_since : live.updated_at) : 0;
++					const watermark = Math.max(prev, ref > 0 ? ref : Math.floor(Date.now() / 1000));
++					this.localAbortedAckBySession.set(sid, watermark);
++					for (const activeSession of this.sessions.values()) {
++						this.broadcast(activeSession);
++					}
++					return;
++				}
 +				if (trigger !== 'focus' && (observed === 'done' || observed === 'fail' || observed === 'limit')) {
 +					const live = this.hubBridge.getSnapshot().sessions[sid];
 +					const prev = this.localAckBySession.get(sid) ?? 0;
-+					const ref = live ? Math.max(live.attention_since, live.updated_at) : 0;
-+					const watermark = Math.max(prev, ref, Math.floor(Date.now() / 1000));
++					const ref = live ? (live.attention_since > 0 ? live.attention_since : live.updated_at) : 0;
++					const watermark = Math.max(prev, ref > 0 ? ref : Math.floor(Date.now() / 1000));
 +					this.localAckBySession.set(sid, watermark);
 +					for (const activeSession of this.sessions.values()) {
 +						this.broadcast(activeSession);
@@ -8557,6 +8576,20 @@ index 0000000..77ef09f
 +					const ref = resolved.attention_since > 0 ? resolved.attention_since : resolved.updated_at;
 +					const ack = this.localAckBySession.get(resolved.session_id) ?? 0;
 +					if (ack > 0 && ref <= ack) {
++						items.push({
++							attention: 'idle',
++							detail: 'idle',
++							pulseSilenced: false,
++							sessionId: resolved.session_id,
++							terminalId: b.binding.terminalId,
++						});
++						continue;
++					}
++				}
++				if (detail === 'aborted' && resolved) {
++					const ref = resolved.attention_since > 0 ? resolved.attention_since : resolved.updated_at;
++					const abortAck = this.localAbortedAckBySession.get(resolved.session_id) ?? 0;
++					if (abortAck > 0 && ref <= abortAck) {
 +						items.push({
 +							attention: 'idle',
 +							detail: 'idle',
@@ -23681,10 +23714,10 @@ index 00000000000..ff84aa694ad
 +}
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
 new file mode 100644
-index 0000000..eaea72b
+index 0000000..a303e30
 --- /dev/null
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
-@@ -0,0 +1,754 @@
+@@ -0,0 +1,755 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -24304,6 +24337,7 @@ index 0000000..eaea72b
 +		} else if (attn.detailState === 'aborted' && trigger === 'input') {
 +			const watermark = outcomeRef > 0 ? outcomeRef : Math.floor(Date.now() / 1000);
 +			this.abortedAckBySession.set(attn.sessionId, watermark);
++			this.transport?.sendAttended(attn.sessionId, 'input', 'aborted');
 +			this.updateStatusBar();
 +			this._onDidChangeAttention.fire();
 +		} else if (isNeedsInputDetail(attn.detailState) && trigger === 'input') {
