@@ -8,7 +8,7 @@ Update `hub-notifier` so the desktop bridge and store carry the full 13-state `S
 
 - **Project:** `hub-notifier` (`phub path hub-notifier`)
 - **Files touched:**
-  - `app/lib/api/models.dart` — extend `SessionAttentionRow` with additive `detailState`, `stopOutcome`, `attendedAt`, `waitSummary` (defaulting safely for older `agent-tracker` servers) and update `fallbackStates`
+  - `app/lib/api/models.dart` — extend `SessionAttentionRow` with additive `detailState`, `stopOutcome`, `attendedAt`, `attentionSince`, `waitSummary` (defaulting safely for older `agent-tracker` servers) and update `fallbackStates`
   - `app/lib/api/client.dart` & `app/lib/data/backend.dart` — add `markSessionAttended(String sessionId, {required int attendedAt, required String trigger, required String observedState})` calling `POST /api/app/sessions/{id}/attended`
   - `app/lib/data/store.dart` — persist `attended` mutations through the existing offline outbox (`_outbox`), update `acknowledgeSessionAttention` to handle `done | fail | limit`, update `_applyAckSuppression` so server `attended_at` and local watermarks reconcile cleanly, and write/prune local `attended-sessions.json`
   - `app/lib/desktop/editor_bridge.dart` — accept `trigger: "focus" | "dwell" | "input"` and `detail_state` on `terminal_attended`; on `focus` for `approval`/`question`/`review`/`input`, dismiss floating desktop toast (`onDismissToast(threadKey)`) without clearing `openAsk`/`needs`; on `dwell`/`input` for `done`/`fail`/`limit`, call `store.acknowledgeSessionAttention` (which persists locally, writes `attended-sessions.json`, and syncs to `agent-tracker`)
@@ -19,7 +19,7 @@ Update `hub-notifier` so the desktop bridge and store carry the full 13-state `S
 ## Ordered Implementation Steps
 
 1. **Extend `SessionAttentionRow` and `fallbackStates` (`app/lib/api/models.dart`):**
-   - Add `detailState` (fallback: map legacy `attention` when absent from older servers), `stopOutcome`, `attendedAt`, and `waitSummary` to `SessionAttentionRow.fromJson`, `toJson`, and `copyWith`.
+   - Add `detailState` (fallback: map legacy `attention` when absent from older servers), `stopOutcome`, `attendedAt`, `attentionSince`, and `waitSummary` to `SessionAttentionRow.fromJson`, `toJson`, and `copyWith`.
    - Add `completed`, `aborted`, and `limit` fallback `StateWord` entries matching `agent-tracker`'s `STATES`.
 2. **Add upstream `POST /api/app/sessions/{id}/attended` API call (`client.dart`, `backend.dart`, `store.dart`):**
    - Implement `markSessionAttended(...)` on `ApiClient` / `Backend`, treating `404` from an older `agent-tracker` server gracefully (drop/don't spin forever in outbox).

@@ -10,10 +10,10 @@ Upgrade the end-to-end agent session state pipeline across `agent-tracker`, `hub
 ## Scope & Explicit Non-Goals (YAGNI)
 
 **In scope:**
-- **Canonical 13-state two-tier model:** All 13 fine-grained states flow end-to-end (`agent-tracker` → `hub-notifier` → `vscodium` + `agy`/`omp` statuslines + `agent-tracker` Web/Atlas + `project-hub` side panel). Statuslines, hover tooltips, and VSCodium pills display the exact sub-state glyph & label; VSCodium tab/pane/tile color washes stay within ~6–7 unmistakable color families so `multiplexer.machineTint` remains readable.
+- **Canonical 13-state two-tier model:** All 13 fine-grained states flow end-to-end (`agent-tracker` → `hub-notifier` → `vscodium` + `agy`/`omp` statuslines + `agent-tracker` Web/Atlas + `project-hub` side panel). Statuslines, hover tooltips, and VSCodium pills display the exact sub-state glyph & label; VSCodium tab/pane/tile color washes stay within ~6–7 unmistakable color families so `multiplexer.machineTint` remains readable (with **Violet/Indigo `#a78bfa`** for `Waiting for processes` to avoid Teal Remote-SSH tint overlap, and subtle muted top strips for `Aborted`/`Ended`).
 - **Persistent `Completed` / `Failed` / `Limit` → `Idle` transitions:** Remove `agent-tracker`'s 300s `RECENT_STOP_DONE_S` auto-expiry; clear to `Idle` on ~1.5s focused dwell or keypress in VSCodium (with an already-focused guard so outcomes finishing while focused stay visible until next keypress or blur→refocus).
 - **Sticky `Aborted` and `Ended`:** `Aborted` remains visible until next prompt or keypress; clean CLI exit enters sticky `Ended` until an agent restarts in that terminal or the tab closes (distinct from detaching a persistent `agy-bg`/`omp-bg` broker).
-- **Latched pulse-off for `Needs Input`:** Focusing a `Question`/`Approval`/`Review` terminal permanently silences pulsing for that specific prompt across tab icons, split panes, Working Area tile outer borders, promoted tiles, and standalone terminal lists — even if the user clicks away — while keeping the static amber highlight until answered, and also dismisses Hub Notifier's floating desktop popup.
+- **Latched pulse-off for `Needs Input`:** Focusing a `Question`/`Approval`/`Review` terminal permanently silences pulsing for that specific prompt across tab icons, split panes, Working Area tile outer borders, promoted tiles, and standalone terminal lists — even if the user clicks away — stepping the amber border, pill, and right-edge wash down to **softened amber (`~50%` opacity)** so unseen pulsing prompts stand out sharply while owed answers remain visible, and also dismisses Hub Notifier's floating desktop popup.
 - **Hybrid attendance propagation to `agy` & `omp` statuslines (local Windows + Remote-SSH Linux):** Server-persisted `sessions.attended_at` in `agent-tracker` + bounded ~3–5s poll *only while* a session is in unseen `Completed`/`Failed`/`Limit` (zero idle polling once `Idle`), paired with Hub Notifier's local read-only `attended-sessions.json` watermark beside `editor-bridge.json` for instant offline-safe local updates.
 - **Accurate `Waiting for processes` across `agy` and `omp`:** Single `Waiting` state covering all active async waits (`agy` `Stop(fullyIdle=false)` + background `run_command` / `invoke_subagent` / `schedule`, `omp` `awaitingAsyncWork` / bash & eval jobs, wrapped processes) with active-waiter breakdown in tooltips and statuslines; background daemons excluded once a turn finishes.
 
@@ -35,7 +35,7 @@ Upgrade the end-to-end agent session state pipeline across `agent-tracker`, `hub
 | 7 | `done` | `done` | Green (Unseen Done) | `✓ Completed` | No 300s expiry; clears to `idle` on ~1.5s focused dwell or keypress (already-focused guard) |
 | 6 | `stall` | `stall` | Ochre (Stale) | `⏳ Stalled` | Clears when session resumes, completes, or ends |
 | 5 | `work` | `work` | Blue (Active) | spinner `Working` | Active LLM generation / foreground tool execution |
-| 4 | `waiting_bg` | `work` *(legacy)* | Teal / Cyan (Async Wait) | `◷ Waiting` | Yielded waiting on subagents, background commands, timers, or wrapped runs; tooltips/statuslines show waiter breakdown |
+| 4 | `waiting_bg` | `work` *(legacy)* | Violet / Indigo (`#a78bfa`) | `◷ Waiting` | Yielded waiting on subagents, background commands, timers, or wrapped runs; tooltips/statuslines show waiter breakdown |
 | 3 | `starting` | `work` *(legacy)* | Blue-muted | `◷ Starting` | CLI initializing / authenticating |
 | 2 | `aborted` | `idle` *(legacy)* | Muted Amber / Slate | `■ Aborted` | Stays visible until next prompt or keypress (never auto-cleared by focus alone) |
 | 1 | `idle` | `idle` | Muted Gray | `○ Idle` | Seen/quiet live session waiting for next prompt |
@@ -50,6 +50,7 @@ Upgrade the end-to-end agent session state pipeline across `agent-tracker`, `hub
      - `detail_state`: `"approval" | "question" | "review" | "fail" | "limit" | "done" | "stall" | "work" | "waiting_bg" | "starting" | "aborted" | "idle" | "ended"`
      - `stop_outcome`: `"" | "completed" | "aborted" | "error" | "limit"`
      - `attended_at`: `int` (Unix epoch seconds, `0` when unattended)
+     - `attention_since`: `int` (stable epoch seconds of the active prompt/outcome — `waiting_at`/`latest_at` for `Needs Input`, `last_stop_at` for `done`/`fail`/`limit`/`aborted`, `ended_at` for `ended` — so benign heartbeats bumping `updated_at` never re-trigger pulsing on a calmed prompt)
      - `wait_summary`: `str` (bounded single-line breakdown, e.g. `"2 workers, 1 cmd"`, redacted when `metadata-only`/`no-logs`)
 2. **`agent-tracker` Attendance Endpoint (`POST /api/app/sessions/{session_id}/attended`):**
    - Device-authenticated (`/api/app/*`), owner-scoped; body `{"attended_at": <epoch>, "trigger": "dwell|input|focus|read", "observed_state": "<detail_state>"}`.
@@ -69,6 +70,10 @@ Upgrade the end-to-end agent session state pipeline across `agent-tracker`, `hub
 
 - **Round 1 baseline (approved `semantic-pills-glow` + `header-wash-edge-glow`):** [VSCodium × Hub Notifier — Terminal Attention Visual Design (v1)](https://pages.itcups-forge.ru/p/42ejEXoltPxmKOdSm2l6tA/vscodium-x-hub-notifier-terminal-attention-visual-design/) · source: `_review/terminal-attention-ui/` · expiry: `never`.
 - **13-State & Focus-Calming interactive preview:** [Session Lifecycle States, Latched Focus Calming & Statusline Parity (v1)](https://pages.itcups-forge.ru/p/YzQ7s_Kre3rmsmjqEDTnAA/session-lifecycle-states-latched-focus-calming-statusline-pa/) · source: `_review/session-lifecycle-states/` · expiry: `never`.
+- **Picked treatments (`LOOK REPORT v1`, 2026-12-21):**
+  1. **13-state color family & Waiting-for-processes accent (`state-palette-and-async`):** `violet-async-distinct` (**Violet/Indigo Waiting `#a78bfa`**, avoiding Teal Remote-SSH machine-tint overlap, with subtle top accents on `Aborted`/`Ended` tabs).
+  2. **Focused / calmed Needs Input treatment (`calmed-needs-input`):** `softened-amber` (**Softened Amber Border & Wash After Focus** — pulse stops and border/pill/right-edge wash step down to ~50% amber opacity so unseen pulsing prompts stand out sharply).
+  3. **AGY & OMP statusline parity (`statusline-parity`):** Approved as shown (unified glyphs/labels, waiter breakdown, hybrid attendance sync; `Waiting` aligned to violet/indigo styling).
 
 ## Related Plans & Cross-References
 
