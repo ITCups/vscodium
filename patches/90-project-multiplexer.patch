@@ -19999,7 +19999,7 @@ index 00000000000..947c5d061fe
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSashes.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSashes.ts
 new file mode 100644
-index 00000000000..f26ecc11086
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSashes.ts
 @@ -0,0 +1,229 @@
@@ -20009,6 +20009,7 @@ index 00000000000..f26ecc11086
 + *--------------------------------------------------------------------------------------------*/
 +
 +import { getZoomFactor } from '../../../base/browser/browser.js';
++import { mainWindow } from '../../../base/browser/window.js';
 +import { basename } from '../../../base/common/resources.js';
 +import { DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
 +import { installSplitTreeSash } from '../../../platform/multiplexer/browser/splitTreeSashes.js';
@@ -20054,7 +20055,6 @@ index 00000000000..f26ecc11086
 +	const originX = compact ? tileRect.x : 0;
 +	const originY = compact ? tileRect.y : 0;
 +	const sashes = getSashes(layout, contentBounds, 4);
-+	const doc = targetWindow.document;
 +
 +	for (const sash of sashes) {
 +		if (sash.orientation === 'horizontal') {
@@ -20068,7 +20068,7 @@ index 00000000000..f26ecc11086
 +			if (y2 - y1 <= 0) {
 +				continue;
 +			}
-+			const element = doc.createElement('div');
++			const element = mainWindow.document.createElement('div');
 +			element.className = 'multiplexer-sash';
 +			Object.assign(element.style, {
 +				left: `${Math.round((tileRect.x + tileRect.width - originX) / zoom) - 4}px`,
@@ -20101,7 +20101,7 @@ index 00000000000..f26ecc11086
 +			if (x2 - x1 <= 0) {
 +				continue;
 +			}
-+			const element = doc.createElement('div');
++			const element = mainWindow.document.createElement('div');
 +			element.className = 'multiplexer-sash';
 +			Object.assign(element.style, {
 +				left: `${Math.round((x1 - originX) / zoom)}px`,
@@ -20234,10 +20234,10 @@ index 00000000000..f26ecc11086
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 00000000000..9915de66407
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,642 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -20362,6 +20362,88 @@ index 00000000000..9915de66407
 +	}
 +	const title = sanitizeSurfaceTitle(input.getName());
 +	return { kind: 'editors', ...(title ? { title } : {}) };
++}
++
++export interface WorkingAreaSurfaceHeaderCallbacks {
++	readonly onClose: () => Promise<unknown>;
++	readonly onDismiss: () => Promise<unknown>;
++	readonly onOpenLayoutMenu: () => Promise<unknown>;
++}
++
++/**
++ * Mounts Working Area surface chrome (header bar, drag preview overlay, and split sashes)
++ * inside an auxiliary surface window while creating all DOM nodes in `mainWindow.document`
++ * so auxiliary-window `createElement` guards and `instanceof HTMLElement` checks stay valid.
++ */
++export function mountWorkingAreaSurfaceHeader(
++	tile: LayoutTile,
++	parent: HTMLElement,
++	lifetime: DisposableStore,
++	client: MultiplexerClient,
++	notifications: INotificationService,
++	callbacks: WorkingAreaSurfaceHeaderCallbacks
++): HTMLElement {
++	const window = parent.ownerDocument.defaultView!;
++	const chrome = mainWindow.document.createElement('div');
++	chrome.className = 'native-multiplexer';
++	chrome.style.setProperty('--tile-header-height', `${TILE_HEADER_HEIGHT}px`);
++	const header = mainWindow.document.createElement('div');
++	header.className = 'multiplexer-tile-header';
++	header.style.cssText = `position:fixed;left:0;top:0;width:100%;height:${TILE_HEADER_HEIGHT}px;z-index:10000;display:flex`;
++	const controls = mainWindow.document.createElement('div');
++	controls.className = 'multiplexer-header-controls';
++	header.appendChild(controls);
++	const button = (label: string, action: () => Promise<unknown>, draggable = false) => {
++		const element = mainWindow.document.createElement('button');
++		element.textContent = label; element.title = label; element.type = 'button';
++		element.draggable = draggable;
++		controls.appendChild(element);
++		lifetime.add(addDisposableListener(element, 'click', () => { void action().catch(error => notifications.error(error)); }));
++		return element;
++	};
++	const titleLabel = tile.content.kind === 'browser'
++		? (tile.content.title ?? 'Browser')
++		: tile.content.kind === 'editors' && tile.content.title
++			? `${tile.content.title} — ${tile.runtimeTarget.label}`
++			: `${tile.content.kind} — ${tile.runtimeTarget.label}`;
++	const titleHandle = button(titleLabel, () => client.command({ type: 'activate', tileId: tile.id }), true);
++	button('Return to Project', callbacks.onClose);
++	button('Layout', callbacks.onOpenLayoutMenu);
++	button('Close', callbacks.onDismiss);
++	lifetime.add(addDisposableListener(titleHandle, 'dragstart', event => {
++		event.dataTransfer?.setData(WORKING_AREA_TILE_MIME, tile.id);
++		if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; }
++		notifyWorkingAreaDragStart({ sessionId: generateUuid(), sourceTileId: tile.id, kind: 'tile' });
++	}));
++	lifetime.add(addDisposableListener(titleHandle, 'dragend', () => {
++		notifyWorkingAreaDragEnd();
++	}));
++	chrome.appendChild(header);
++	parent.appendChild(chrome);
++	lifetime.add(toDisposable(() => chrome.remove()));
++	lifetime.add(installWorkingAreaPreviewOverlay(
++		window,
++		client,
++		() => tile.id,
++		() => true,
++		draggingOwn => chrome.classList.toggle('split-tree-source-dragging', draggingOwn)
++	));
++	const sashes = lifetime.add(new MutableDisposable<DisposableStore>());
++	let resizing = false;
++	const updateSashes = () => {
++		if (lifetime.isDisposed || resizing) { return; }
++		const snapshot = client.snapshot;
++		const current = snapshot?.layout?.tiles.find(candidate => candidate.id === tile.id);
++		if (!snapshot || !current) { return; }
++		sashes.value = installWorkingAreaSashes(window, chrome, current, snapshot, true, client, notifications, dragging => {
++			resizing = dragging;
++			if (!dragging) { window.queueMicrotask(updateSashes); }
++		});
++	};
++	lifetime.add(client.onDidChangeSnapshot(updateSashes));
++	lifetime.add(addDisposableListener(window, 'resize', updateSashes));
++	updateSashes();
++	return chrome;
 +}
 +
 +/** Native auxiliary documents share this renderer's actual editor/terminal/extension services. */
@@ -20707,72 +20789,17 @@ index 00000000000..9915de66407
 +	}
 +
 +	private header(tile: LayoutTile, parent: HTMLElement, lifetime: DisposableStore): void {
-+		const window = parent.ownerDocument.defaultView!;
-+		const chrome = window.document.createElement('div');
-+		chrome.className = 'native-multiplexer';
-+		chrome.style.setProperty('--tile-header-height', `${TILE_HEADER_HEIGHT}px`);
-+		const header = window.document.createElement('div');
-+		header.className = 'multiplexer-tile-header';
-+		header.style.cssText = `position:fixed;left:0;top:0;width:100%;height:${TILE_HEADER_HEIGHT}px;z-index:10000;display:flex`;
-+		const controls = window.document.createElement('div');
-+		controls.className = 'multiplexer-header-controls';
-+		header.appendChild(controls);
-+		const button = (label: string, action: () => Promise<unknown>, draggable = false) => {
-+			const element = window.document.createElement('button');
-+			element.textContent = label; element.title = label; element.type = 'button';
-+			element.draggable = draggable;
-+			controls.appendChild(element);
-+			lifetime.add(addDisposableListener(element, 'click', () => { void action().catch(error => this.notifications.error(error)); }));
-+			return element;
-+		};
-+		const titleLabel = tile.content.kind === 'browser'
-+			? (tile.content.title ?? 'Browser')
-+			: tile.content.kind === 'editors' && tile.content.title
-+				? `${tile.content.title} — ${tile.runtimeTarget.label}`
-+				: `${tile.content.kind} — ${tile.runtimeTarget.label}`;
-+		const titleHandle = button(titleLabel, () => this.client.command({ type: 'activate', tileId: tile.id }), true);
-+		button('Return to Project', () => this.close(tile.id));
-+		button('Layout', async () => {
-+			await this.instantiation.invokeFunction(async accessor => {
-+				const current = this.client.snapshot?.layout?.tiles.find(candidate => candidate.id === tile.id);
-+				if (!current) { return; }
-+				await openWorkingAreaLayoutMenu(current, this.client.snapshot, this.client, accessor.get(IQuickInputService), this.notifications);
-+			});
++		mountWorkingAreaSurfaceHeader(tile, parent, lifetime, this.client, this.notifications, {
++			onClose: () => this.close(tile.id),
++			onDismiss: () => this.dismiss(tile.id),
++			onOpenLayoutMenu: async () => {
++				await this.instantiation.invokeFunction(async accessor => {
++					const current = this.client.snapshot?.layout?.tiles.find(candidate => candidate.id === tile.id);
++					if (!current) { return; }
++					await openWorkingAreaLayoutMenu(current, this.client.snapshot, this.client, accessor.get(IQuickInputService), this.notifications);
++				});
++			}
 +		});
-+		button('Close', () => this.dismiss(tile.id));
-+		lifetime.add(addDisposableListener(titleHandle, 'dragstart', event => {
-+			event.dataTransfer?.setData(WORKING_AREA_TILE_MIME, tile.id);
-+			if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; }
-+			notifyWorkingAreaDragStart({ sessionId: generateUuid(), sourceTileId: tile.id, kind: 'tile' });
-+		}));
-+		lifetime.add(addDisposableListener(titleHandle, 'dragend', () => {
-+			notifyWorkingAreaDragEnd();
-+		}));
-+		chrome.appendChild(header);
-+		parent.appendChild(chrome);
-+		lifetime.add(toDisposable(() => chrome.remove()));
-+		lifetime.add(installWorkingAreaPreviewOverlay(
-+			window,
-+			this.client,
-+			() => tile.id,
-+			() => true,
-+			draggingOwn => chrome.classList.toggle('split-tree-source-dragging', draggingOwn)
-+		));
-+		const sashes = lifetime.add(new MutableDisposable<DisposableStore>());
-+		let resizing = false;
-+		const updateSashes = () => {
-+			if (lifetime.isDisposed || resizing) { return; }
-+			const snapshot = this.client.snapshot;
-+			const current = snapshot?.layout?.tiles.find(candidate => candidate.id === tile.id);
-+			if (!snapshot || !current) { return; }
-+			sashes.value = installWorkingAreaSashes(window, chrome, current, snapshot, true, this.client, this.notifications, dragging => {
-+				resizing = dragging;
-+				if (!dragging) { window.queueMicrotask(updateSashes); }
-+			});
-+		};
-+		lifetime.add(this.client.onDidChangeSnapshot(updateSashes));
-+		lifetime.add(addDisposableListener(window, 'resize', updateSashes));
-+		updateSashes();
 +	}
 +
 +	private async mountView(tile: { readonly id: string; readonly content: TileContent }, parent: HTMLElement, lifetime: DisposableStore, part: IAuxiliaryEditorPart): Promise<void> {
@@ -21823,9 +21850,10 @@ index 00000000000..af0480a4c62
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaDocking.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaDocking.test.ts
 new file mode 100644
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaDocking.test.ts
-@@ -0,0 +1,389 @@
+@@ -0,0 +1,440 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -21845,6 +21873,7 @@ new file mode 100644
 +import type { DropTarget } from '../../../../platform/multiplexer/common/splitTreeLayout.js';
 +import type { INotificationService } from '../../../../platform/notification/common/notification.js';
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
++import { toDisposable } from '../../../../base/common/lifecycle.js';
 +
 +function createDragEvent(type: string, clientX: number, clientY: number, data: Record<string, string>): DragEvent {
 +	const transfer = new DataTransfer();
@@ -22213,6 +22242,56 @@ new file mode 100644
 +		} finally {
 +			container.remove();
 +		}
++	});
++
++	test('SplitTreePreviewOverlay and installWorkingAreaSashes work inside auxiliary child window with guarded createElement', () => {
++		const iframe = mainWindow.document.createElement('iframe');
++		mainWindow.document.body.appendChild(iframe);
++		store.add(toDisposable(() => iframe.remove()));
++
++		const childWindow = iframe.contentWindow!;
++		const childDocument = iframe.contentDocument!;
++		const origCreateElement = childDocument.createElement;
++		childDocument.createElement = () => {
++			throw new Error('Not allowed to create elements in child window JavaScript context. Always use the main window so that "xyz instanceof HTMLElement" continues to work.');
++		};
++		store.add(toDisposable(() => { childDocument.createElement = origCreateElement; }));
++
++		const overlay = store.add(new SplitTreePreviewOverlay(childDocument.body, { fixed: true, zIndex: 20000 }));
++		overlay.show({ x: 0, y: 0, width: 400, height: 300 }, 'Split right');
++		const previewEl = childDocument.body.querySelector('.split-tree-preview');
++		const pillEl = childDocument.body.querySelector('.split-tree-preview-pill');
++		assert.ok(previewEl instanceof mainWindow.HTMLElement);
++		assert.ok(pillEl instanceof mainWindow.HTMLElement);
++		assert.strictEqual(pillEl.textContent, 'Split right');
++
++		const tA = makeTile('A');
++		const tB = makeTile('B');
++		const tC = makeTile('C');
++		let layout = createLayout(tA);
++		layout = appendProject(layout, tB);
++		layout = insertTileAtDropTarget(layout, tC, { kind: 'root-edge', direction: 'down' });
++		const snapshot: MultiplexerSnapshot = {
++			schemaVersion: 1,
++			enabled: true,
++			tileId: 'A',
++			contentBounds: { x: 0, y: 0, width: 1000, height: 600 },
++			layout,
++			runtimes: []
++		};
++		const client = { snapshot, command: async () => snapshot } as unknown as MultiplexerClient;
++		const notifications = { error: () => undefined } as unknown as INotificationService;
++
++		const container = mainWindow.document.createElement('div');
++		childDocument.body.appendChild(container);
++		const sashes = store.add(installWorkingAreaSashes(childWindow, container, tA, snapshot, true, client, notifications, () => undefined));
++		const rendered = Array.from(container.querySelectorAll('.split-tree-sash'));
++		assert.strictEqual(rendered.length, 2);
++		for (const el of rendered) {
++			assert.ok(el instanceof mainWindow.HTMLElement);
++		}
++		sashes.dispose();
++		container.remove();
 +	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/projectTerminalHandoff.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/projectTerminalHandoff.test.ts
@@ -24461,6 +24540,7 @@ new file mode 100644
 +});
 diff --git a/src/vs/platform/multiplexer/browser/splitTreeOverlay.ts b/src/vs/platform/multiplexer/browser/splitTreeOverlay.ts
 new file mode 100644
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/browser/splitTreeOverlay.ts
 @@ -0,0 +1,120 @@
@@ -24470,6 +24550,7 @@ new file mode 100644
 + *--------------------------------------------------------------------------------------------*/
 +
 +import './splitTree.css';
++import { mainWindow } from '../../../base/browser/window.js';
 +import { IDisposable } from '../../../base/common/lifecycle.js';
 +import { LayoutRect } from '../common/splitTreeLayout.js';
 +
@@ -24495,14 +24576,13 @@ new file mode 100644
 +	private readonly pill: HTMLElement;
 +
 +	constructor(container: HTMLElement, options?: SplitTreePreviewOverlayOptions) {
-+		const doc = container.ownerDocument;
-+		this.element = doc.createElement('div');
++		this.element = mainWindow.document.createElement('div');
 +		this.element.className = options?.fixed ? 'split-tree-preview split-tree-preview-fixed' : 'split-tree-preview';
 +		this.element.style.display = 'none';
 +		if (options?.zIndex !== undefined) {
 +			this.element.style.zIndex = String(options.zIndex);
 +		}
-+		this.pill = doc.createElement('div');
++		this.pill = mainWindow.document.createElement('div');
 +		this.pill.className = 'split-tree-preview-pill';
 +		this.pill.style.display = 'none';
 +		this.element.appendChild(this.pill);
@@ -26723,22 +26803,25 @@ index 6f22079896d..da336cbac75 100644
  
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
 new file mode 100644
-index 00000000000..fd987e7abba
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
-@@ -0,0 +1,178 @@
+@@ -0,0 +1,252 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
 +import assert from 'assert';
++import { mainWindow } from '../../../../base/browser/window.js';
++import { Event } from '../../../../base/common/event.js';
++import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 +import { URI } from '../../../../base/common/uri.js';
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { BrowserEditorInput } from '../../../contrib/browserView/common/browserEditorInput.js';
 +import { isAtlasBootstrapUrl } from '../../../contrib/browserView/electron-browser/features/browserTabManagementFeatures.js';
-+import { classifyPromotedEditorContent, sanitizePersistedBrowserUrl } from '../workingAreaSurfaces.js';
++import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, sanitizePersistedBrowserUrl } from '../workingAreaSurfaces.js';
 +import { ICommandService } from '../../../../platform/commands/common/commands.js';
 +import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 +import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
@@ -26746,6 +26829,10 @@ index 00000000000..fd987e7abba
 +import { IEditorService } from '../../../services/editor/common/editorService.js';
 +import { workbenchInstantiationService } from '../../../test/browser/workbenchTestServices.js';
 +import { CommandsRegistry } from '../../../../platform/commands/common/commands.js';
++import { createLayout, insertTileAtDropTarget, LayoutTile } from '../../../../platform/multiplexer/common/multiplexerLayout.js';
++import type { MultiplexerSnapshot } from '../../../../platform/multiplexer/common/multiplexerCommands.js';
++import type { INotificationService } from '../../../../platform/notification/common/notification.js';
++import type { MultiplexerClient } from '../multiplexerClient.js';
 +
 +class FakeEditorInput extends EditorInput {
 +	constructor(
@@ -26903,6 +26990,73 @@ index 00000000000..fd987e7abba
 +		await instantiation.invokeFunction(command.handler, 'https://auth.example.com/atlas/bootstrap#ticket456');
 +		assert.strictEqual(executed.length, 0);
 +		assert.strictEqual(openedEditors.length, 1);
++	});
++
++	test('mountWorkingAreaSurfaceHeader mounts Atlas browser chrome, overlay, and sashes in an auxiliary window without calling child createElement', () => {
++		const iframe = mainWindow.document.createElement('iframe');
++		mainWindow.document.body.appendChild(iframe);
++		store.add(toDisposable(() => iframe.remove()));
++
++		const childDocument = iframe.contentDocument!;
++		const origCreateElement = childDocument.createElement;
++		childDocument.createElement = () => {
++			throw new Error('Not allowed to create elements in child window JavaScript context. Always use the main window so that "xyz instanceof HTMLElement" continues to work.');
++		};
++		store.add(toDisposable(() => { childDocument.createElement = origCreateElement; }));
++
++		const ownerTile: LayoutTile = {
++			id: 'proj-1',
++			runtimeTarget: { id: 'rt-1', label: 'vscodium', workspace: URI.file('/work/vscodium') },
++			content: { kind: 'project' }
++		};
++		const atlasTile: LayoutTile = {
++			id: 'atlas-1',
++			ownerTileId: 'proj-1',
++			runtimeTarget: ownerTile.runtimeTarget,
++			content: { kind: 'browser', url: 'https://auth.example.com/atlas/', title: 'Atlas' }
++		};
++		const rightSibling: LayoutTile = {
++			id: 'proj-2',
++			runtimeTarget: { id: 'rt-2', label: 'other', workspace: URI.file('/work/other') },
++			content: { kind: 'project' }
++		};
++		let layout = createLayout(ownerTile);
++		layout = insertTileAtDropTarget(layout, atlasTile, { kind: 'pane-edge', paneId: 'proj-1', direction: 'right' });
++		layout = insertTileAtDropTarget(layout, rightSibling, { kind: 'pane-edge', paneId: 'atlas-1', direction: 'right' });
++
++		const snapshot: MultiplexerSnapshot = {
++			schemaVersion: 1,
++			enabled: true,
++			tileId: 'proj-1',
++			contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
++			layout,
++			runtimes: []
++		};
++		const client = {
++			snapshot,
++			onDidChangeSnapshot: Event.None,
++			command: async () => snapshot
++		} as unknown as MultiplexerClient;
++		const notifications = { error: () => undefined } as unknown as INotificationService;
++
++		const lifetime = store.add(new DisposableStore());
++		const chrome = mountWorkingAreaSurfaceHeader(atlasTile, childDocument.body, lifetime, client, notifications, {
++			onClose: async () => undefined,
++			onDismiss: async () => undefined,
++			onOpenLayoutMenu: async () => undefined
++		});
++
++		assert.ok(chrome instanceof mainWindow.HTMLElement);
++		assert.strictEqual(chrome.ownerDocument, childDocument);
++		const buttons = Array.from(chrome.querySelectorAll('button'));
++		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Atlas', 'Return to Project', 'Layout', 'Close']);
++		for (const button of buttons) {
++			assert.ok(button instanceof mainWindow.HTMLElement);
++		}
++		const preview = childDocument.body.querySelector('.split-tree-preview');
++		assert.ok(preview instanceof mainWindow.HTMLElement, 'preview overlay should be created in mainWindow context');
++		const sash = chrome.querySelector('.multiplexer-sash');
++		assert.ok(sash instanceof mainWindow.HTMLElement, 'split sash should be created in mainWindow context');
 +	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
