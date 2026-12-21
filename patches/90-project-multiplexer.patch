@@ -5954,18 +5954,21 @@ index 0000000..018479b
 +export function getHostedSurface(contents: WebContents): HostedSurface | undefined { return hosted.get(contents); }
 diff --git a/src/vs/platform/multiplexer/electron-main/hubNotifierBridgeClient.ts b/src/vs/platform/multiplexer/electron-main/hubNotifierBridgeClient.ts
 new file mode 100644
-index 0000000..b2c6f3b
+index 0000000..1111111
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/hubNotifierBridgeClient.ts
-@@ -0,0 +1,397 @@
+@@ -0,0 +1,615 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
++import { createHash, randomBytes } from 'node:crypto';
++import { EventEmitter } from 'node:events';
 +import { promises as fs, watch, type FSWatcher } from 'node:fs';
++import { request as httpRequest, type ClientRequest } from 'node:http';
++import type { Socket } from 'node:net';
 +import { dirname, join } from 'node:path';
-+import { WebSocket } from 'ws';
 +import { Emitter, type Event } from '../../../base/common/event.js';
 +import { Disposable } from '../../../base/common/lifecycle.js';
 +import { isWindows } from '../../../base/common/platform.js';
@@ -6028,6 +6031,225 @@ index 0000000..b2c6f3b
 +	}
 +}
 +
++const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
++const MAX_WS_FRAME_BYTES = 16 * 1024 * 1024;
++
++/**
++ * Minimal RFC 6455 client over Node stdlib `node:http` + `node:crypto` so packaged
++ * Electron builds have zero external `ws` dependency in `node_modules.asar`.
++ */
++class LoopbackWebSocket extends EventEmitter {
++	static readonly CONNECTING = 0;
++	static readonly OPEN = 1;
++	static readonly CLOSED = 3;
++
++	readyState = LoopbackWebSocket.CONNECTING;
++	private req: ClientRequest | undefined;
++	private rawSocket: Socket | undefined;
++	private buffer: Buffer = Buffer.alloc(0);
++	private fragOpcode = 0;
++	private fragChunks: Buffer[] = [];
++	private closedEmitted = false;
++
++	constructor(port: number, path: string, token: string, handshakeTimeoutMs = 3000) {
++		super();
++		const key = randomBytes(16).toString('base64');
++		const expectedAccept = createHash('sha1').update(key + WS_GUID).digest('base64');
++
++		const req = httpRequest({
++			host: '127.0.0.1',
++			port,
++			path,
++			method: 'GET',
++			headers: {
++				'Connection': 'Upgrade',
++				'Upgrade': 'websocket',
++				'Sec-WebSocket-Key': key,
++				'Sec-WebSocket-Version': '13',
++				'Authorization': `Bearer ${token}`,
++			},
++			timeout: handshakeTimeoutMs,
++		});
++		this.req = req;
++
++		req.on('upgrade', (res, socket, head) => {
++			this.req = undefined;
++			const accept = res.headers['sec-websocket-accept'];
++			if (accept !== expectedAccept || this.readyState === LoopbackWebSocket.CLOSED) {
++				socket.destroy();
++				this.finishClose();
++				return;
++			}
++			this.rawSocket = socket;
++			this.readyState = LoopbackWebSocket.OPEN;
++			socket.setNoDelay(true);
++			socket.on('data', (chunk: Buffer) => this.onData(chunk));
++			socket.on('close', () => this.finishClose());
++			socket.on('error', () => this.finishClose());
++			this.emit('open');
++			if (head && head.length > 0) {
++				this.onData(head);
++			}
++		});
++
++		req.on('response', res => {
++			res.resume();
++			this.finishClose();
++		});
++		req.on('timeout', () => {
++			req.destroy();
++			this.finishClose();
++		});
++		req.on('error', () => {
++			this.finishClose();
++		});
++		req.end();
++	}
++
++	send(text: string): void {
++		if (this.readyState !== LoopbackWebSocket.OPEN || !this.rawSocket) { return; }
++		this.writeFrame(0x1, Buffer.from(text, 'utf8'));
++	}
++
++	close(): void {
++		if (this.readyState === LoopbackWebSocket.CLOSED) { return; }
++		const wasOpen = this.readyState === LoopbackWebSocket.OPEN;
++		this.readyState = LoopbackWebSocket.CLOSED;
++		if (this.req) {
++			try { this.req.destroy(); } catch { /* ignore */ }
++			this.req = undefined;
++		}
++		if (this.rawSocket) {
++			if (wasOpen) {
++				try { this.writeFrame(0x8, Buffer.alloc(0)); } catch { /* ignore */ }
++			}
++			try { this.rawSocket.end(); } catch { /* ignore */ }
++			try { this.rawSocket.destroy(); } catch { /* ignore */ }
++			this.rawSocket = undefined;
++		}
++		this.finishClose();
++	}
++
++	private writeFrame(opcode: number, payload: Buffer): void {
++		if (!this.rawSocket || this.rawSocket.destroyed) { return; }
++		const len = payload.length;
++		let headerLen = 2 + 4;
++		if (len >= 126 && len < 65536) { headerLen += 2; }
++		else if (len >= 65536) { headerLen += 8; }
++		const frame = Buffer.allocUnsafe(headerLen + len);
++		frame[0] = 0x80 | (opcode & 0x0f);
++		let offset = 2;
++		if (len < 126) {
++			frame[1] = 0x80 | len;
++		} else if (len < 65536) {
++			frame[1] = 0x80 | 126;
++			frame.writeUInt16BE(len, 2);
++			offset = 4;
++		} else {
++			frame[1] = 0x80 | 127;
++			frame.writeBigUInt64BE(BigInt(len), 2);
++			offset = 10;
++		}
++		const mask = randomBytes(4);
++		mask.copy(frame, offset);
++		offset += 4;
++		for (let i = 0; i < len; i++) {
++			frame[offset + i] = payload[i] ^ mask[i & 3];
++		}
++		this.rawSocket.write(frame);
++	}
++
++	private onData(chunk: Buffer): void {
++		if (this.readyState !== LoopbackWebSocket.OPEN) { return; }
++		this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
++		if (this.buffer.length > MAX_WS_FRAME_BYTES) {
++			this.close();
++			return;
++		}
++		while (this.buffer.length >= 2) {
++			const b0 = this.buffer[0];
++			const b1 = this.buffer[1];
++			const fin = (b0 & 0x80) !== 0;
++			const opcode = b0 & 0x0f;
++			const masked = (b1 & 0x80) !== 0;
++			let payloadLen = b1 & 0x7f;
++			let offset = 2;
++
++			if (payloadLen === 126) {
++				if (this.buffer.length < offset + 2) { return; }
++				payloadLen = this.buffer.readUInt16BE(offset);
++				offset += 2;
++			} else if (payloadLen === 127) {
++				if (this.buffer.length < offset + 8) { return; }
++				const bigLen = this.buffer.readBigUInt64BE(offset);
++				if (bigLen > BigInt(MAX_WS_FRAME_BYTES)) {
++					this.close();
++					return;
++				}
++				payloadLen = Number(bigLen);
++				offset += 8;
++			}
++
++			const maskLen = masked ? 4 : 0;
++			if (this.buffer.length < offset + maskLen + payloadLen) { return; }
++
++			let payload = this.buffer.subarray(offset + maskLen, offset + maskLen + payloadLen);
++			if (masked) {
++				const mask = this.buffer.subarray(offset, offset + 4);
++				const unmasked = Buffer.allocUnsafe(payloadLen);
++				for (let i = 0; i < payloadLen; i++) {
++					unmasked[i] = payload[i] ^ mask[i & 3];
++				}
++				payload = unmasked;
++			} else {
++				payload = Buffer.from(payload);
++			}
++			this.buffer = this.buffer.subarray(offset + maskLen + payloadLen);
++
++			if (opcode === 0x8) {
++				this.close();
++				return;
++			}
++			if (opcode === 0x9) {
++				this.writeFrame(0xA, payload);
++				continue;
++			}
++			if (opcode === 0xA) {
++				continue;
++			}
++			if (opcode === 0x1 || opcode === 0x2) {
++				if (fin) {
++					if (opcode === 0x1) {
++						this.emit('message', payload.toString('utf8'));
++					}
++				} else {
++					this.fragOpcode = opcode;
++					this.fragChunks = [payload];
++				}
++			} else if (opcode === 0x0 && this.fragOpcode !== 0) {
++				this.fragChunks.push(payload);
++				if (fin) {
++					const full = Buffer.concat(this.fragChunks);
++					const op = this.fragOpcode;
++					this.fragOpcode = 0;
++					this.fragChunks = [];
++					if (op === 0x1) {
++						this.emit('message', full.toString('utf8'));
++					}
++				}
++			}
++		}
++	}
++
++	private finishClose(): void {
++		this.readyState = LoopbackWebSocket.CLOSED;
++		if (!this.closedEmitted) {
++			this.closedEmitted = true;
++			this.emit('close');
++		}
++	}
++}
++
 +/**
 + * Single Electron main-process loopback client connecting VSCodium to Hub Notifier desktop.
 + * Gracefully stays quiet when Hub Notifier is closed and reconnects automatically when
@@ -6042,7 +6264,7 @@ index 0000000..b2c6f3b
 +	private readonly _onDidRequestFocus = this._register(new Emitter<FocusSessionEvent>());
 +	readonly onDidRequestFocus: Event<FocusSessionEvent> = this._onDidRequestFocus.event;
 +
-+	private socket: WebSocket | undefined;
++	private socket: LoopbackWebSocket | undefined;
 +	private connected = false;
 +	private enabled = true;
 +	private disposed = false;
@@ -6209,13 +6431,9 @@ index 0000000..b2c6f3b
 +		}
 +		this.lastPort = info.port;
 +		this.lastToken = info.token;
-+		const url = `ws://127.0.0.1:${info.port}/v1/editor`;
-+		let ws: WebSocket;
++		let ws: LoopbackWebSocket;
 +		try {
-+			ws = new WebSocket(url, {
-+				headers: { Authorization: `Bearer ${info.token}` },
-+				handshakeTimeout: 3000,
-+			});
++			ws = new LoopbackWebSocket(info.port, '/v1/editor', info.token, 3000);
 +		} catch {
 +			this.reconnectAttempt++;
 +			this.scheduleConnect();
@@ -6240,7 +6458,7 @@ index 0000000..b2c6f3b
 +			this._onDidChangeSnapshot.fire(this.getSnapshot());
 +		});
 +
-+		ws.on('message', raw => {
++		ws.on('message', (raw: string | Buffer) => {
 +			if (this.disposed || this.socket !== ws) { return; }
 +			this.handleMessage(typeof raw === 'string' ? raw : raw.toString('utf8'));
 +		});
@@ -6307,7 +6525,7 @@ index 0000000..b2c6f3b
 +	}
 +
 +	private pushBindings(): void {
-+		if (!this.connected || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
++		if (!this.connected || !this.socket || this.socket.readyState !== LoopbackWebSocket.OPEN) {
 +			return;
 +		}
 +		const sessions = this.getAllBindings().map(e => ({
@@ -6323,7 +6541,7 @@ index 0000000..b2c6f3b
 +
 +	private safeSend(payload: Record<string, unknown>): void {
 +		try {
-+			if (this.socket && this.socket.readyState === WebSocket.OPEN) {
++			if (this.socket && this.socket.readyState === LoopbackWebSocket.OPEN) {
 +				this.socket.send(JSON.stringify(payload));
 +			}
 +		} catch {
@@ -29362,7 +29580,7 @@ new file mode 100644
 index 0000000..f33ff97
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,699 @@
+@@ -0,0 +1,700 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -29548,6 +29766,7 @@ index 0000000..f33ff97
 +	const attnFrame = mainWindow.document.createElement('div');
 +	attnFrame.style.position = 'fixed';
 +	attnFrame.style.inset = '0';
++	attnFrame.style.zIndex = '10001';
 +	attnFrame.style.display = 'none';
 +	chrome.appendChild(attnFrame);
 +	const updateSurfaceAttention = () => {
