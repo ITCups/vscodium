@@ -113,8 +113,8 @@ Added alongside existing `{"t": "thread", "row": ...}` messages (backward-compat
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [Agent Tracker live session-state deltas on `/api/app/ws`](phase01_agent-tracker-session-deltas.md) | pending |
-| 02 | [Hub Notifier authenticated loopback editor bridge & click-to-jump](phase02_hub-notifier-loopback-bridge.md) | pending |
-| 03 | [AI-Agents `agy` & `omp` OSC 6337 emitter and `VSCODIUM_TERMINAL_ID` fallback](phase03_ai-agents-osc-emitter.md) | pending |
-| 04 | [VSCodium bridge client, OSC parser, focus routing & attention UI](phase04_vscodium-bridge-osc-and-ui.md) | pending |
-| 05 | [End-to-end verification, documentation & VSCodium release publish](phase05_e2e-verification-and-rollout.md) | pending |
+| 01 | [Agent Tracker live session-state deltas on `/api/app/ws`]([COMPLETED]_phase01_agent-tracker-session-deltas.md) | done |
+| 02 | [Hub Notifier authenticated loopback editor bridge & click-to-jump]([COMPLETED]_phase02_hub-notifier-loopback-bridge.md) | done |
+| 03 | [AI-Agents `agy` & `omp` OSC 6337 emitter and `VSCODIUM_TERMINAL_ID` fallback]([COMPLETED]_phase03_ai-agents-osc-emitter.md) | done |
+| 04 | [VSCodium bridge client, OSC parser, focus routing & attention UI]([COMPLETED]_phase04_vscodium-bridge-osc-and-ui.md) | done |
+| 05 | [End-to-end verification, documentation & VSCodium release publish]([IN-PROGRESS]_phase05_e2e-verification-and-rollout.md) | in progress |
