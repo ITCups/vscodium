@@ -1,13 +1,13 @@
 # Investigation: `vscode:multiplexerCommand` fails with `reply was never sent` when opening a project
 
 - **Started:** 2026-12-21 · **Last updated:** 2026-12-21
-- **Status:** open
+- **Status:** fix-pending
 - **Symptom:** Clicking a project (e.g. `AI-Agents -> Workstation`) in Project Hub inside VSCodium Insiders (`1.143.17966`) shows:
   `Can't open AI-Agents: Error invoking remote method 'vscode:multiplexerCommand': reply was never sent`
   The launchpad window remains open and no new tile/window is created.
 - **Affected targets:** Local Windows VSCodium Insiders - Multiplexer `1.143.17966` (`git_commit: e646868227c3e3a9e3f24277c8c7220be42c0be7`)
-- **Invasiveness agreed:** read-only investigation so far
-- **Changes made on live systems:** none
+- **Invasiveness agreed:** reversible source/patch fix, rebuild, and Project Hub desktop release publish
+- **Changes made on live systems:** Pending Project Hub publish of rebuilt `VSCode-win32-x64`
 
 ## TL;DR
 
@@ -55,17 +55,26 @@ Running `node --expose-gc` with the exact `launchQueue` pattern and an unsettled
 
 `MultiplexerMainService` awaits upstream `CodeWindow.ready()` without racing `onDidClose`/`onDidDestroy` or a timeout inside the shared `this.launchQueue` (and `openShell()`). If a newly opened or adopted `CodeWindow` closes before signaling `vscode:ready`, `ready()` never settles, `window` is GC'd, `this.launchQueue` is permanently poisoned with a dead Promise, and every subsequent `vscode:multiplexerCommand` `launch` request has its Electron `ReplyChannel` garbage-collected (`reply was never sent`) until VSCodium restarts.
 
-## Proposed fix (not yet applied)
+## Fix
 
-- Add a `waitForWindowReady(window: ICodeWindow, timeoutMs = 60000): Promise<void>` helper in `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts` that:
-  1. Resolves immediately if `window.isReady`.
-  2. Throws immediately if `window.win?.isDestroyed()` or `window.getWebContents()?.isDestroyed()`.
-  3. Races `window.ready()`, `window.onDidClose`, `window.onDidDestroy`, and a bounded timeout (`timeoutMs`), disposing listeners/timers in `finally` and rejecting clearly if the window closes, crashes, or times out.
-- Use `this.waitForWindowReady(...)` at lines 394, 439, 478, 914, and 1074 of `multiplexerMainService.ts`.
-- Add unit tests in `vscode/src/vs/platform/multiplexer/test/electron-main/` verifying:
-  1. Closing/destroying a window before `ready()` settles rejects that launch cleanly without poisoning `launchQueue` or `openingByHost`/`openingNew`, and a subsequent `launch()` succeeds.
-  2. A window that never becomes ready times out cleanly instead of wedging `launchQueue`.
-- Sync `patches/90-project-multiplexer.patch`, rebuild `VSCode-win32-x64`, and publish via `scripts/publish_hub_release.py`.
+- `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts` (synced into `patches/90-project-multiplexer.patch`):
+  - Added `waitForWindowReady(window, label, timeoutMs = this.windowReadyTimeoutMs ?? 60000)` which immediately rejects if `window.win === null` (disposed `BaseWindow`), `window.win?.isDestroyed()`, or `webContents` is destroyed/crashed, immediately resolves if `window.isReady`, and otherwise races `window.ready()` against `onDidClose`, `onDidDestroy`, `onDidSignalReady`, and a bounded timeout (`60000 ms`) while cleaning up timers/listeners on settlement.
+  - Replaced all five `CodeWindow.ready()` awaits in `launch()` (`newWindow`, `existingMatch.kind === 'standalone'`, `openNewStandalone`/`deliver()`), `projectCommand()` (`detach`), and `openShell()` with `this.waitForWindowReady(...)`.
+  - Added a defensive `if (!this.hubBridge) { return { connected: false, tiles: {} }; }` guard in `buildTerminalAttentionSnapshot()` so unit tests using `Object.create(MultiplexerMainService.prototype)` stay green.
+- Added 8 regression tests in `vscode/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts` (synced into `patches/90-project-multiplexer.patch`) covering `onDidClose` before ready (`newWindow`, adopted `openShell` host, newly opened `openEmptyWindow` host clearing `openingNew`, existing standalone content delivery), `onDidDestroy` before ready, pre-disposed `CodeWindow` (`win === null`, disposed emitters for both unready and previously-ready windows), timeout on a hung window, and the normal `setReady()` happy path.
+- Verification:
+  - Red-first run before fix: 5/5 hang scenarios timed out; 1/1 happy path passed.
+  - Post-fix Electron-main suite across 8 multiplexer test files (`multiplexerLaunchQueue`, `projectWindowTransfer`, `workingAreaFolderRouting`, `tileRetry`, `runtimeUnload`, `multiplexerOverlay`, `hubNotifierBridgeClient`, `projectRestoreScheduler`): 79 passing (`776ms`).
+  - `tsc --noEmit -p vscode/src/tsconfig.json`: exit 0 (0 errors).
+  - `python -m unittest discover -s scripts -v`: 19 passing (Windows & Linux insider patch-layering checks + publisher tests).
+  - `npm run gulp vscode-win32-x64-min-packing`: exit 0 (`2.67 min`); verified `waitForWindowReady` (6 occurrences) and `win===null` guard in `VSCode-win32-x64/resources/app/out/mainImpl.js`.
+
+## Rollout
+
+| Target | Affected | Fix deployed | Verified | Date |
+|---|---|---|---|---|
+| `vscode/` source + `patches/90-project-multiplexer.patch` | yes | yes | yes (unit + tsc + patch-layering tests) | 2026-12-21 |
+| Local `VSCode-win32-x64` / Project Hub desktop release | yes | pending publish | pending live desktop verification | 2026-12-21 |
 
 ## Immediate workaround
 
@@ -80,4 +89,4 @@ Restart VSCodium Insiders to reset the poisoned in-memory `launchQueue`.
 
 ## Open questions / follow-ups
 
-- Coordinate editing `vscode/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts` and `patches/90-project-multiplexer.patch` with peer session `c942f618-ed13-4427-aab6-797ba5d7f97e` (finishing `terminal-attention` Phase 04/05 in the shared ignored `vscode/` checkout).
+- Publish rebuilt `VSCode-win32-x64` to Project Hub (`scripts/publish_hub_release.py --package-win32-zip --auto-bump-patch`), verify in the auto-updated live desktop app, and promote this doc to `[RESOLVED]_`.

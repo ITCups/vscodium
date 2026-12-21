@@ -6761,10 +6761,9 @@ index 0000000..0f1da85
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
-index 0000000..3053f5f
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,1455 @@
+@@ -0,0 +1,1499 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6877,6 +6876,7 @@ index 0000000..3053f5f
 +	private readonly hostIdentity: SshRestoreHostIdentity;
 +	private readonly retryCleanup = new RetainedTileRetry();
 +	private launchQueue: Promise<unknown> = Promise.resolve();
++	private readonly windowReadyTimeoutMs = 60000;
 +	private readonly launchUriIdentity = new ExtUri(uri => isWindows && uri.scheme === 'file');
 +	private readonly combinations = this._register(new ProjectCombination());
 +	private readonly preparedProjects = new Map<string, { callerId: number; source: ICodeWindow; detach: boolean; descriptor: TileDescriptor; dropTarget?: DropTarget }>();
@@ -7174,7 +7174,7 @@ index 0000000..3053f5f
 +					const windows = await this.windowsService.open({ context: OpenContext.API, cli: { _: [] }, urisToOpen: [hasWorkspaceFileExtension(workspace) ? { workspaceUri: workspace } : { folderUri: workspace }], forceNewWindow: true, forceNewWindowForWorkspace: true, forceProfile: profile.name, preserveFocus: request.focus === 'preserve' });
 +					const window = windows[0];
 +					if (!window) { throw new Error('VSCodium could not open the requested window'); }
-+					await window.ready();
++					await this.waitForWindowReady(window, 'The new window');
 +					if (existingWindows.has(window)) { throw new Error('The standalone request reused an existing window; provisional cleanup was not authorized'); }
 +					const actualWorkspace = window.openedWorkspace;
 +					if (!actualWorkspace || !this.launchUriIdentity.isEqual('uri' in actualWorkspace ? actualWorkspace.uri : actualWorkspace.configPath, workspace) || window.remoteAuthority !== (workspace.scheme === 'vscode-remote' ? workspace.authority : undefined) || (window.profile?.id ?? this.profilesService.defaultProfile.id) !== profile.id) { throw new Error('The standalone window did not open the exact requested workspace, authority and profile'); }
@@ -7219,7 +7219,7 @@ index 0000000..3053f5f
 +						const window = existingMatch.window;
 +						if (request.focus === 'activate') { window.focus(); }
 +						if (target.resourceUri || request.agent) {
-+							await window.ready();
++							await this.waitForWindowReady(window, 'The standalone window');
 +							window.send('vscode:workingAreaLaunchContent', { resourceUri: target.resourceUri, agent: request.agent, focus: request.focus, destination: request.destination, requestId: request.requestId, profileId: window.profile?.id });
 +						}
 +						targets.push({ workspaceUri: target.workspaceUri });
@@ -7258,7 +7258,7 @@ index 0000000..3053f5f
 +								const reloaded = await reloadPromise;
 +								if (!reloaded) { return; }
 +							}
-+							await window.ready();
++							await this.waitForWindowReady(window, 'The standalone window');
 +							const actualWorkspace = window.openedWorkspace;
 +							const matchesWorkspace = !!actualWorkspace && this.launchUriIdentity.isEqual('uri' in actualWorkspace ? actualWorkspace.uri : actualWorkspace.configPath, workspace)
 +								&& (window.remoteAuthority?.toLowerCase() ?? undefined) === (workspace.scheme === 'vscode-remote' ? workspace.authority.toLowerCase() : undefined);
@@ -7697,7 +7697,11 @@ index 0000000..3053f5f
 +				const windows = await this.windowsService.open({ context: OpenContext.API, cli: { _: [] }, urisToOpen: ['uri' in workspace ? { folderUri: workspace.uri } : { workspaceUri: workspace.configPath }], forceNewWindow: true, forceNewWindowForWorkspace: true, projectTransferPending: true, forceProfile: source.profile?.name ?? this.profilesService.defaultProfile.name, preserveFocus: true });
 +				if (!windows[0]) { throw new Error('Detached project window could not be created; source remains open'); }
 +				destination = windows[0];
-+				if (!await raceTimeout(destination.ready(), 60000)) { throw new Error('Destination readiness timed out; source remains open'); }
++				try {
++					await this.waitForWindowReady(destination, 'Destination window');
++				} catch (error) {
++					throw new Error(`${error instanceof Error ? error.message : String(error)}; source remains open`);
++				}
 +			} else {
 +				const session = callerSession ?? await this.ensureSession(undefined, true);
 +				if (sourceSession === session) { throw new Error('This project is already in this working area. Drag its title handle to rearrange it without recreation.'); }
@@ -7850,6 +7854,44 @@ index 0000000..3053f5f
 +		return { ...target, workspace: URI.revive(target.workspace) };
 +	}
 +
++	private async waitForWindowReady(window: ICodeWindow, label = 'The requested window', timeoutMs = this.windowReadyTimeoutMs ?? 60000): Promise<void> {
++		const isGone = () => {
++			const contents = window.getWebContents?.();
++			return window.win === null || !!window.win?.isDestroyed() || !!contents?.isDestroyed() || !!contents?.isCrashed();
++		};
++		if (isGone()) {
++			throw new Error(`${label} closed before becoming ready`);
++		}
++		if (window.isReady) {
++			return;
++		}
++		await new Promise<void>((resolve, reject) => {
++			let settled = false;
++			const disposables = new DisposableStore();
++			const finish = (error?: Error) => {
++				if (settled) { return; }
++				settled = true;
++				clearTimeout(timer);
++				disposables.dispose();
++				if (error) { reject(error); } else { resolve(); }
++			};
++			const timer = setTimeout(() => finish(new Error(`${label} did not become ready in time`)), timeoutMs);
++			if (typeof window.onDidClose === 'function') {
++				disposables.add(window.onDidClose(() => finish(new Error(`${label} closed before becoming ready`))));
++			}
++			if (typeof window.onDidDestroy === 'function') {
++				disposables.add(window.onDidDestroy(() => finish(new Error(`${label} closed before becoming ready`))));
++			}
++			if (typeof window.onDidSignalReady === 'function') {
++				disposables.add(window.onDidSignalReady(() => finish(isGone() ? new Error(`${label} closed before becoming ready`) : undefined)));
++			}
++			window.ready().then(
++				() => finish(isGone() ? new Error(`${label} closed before becoming ready`) : undefined),
++				error => finish(error instanceof Error ? error : new Error(String(error)))
++			);
++		});
++	}
++
 +	private async openShell(existingHost?: ICodeWindow, preserveFocus = false): Promise<ShellSession> {
 +		if (existingHost) {
 +			const existing = this.sessions.get(existingHost.id);
@@ -7857,7 +7899,7 @@ index 0000000..3053f5f
 +		}
 +		const host = existingHost ?? (await this.windowsService.openEmptyWindow({ context: OpenContext.API, preserveFocus }))[0];
 +		if (!host) { throw new Error('Multiplexer host could not be created'); }
-+		await host.ready();
++		await this.waitForWindowReady(host, 'The multiplexer host window');
 +		const existingAfterReady = this.sessions.get(host.id);
 +		if (existingAfterReady) { return existingAfterReady; }
 +		const shell = this.windowsService.createMultiplexerWindow(host.id);
@@ -8173,6 +8215,7 @@ index 0000000..3053f5f
 +	}
 +
 +	private buildTerminalAttentionSnapshot(session: ShellSession): TerminalAttentionSnapshot {
++		if (!this.hubBridge) { return { connected: false, tiles: {} }; }
 +		const bridgeSnap = this.hubBridge.getSnapshot();
 +		const tiles: Record<string, TileAttentionSummary> = {};
 +		const allBindings = this.hubBridge.getAllBindings();
@@ -13220,6 +13263,401 @@ index 0000000..9d7d029
 +		const scheduler = store.add(new ProjectRestoreScheduler({ resolveHostKey: () => { throw new ProjectRestoreError('configuration', original); } }));
 +		const operation = store.add(scheduler.submit(tile('a', 'ssh-remote+alias'), async () => { assert.fail('invalid identity started'); }));
 +		assert.deepStrictEqual(await operation.result, { status: 'failed', attempt: 0, failure: { category: 'configuration', error: original } });
++	});
++});
+diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts
+@@ -0,0 +1,390 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { Emitter } from '../../../../base/common/event.js';
++import { ExtUri } from '../../../../base/common/resources.js';
++import { URI } from '../../../../base/common/uri.js';
++import { generateUuid } from '../../../../base/common/uuid.js';
++import type { ICodeWindow } from '../../../window/electron-main/window.js';
++import type { TileDescriptor } from '../../common/multiplexer.js';
++import { createLayout, type MultiplexerLayout } from '../../common/multiplexerLayout.js';
++import { MultiplexerMainService } from '../../electron-main/multiplexerMainService.js';
++
++interface FakeWindowController {
++	readonly window: ICodeWindow;
++	readonly sent: { channel: string; payload: unknown }[];
++	signalReady(): void;
++	closeBeforeReady(): void;
++	destroyBeforeReady(): void;
++	disposeLikeBaseWindow(): void;
++}
++
++function createFakeCodeWindow(id: number, options?: { readonly workspace?: URI; readonly alreadyReady?: boolean; readonly destroyed?: boolean }): FakeWindowController {
++	const closeEmitter = new Emitter<void>();
++	const destroyEmitter = new Emitter<void>();
++	const readyEmitter = new Emitter<void>();
++	const loadEmitter = new Emitter<unknown>();
++	const sent: { channel: string; payload: unknown }[] = [];
++	// Mirror upstream CodeWindow.ready(): callbacks are only resolved on setReady() and never on close/destroy.
++	const whenReadyCallbacks: ((win: ICodeWindow) => void)[] = [];
++	let readyState = !!options?.alreadyReady;
++	let destroyed = !!options?.destroyed;
++	let disposed = false;
++
++	const webContents = {
++		isDestroyed: () => destroyed,
++		isCrashed: () => false
++	};
++
++	const nativeWin = {
++		id,
++		isDestroyed: () => destroyed,
++		on: () => undefined,
++		removeListener: () => undefined
++	};
++
++	const window = {
++		id,
++		get isReady() { return readyState; },
++		get win() { return disposed ? null : nativeWin; },
++		openedWorkspace: options?.workspace ? { id: `ws-${id}`, uri: options.workspace } : undefined,
++		remoteAuthority: options?.workspace?.scheme === 'vscode-remote' ? options.workspace.authority : undefined,
++		profile: { id: '__default__profile__', name: 'Default' },
++		backupPath: undefined,
++		onDidClose: closeEmitter.event,
++		onDidDestroy: destroyEmitter.event,
++		onDidSignalReady: readyEmitter.event,
++		onWillLoad: loadEmitter.event,
++		focus: () => undefined,
++		getWebContents: () => disposed ? undefined : webContents,
++		send: (channel: string, payload: unknown) => { sent.push({ channel, payload }); },
++		ready: () => new Promise<ICodeWindow>(resolve => {
++			if (readyState) {
++				resolve(window);
++				return;
++			}
++			whenReadyCallbacks.push(resolve);
++		})
++	} as unknown as ICodeWindow;
++
++	return {
++		window,
++		sent,
++		signalReady: () => {
++			readyState = true;
++			while (whenReadyCallbacks.length) {
++				whenReadyCallbacks.pop()!(window);
++			}
++			readyEmitter.fire();
++		},
++		closeBeforeReady: () => {
++			destroyed = true;
++			closeEmitter.fire();
++		},
++		destroyBeforeReady: () => {
++			destroyed = true;
++			destroyEmitter.fire();
++		},
++		disposeLikeBaseWindow: () => {
++			destroyed = true;
++			disposed = true;
++			closeEmitter.fire();
++			closeEmitter.dispose();
++			destroyEmitter.dispose();
++			readyEmitter.dispose();
++			loadEmitter.dispose();
++		}
++	};
++}
++
++function createLaunchHarness(options?: { readonly windowReadyTimeoutMs?: number }) {
++	const windowsById = new Map<number, ICodeWindow>();
++	const existingUri = URI.file('R:/Dev/Workspace/Editors/vscodium');
++	const hostController = createFakeCodeWindow(1, { alreadyReady: true });
++	windowsById.set(1, hostController.window);
++
++	const initialTile: TileDescriptor = {
++		id: 'tile-existing',
++		runtimeTarget: { id: 'rt-existing', label: 'vscodium', workspace: existingUri },
++		profileId: '__default__profile__',
++		content: { kind: 'project' }
++	};
++	let layout: MultiplexerLayout = createLayout(initialTile);
++	const addedTiles: TileDescriptor[] = [];
++	const openQueue: ICodeWindow[] = [];
++	const openEmptyQueue: ICodeWindow[] = [];
++	const createdMultiplexerHosts: number[] = [];
++
++	const session1 = {
++		shell: {
++			host: hostController.window,
++			isUnloading: false,
++			get layoutState() { return layout; },
++			setLayout: (next: MultiplexerLayout) => { layout = next; },
++			get runtimeTiles() { return [].values(); },
++			getTile: () => undefined,
++			contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
++			activate: () => undefined
++		},
++		operations: new Map(),
++		states: new Map(),
++		starts: new Map(),
++		reloadGeneration: 0
++	};
++
++	const raw = Object.create(MultiplexerMainService.prototype) as Record<string, unknown>;
++	raw.sessions = new Map([[1, session1]]);
++	raw.openingByHost = new Map();
++	raw.openingNew = undefined;
++	raw.lastFocusedHostId = 1;
++	raw.launchQueue = Promise.resolve();
++	raw.windowReadyTimeoutMs = options?.windowReadyTimeoutMs ?? 500;
++	raw.launchUriIdentity = new ExtUri(() => false);
++	raw.projectOperations = new Map();
++	raw.pendingResourceLaunches = new Map();
++	raw.profilesService = {
++		defaultProfile: { id: '__default__profile__', name: 'Default' },
++		profiles: [{ id: '__default__profile__', name: 'Default' }]
++	};
++	raw.windowsService = {
++		getWindows: () => [...windowsById.values()],
++		getWindowById: (id: number) => windowsById.get(id),
++		open: async () => {
++			const next = openQueue.shift();
++			if (!next) { return []; }
++			windowsById.set(next.id, next);
++			return [next];
++		},
++		openEmptyWindow: async () => {
++			const next = openEmptyQueue.shift();
++			if (!next) { return []; }
++			windowsById.set(next.id, next);
++			return [next];
++		},
++		createMultiplexerWindow: (hostId: number) => {
++			createdMultiplexerHosts.push(hostId);
++			let hostLayout: MultiplexerLayout | undefined;
++			const hostWin = windowsById.get(hostId)!;
++			return {
++				host: hostWin,
++				isUnloading: false,
++				get layoutState() { return hostLayout; },
++				setLayout: (next: MultiplexerLayout) => { hostLayout = next; },
++				get runtimeTiles() { return [].values(); },
++				getTile: () => undefined,
++				contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
++				activate: () => undefined,
++				registerUnloadGuard: () => ({ dispose: () => undefined }),
++				onDidChangeLayout: () => ({ dispose: () => undefined })
++			};
++		}
++	};
++	raw._register = <T>(d: T) => d;
++	raw.hostIdentity = { resolve: () => '' };
++	raw.journal = { persist: async () => undefined };
++	raw.store = { writeForHost: () => undefined, clearForHost: () => undefined };
++	raw.broadcast = () => undefined;
++	raw.add = (session: { shell: { setLayout: (next: MultiplexerLayout) => void; layoutState?: MultiplexerLayout } }, tile: TileDescriptor) => {
++		addedTiles.push(tile);
++		const prev = session.shell.layoutState;
++		session.shell.setLayout(prev ? { ...prev, tiles: [...prev.tiles, tile], activeTileId: tile.id } : createLayout(tile));
++	};
++
++	return {
++		service: raw as unknown as MultiplexerMainService,
++		raw,
++		windowsById,
++		openQueue,
++		openEmptyQueue,
++		addedTiles,
++		createdMultiplexerHosts
++	};
++}
++
++function makeLaunchRequest(workspaceUri: string, destination: 'workingArea' | 'newWindow' | 'newInstance' = 'workingArea', extra?: { readonly resourceUri?: string }) {
++	return {
++		version: 1,
++		requestId: generateUuid(),
++		targets: [{ workspaceUri, ...(extra?.resourceUri ? { resourceUri: extra.resourceUri } : {}) }],
++		destination,
++		focus: 'activate'
++	};
++}
++
++suite('MultiplexerMainService launchQueue readiness resilience', () => {
++	test('closing a newWindow before setReady() rejects cleanly and does not poison subsequent launches', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const closingWin = createFakeCodeWindow(2, { workspace: targetA });
++		h.openQueue.push(closingWin.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
++		// Simulate window2 closing mid-load before vscode:ready fires, and windowsMainService removing it.
++		setTimeout(() => {
++			h.windowsById.delete(2);
++			closingWin.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++
++		// Subsequent Working Area launch (e.g. clicking AI-Agents from Launchpad) must succeed immediately.
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++		assert.strictEqual(h.addedTiles.length, 1);
++		assert.strictEqual(h.addedTiles[0].runtimeTarget.workspace.toString(), targetB.toString());
++	});
++
++	test('destroying a newWindow before setReady() rejects cleanly without wedging launchQueue', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const crashedWin = createFakeCodeWindow(3, { workspace: targetA });
++		h.openQueue.push(crashedWin.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
++		setTimeout(() => {
++			h.windowsById.delete(3);
++			crashedWin.destroyBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('closing an adopted empty host before setReady() clears openingByHost and allows later launches', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const emptyHost = createFakeCodeWindow(4, { alreadyReady: false });
++		h.windowsById.set(4, emptyHost.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea'), 4);
++		setTimeout(() => {
++			h.windowsById.delete(4);
++			emptyHost.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++		assert.strictEqual((h.raw.openingByHost as Map<number, unknown>).size, 0);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('hung window that never signals ready times out cleanly and does not poison launchQueue', async () => {
++		const h = createLaunchHarness({ windowReadyTimeoutMs: 40 });
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const hungWin = createFakeCodeWindow(5, { workspace: targetA });
++		h.openQueue.push(hungWin.window);
++
++		await assert.rejects(
++			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
++			/did not become ready in time/i
++		);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('closing an existing standalone window before ready during content delivery rejects cleanly', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const standalone = createFakeCodeWindow(6, { workspace: targetA, alreadyReady: false });
++		h.windowsById.set(6, standalone.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea', {
++			resourceUri: URI.file('R:/Dev/Workspace/Agents/AI-Agents/README.md').toString()
++		}));
++		setTimeout(() => {
++			h.windowsById.delete(6);
++			standalone.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('newWindow launch still succeeds when window signals ready normally', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const liveWin = createFakeCodeWindow(7, { workspace: targetA, alreadyReady: false });
++		h.openQueue.push(liveWin.window);
++
++		const launchPromise = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
++		setTimeout(() => liveWin.signalReady(), 10);
++
++		const result = await launchPromise;
++		assert.strictEqual(result.status, 'accepted');
++		assert.strictEqual(liveWin.sent.length, 1);
++		assert.strictEqual(liveWin.sent[0].channel, 'vscode:workingAreaLaunchContent');
++	});
++
++	test('pre-disposed CodeWindow (win === null, emitters disposed) fails fast for both unready and previously-ready windows', async () => {
++		const h = createLaunchHarness({ windowReadyTimeoutMs: 5000 });
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++
++		// Case 1: unready window already closed and disposed (this._win = null) before waitForWindowReady runs
++		const unreadyDisposed = createFakeCodeWindow(8, { workspace: targetA, alreadyReady: false });
++		unreadyDisposed.disposeLikeBaseWindow();
++		h.openQueue.push(unreadyDisposed.window);
++
++		const t0 = Date.now();
++		await assert.rejects(
++			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
++			/closed before becoming ready/i
++		);
++		assert.ok(Date.now() - t0 < 1000, 'pre-disposed unready window must fail fast instead of waiting for timeout');
++
++		// Case 2: previously-ready window already closed and disposed (this._win = null) before waitForWindowReady runs
++		const readyDisposed = createFakeCodeWindow(9, { workspace: targetA, alreadyReady: true });
++		readyDisposed.disposeLikeBaseWindow();
++		h.openQueue.push(readyDisposed.window);
++
++		const t1 = Date.now();
++		await assert.rejects(
++			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
++			/closed before becoming ready/i
++		);
++		assert.ok(Date.now() - t1 < 1000, 'pre-disposed ready window must reject instead of returning silently');
++
++		// Next launch succeeds normally
++		const nextResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(nextResult.status, 'accepted');
++	});
++
++	test('closing a newly opened empty host before setReady() clears openingNew and allows subsequent launch', async () => {
++		const h = createLaunchHarness();
++		(h.raw.sessions as Map<number, unknown>).clear();
++		h.raw.lastFocusedHostId = undefined;
++
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const deadHost = createFakeCodeWindow(10, { alreadyReady: false });
++		const liveHost = createFakeCodeWindow(11, { alreadyReady: true });
++		h.openEmptyQueue.push(deadHost.window, liveHost.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea'));
++		setTimeout(() => {
++			h.windowsById.delete(10);
++			deadHost.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++		assert.strictEqual(h.raw.openingNew, undefined);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'));
++		assert.strictEqual(secondResult.status, 'accepted');
++		assert.deepStrictEqual(h.createdMultiplexerHosts, [11]);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectWindowTransfer.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectWindowTransfer.test.ts
