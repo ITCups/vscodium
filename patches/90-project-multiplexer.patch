@@ -867,7 +867,7 @@ index 8d71ab0..c48cb16 100644
  	let testDir: string;
  	let backupHome: string;
 diff --git a/src/vs/platform/browserView/electron-main/browserView.ts b/src/vs/platform/browserView/electron-main/browserView.ts
-index 816bcf7..603c50e 100644
+index 816bcf718aa..eaabe157438 100644
 --- a/src/vs/platform/browserView/electron-main/browserView.ts
 +++ b/src/vs/platform/browserView/electron-main/browserView.ts
 @@ -19,6 +19,7 @@ import { BrowserSession } from './browserSession.js';
@@ -895,11 +895,12 @@ index 816bcf7..603c50e 100644
  			this._onDidChangeFocus.fire({ focused: true });
  		});
  
-@@ -685,12 +687,12 @@ export class BrowserView extends Disposable {
+@@ -685,15 +687,23 @@ export class BrowserView extends Disposable {
  	 * Update the layout bounds of this view
  	 */
  	layout(bounds: IBrowserViewBounds): void {
 -		if (this._currentWindow?.win?.id !== bounds.windowId) {
++		let reparented = false;
 +		if (this._currentWindow?.id !== bounds.windowId) {
  			const newWindow = this._windowById(bounds.windowId);
  			if (newWindow) {
@@ -908,10 +909,43 @@ index 816bcf7..603c50e 100644
  				this._currentWindow = newWindow;
 -				newWindow.win?.contentView.addChildView(this._view);
 +				newWindow.getContentView()?.addChildView(this._view);
++				reparented = true;
  			}
  		}
  
-@@ -729,7 +731,7 @@ export class BrowserView extends Disposable {
++		const width = Math.round(bounds.width * bounds.zoomFactor);
++		const height = Math.round(bounds.height * bounds.zoomFactor);
++		if (width <= 0 || height <= 0) {
++			return;
++		}
++
+ 		this._view.setBorderRadius(Math.round(bounds.cornerRadius * bounds.zoomFactor));
+ 
+ 		if (bounds.emulation) {
+@@ -703,13 +713,18 @@ export class BrowserView extends Disposable {
+ 		this._view.setBounds({
+ 			x: Math.round(bounds.x * bounds.zoomFactor),
+ 			y: Math.round(bounds.y * bounds.zoomFactor),
+-			width: Math.round(bounds.width * bounds.zoomFactor),
+-			height: Math.round(bounds.height * bounds.zoomFactor)
++			width,
++			height
+ 		});
+ 
+ 		this._hasBeenLaidOut = true;
+-		if (this._wantsVisibility && !this._view.getVisible()) {
+-			this._view.setVisible(true);
++		if (this._wantsVisibility) {
++			if (reparented && this._view.getVisible()) {
++				this._view.setVisible(false);
++			}
++			if (!this._view.getVisible()) {
++				this._view.setVisible(true);
++			}
+ 		}
+ 	}
+ 
+@@ -729,7 +744,7 @@ export class BrowserView extends Disposable {
  
  		// If the view is focused, pass focus back to the window when hiding
  		if (!visible && this._view.webContents.isFocused()) {
@@ -920,7 +954,7 @@ index 816bcf7..603c50e 100644
  		}
  
  		if (this._hasBeenLaidOut || !visible) {
-@@ -955,14 +957,31 @@ export class BrowserView extends Disposable {
+@@ -955,14 +970,31 @@ export class BrowserView extends Disposable {
  		}
  	}
  
@@ -953,7 +987,7 @@ index 816bcf7..603c50e 100644
  		this._view.webContents.focus();
  	}
  
-@@ -1048,7 +1067,25 @@ export class BrowserView extends Disposable {
+@@ -1048,7 +1080,25 @@ export class BrowserView extends Disposable {
  	 * This can be an auxiliary window, depending on where the view is currently hosted.
  	 */
  	getElectronWindow(): Electron.BrowserWindow | undefined {
@@ -980,7 +1014,7 @@ index 816bcf7..603c50e 100644
  	}
  
  	/**
-@@ -1070,9 +1107,9 @@ export class BrowserView extends Disposable {
+@@ -1070,9 +1120,9 @@ export class BrowserView extends Disposable {
  		this.debugger.dispose();
  
  		// Remove from parent window (guard against already-destroyed window)
@@ -8175,10 +8209,10 @@ index 0000000..3053f5f
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
 new file mode 100644
-index 0000000..7e511a7
+index 00000000000..c0cdab0a9ee
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,1130 @@
+@@ -0,0 +1,1142 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8876,12 +8910,24 @@ index 0000000..7e511a7
 +		view.setBounds(bounds);
 +	}
 +
-+	private setViewVisible(view: { setVisible(visible: boolean): void }, visible: boolean): void {
++	private setViewVisible(view: { setVisible(visible: boolean): void; readonly children?: readonly { getVisible?(): boolean; setVisible?(visible: boolean): void }[] }, visible: boolean): void {
 +		if (this.lastVisible.get(view) === visible) {
 +			return;
 +		}
 +		this.lastVisible.set(view, visible);
 +		view.setVisible(visible);
++		if (visible && Array.isArray(view.children)) {
++			// Electron does not always wake Chromium PageVisibilityState / Viz surfaces on child
++			// WebContentsViews (such as Integrated Browser inside a HostedSurface) that were shown
++			// while their parent WebContentsView was still hidden. Toggling visible children off->on
++			// immediately activates their Viz frame and page visibility.
++			for (const child of view.children) {
++				if (typeof child.getVisible === 'function' && typeof child.setVisible === 'function' && child.getVisible()) {
++					child.setVisible(false);
++					child.setVisible(true);
++				}
++			}
++		}
 +	}
 +
 +	private syncViewOrder(native: Electron.BrowserWindow, desired: object[]): void {
@@ -12247,10 +12293,10 @@ index 0000000..f03bab2
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
 new file mode 100644
-index 0000000..1e54dfb
+index 00000000000..a28b0037fd5
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,507 @@
+@@ -0,0 +1,541 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12756,6 +12802,40 @@ index 0000000..1e54dfb
 +		window.dispose();
 +		assert.strictEqual(coverToEntry.disposed, true);
 +		assert.strictEqual(coverFromEntry.disposed, true);
++	});
++
++	test('setViewVisible wakes visible child WebContentsViews when a parent view transitions hidden -> visible', () => {
++		const native = Object.assign(new EventEmitter(), {
++			isDestroyed: () => false,
++			getContentSize: () => [1000, 700],
++			contentView: { addChildView: () => { }, removeChildView: () => { } }
++		});
++		const host = { win: native, onDidClose: Event.None, getWebContents: () => undefined } as unknown as ICodeWindow;
++		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService));
++		const visibleChildCalls: boolean[] = [];
++		const hiddenChildCalls: boolean[] = [];
++		const parentCalls: boolean[] = [];
++		const parentView = {
++			setVisible: (v: boolean) => { parentCalls.push(v); },
++			children: [
++				{ getVisible: () => true, setVisible: (v: boolean) => { visibleChildCalls.push(v); } },
++				{ getVisible: () => false, setVisible: (v: boolean) => { hiddenChildCalls.push(v); } }
++			]
++		};
++		const setViewVisible = (window as unknown as { setViewVisible(v: typeof parentView, visible: boolean): void }).setViewVisible.bind(window);
++		setViewVisible(parentView, false);
++		assert.deepStrictEqual(parentCalls, [false]);
++		assert.deepStrictEqual(visibleChildCalls, []);
++		assert.deepStrictEqual(hiddenChildCalls, []);
++
++		setViewVisible(parentView, true);
++		assert.deepStrictEqual(parentCalls, [false, true]);
++		assert.deepStrictEqual(visibleChildCalls, [false, true]);
++		assert.deepStrictEqual(hiddenChildCalls, []);
++
++		// Redundant setViewVisible(true) does not re-toggle children
++		setViewVisible(parentView, true);
++		assert.deepStrictEqual(visibleChildCalls, [false, true]);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
@@ -28111,10 +28191,10 @@ index 0000000..dbc4cfc
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
 new file mode 100644
-index 0000000..988871a
+index 00000000000..cccb1e24cbe
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
-@@ -0,0 +1,252 @@
+@@ -0,0 +1,271 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -28158,10 +28238,24 @@ index 0000000..988871a
 +suite('WorkingAreaSurfaces helpers', () => {
 +	const store = ensureNoDisposablesAreLeakedInTestSuite();
 +
-+	test('sanitizePersistedBrowserUrl strips bootstrap ticket fragments and rejects unsafe schemes', () => {
++	test('sanitizePersistedBrowserUrl strips bootstrap ticket fragments, resolves cross-host Atlas origin, and rejects unsafe schemes', () => {
++		// Without a configured tracker origin, a one-use auth bootstrap URL must not be rewritten
++		// to a guaranteed-404 `<auth-origin>/atlas/` URL.
 +		assert.strictEqual(
 +			sanitizePersistedBrowserUrl('https://auth.example.com/atlas/bootstrap#secret-one-use-ticket'),
-+			'https://auth.example.com/atlas/'
++			undefined
++		);
++		assert.strictEqual(
++			sanitizePersistedBrowserUrl('https://auth.example.com/atlas/bootstrap#secret-one-use-ticket', 'https://track.example.com'),
++			'https://track.example.com/atlas?embedded=1'
++		);
++		assert.strictEqual(
++			sanitizePersistedBrowserUrl('https://auth.example.com/atlas/bootstrap#secret-one-use-ticket', 'javascript:alert(1)'),
++			undefined
++		);
++		assert.strictEqual(
++			sanitizePersistedBrowserUrl('https://track.example.com/atlas?embedded=1#hash'),
++			'https://track.example.com/atlas?embedded=1'
 +		);
 +		assert.strictEqual(
 +			sanitizePersistedBrowserUrl('https://example.com/docs/page?q=1#section'),
@@ -28181,7 +28275,11 @@ index 0000000..988871a
 +		));
 +		assert.deepStrictEqual(classifyPromotedEditorContent(atlasBrowser), {
 +			kind: 'browser',
-+			url: 'https://auth.example.com/atlas/',
++			title: 'Atlas'
++		});
++		assert.deepStrictEqual(classifyPromotedEditorContent(atlasBrowser, undefined, 'https://track.example.com'), {
++			kind: 'browser',
++			url: 'https://track.example.com/atlas?embedded=1',
 +			title: 'Atlas'
 +		});
 +
@@ -28356,9 +28454,10 @@ index 0000000..988871a
 +
 +		assert.ok(chrome instanceof mainWindow.HTMLElement);
 +		assert.strictEqual(chrome.ownerDocument, childDocument);
-+		const buttons = Array.from(chrome.querySelectorAll('button'));
-+		assert.deepStrictEqual(buttons.map(b => b.textContent), ['Atlas', 'Return to Project', 'Layout', 'Close']);
-+		for (const button of buttons) {
++		const allButtons = Array.from(chrome.querySelectorAll('button'));
++		const visibleButtons = allButtons.filter(b => b.style.display !== 'none');
++		assert.deepStrictEqual(visibleButtons.map(b => b.textContent), ['Atlas', 'Return to Project', 'Layout', 'Close']);
++		for (const button of allButtons) {
 +			assert.ok(button instanceof mainWindow.HTMLElement);
 +		}
 +		const preview = childDocument.body.querySelector('.split-tree-preview');
@@ -29577,10 +29676,10 @@ index 0000000..d54604f
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 0000000..f33ff97
+index 00000000000..4d2e8036267
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,700 @@
+@@ -0,0 +1,730 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -29592,6 +29691,7 @@ index 0000000..f33ff97
 +import { generateUuid } from '../../../base/common/uuid.js';
 +import { ipcRenderer } from '../../../base/parts/sandbox/electron-browser/globals.js';
 +import { IInstantiationService, createDecorator } from '../../../platform/instantiation/common/instantiation.js';
++import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 +import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { INotificationService } from '../../../platform/notification/common/notification.js';
 +import { registerSingleton, InstantiationType } from '../../../platform/instantiation/common/extensions.js';
@@ -29641,18 +29741,26 @@ index 0000000..f33ff97
 +
 +/**
 + * Removes URL fragments (such as short-lived one-use Atlas bootstrap tickets) before
-+ * persisting a browser tile URL into layout storage, and normalizes `/atlas/bootstrap`
-+ * to `/atlas/` so reloads land cleanly on the authenticated app.
++ * persisting a browser tile URL into layout storage. For cross-host `/atlas/bootstrap`
++ * URLs (which live on the auth host and redirect to the tracker host), resolves to
++ * `<fallbackAtlasOrigin>/atlas?embedded=1` when configured, or returns `undefined` so
++ * reloads never hit a guaranteed 404 on `<auth-origin>/atlas/`.
 + */
-+export function sanitizePersistedBrowserUrl(url: string | undefined): string | undefined {
++export function sanitizePersistedBrowserUrl(url: string | undefined, fallbackAtlasOrigin?: string): string | undefined {
 +	if (!url) { return undefined; }
 +	try {
 +		const parsed = new URL(url);
 +		if (!['http:', 'https:', 'file:', 'about:'].includes(parsed.protocol)) { return undefined; }
 +		parsed.hash = '';
 +		if (parsed.pathname === '/atlas/bootstrap' || parsed.pathname === '/atlas/bootstrap/') {
-+			parsed.pathname = '/atlas/';
-+			parsed.search = '';
++			if (!fallbackAtlasOrigin) { return undefined; }
++			try {
++				const target = new URL(fallbackAtlasOrigin);
++				if (target.protocol !== 'http:' && target.protocol !== 'https:') { return undefined; }
++				return `${target.origin}/atlas?embedded=1`;
++			} catch {
++				return undefined;
++			}
 +		}
 +		return parsed.toString();
 +	} catch {
@@ -29689,13 +29797,13 @@ index 0000000..f33ff97
 + * editors (Integrated Browser, extension WebviewPanels, Settings, etc.) and file inputs
 + * with query/fragment or mismatched runtime authority never fail file-URI workspace validation.
 + */
-+export function classifyPromotedEditorContent(input: EditorInput, ownerRuntimeTarget?: RuntimeTarget): TileContent {
++export function classifyPromotedEditorContent(input: EditorInput, ownerRuntimeTarget?: RuntimeTarget, fallbackAtlasOrigin?: string): TileContent {
 +	if (input.typeId === 'workbench.editors.terminal') {
 +		return { kind: 'terminal' };
 +	}
 +	if (input instanceof BrowserEditorInput || input.typeId === BrowserEditorInput.ID) {
 +		const browser = input as BrowserEditorInput;
-+		const url = sanitizePersistedBrowserUrl(browser.url);
++		const url = sanitizePersistedBrowserUrl(browser.url, fallbackAtlasOrigin);
 +		const title = sanitizeSurfaceTitle(input.getName());
 +		return { kind: 'browser', ...(url ? { url } : {}), ...(title ? { title } : {}) };
 +	}
@@ -29873,7 +29981,8 @@ index 0000000..f33ff97
 +		@IExtensionService private readonly extensions: IExtensionService,
 +		@IContextKeyService private readonly contextKeys: IContextKeyService,
 +		@IDialogService private readonly dialogs: IDialogService,
-+		@INotificationService private readonly notifications: INotificationService
++		@INotificationService private readonly notifications: INotificationService,
++		@IConfigurationService private readonly configuration: IConfigurationService
 +	) {
 +		super();
 +		const projectContext = WorkingAreaProjectContext.bindTo(this.contextKeys);
@@ -30006,8 +30115,13 @@ index 0000000..f33ff97
 +		}
 +	}
 +
++	private getAtlasTrackerOrigin(): string | undefined {
++		const raw = this.configuration.getValue<unknown>('projectHub.trackerUrl');
++		return typeof raw === 'string' && raw.trim() ? raw.trim() : undefined;
++	}
++
 +	async promoteInput(input: EditorInput, source: IEditorGroup, direction: LayoutDirection = 'right', relativeTo?: string, dropTarget?: DropTarget): Promise<void> {
-+		const content = classifyPromotedEditorContent(input, this.getOwnRuntimeTarget());
++		const content = classifyPromotedEditorContent(input, this.getOwnRuntimeTarget(), this.getAtlasTrackerOrigin());
 +		await this.create(content, input, source, direction, relativeTo, dropTarget);
 +	}
 +
@@ -30034,7 +30148,7 @@ index 0000000..f33ff97
 +					return;
 +				}
 +			}
-+			const persistedUrl = sanitizePersistedBrowserUrl(url);
++			const persistedUrl = sanitizePersistedBrowserUrl(url, this.getAtlasTrackerOrigin());
 +			const title = sanitizeSurfaceTitle(options?.title);
 +			const content: TileContent = { kind: 'browser', ...(persistedUrl ? { url: persistedUrl } : {}), ...(title ? { title } : {}) };
 +			const id = generateUuid();
@@ -30095,16 +30209,17 @@ index 0000000..f33ff97
 +
 +	async create(content: TileContent, input?: EditorInput, source?: IEditorGroup, direction: LayoutDirection = 'right', relativeTo?: string, dropTarget?: DropTarget): Promise<void> {
 +		if (!this.client.snapshot?.tileId) { throw new Error('Open a project in the working area first'); }
-+		if ((content.kind === 'view' && this.views.getViewWithId(content.viewId)) || (input && !(input instanceof AbstractTextResourceEditorInput) && input.typeId !== 'workbench.editors.terminal' && input.typeId !== BrowserEditorInput.ID)) {
-+			const answer = await this.dialogs.confirm({ type: 'warning', message: 'Move this view to the working area?', detail: 'This existing view must be recreated in a movable container. Its extension may not restore unfinished forms or other transient UI state. Cancel keeps the view unchanged.', primaryButton: 'Recreate and Move' });
-+			if (!answer.confirmed) { return; }
-+		}
 +		if (content.kind === 'view') {
 +			await this.extensions.whenInstalledExtensionsRegistered();
 +			const original = this.descriptors.getViewContainerByViewId(content.viewId);
 +			if (original?.id.startsWith('workbench.workingArea.surface.')) { throw new Error('This view already has a working tile; move that tile instead'); }
 +			content = { ...content, originalContainerId: original?.id };
 +		}
++		if ((content.kind === 'view' && this.views.getViewWithId(content.viewId)) || (input && !(input instanceof AbstractTextResourceEditorInput) && input.typeId !== 'workbench.editors.terminal' && input.typeId !== BrowserEditorInput.ID)) {
++			const answer = await this.dialogs.confirm({ type: 'warning', message: 'Move this view to the working area?', detail: 'This existing view must be recreated in a movable container. Its extension may not restore unfinished forms or other transient UI state. Cancel keeps the view unchanged.', primaryButton: 'Recreate and Move' });
++			if (!answer.confirmed) { return; }
++		}
++		if (input?.isDisposed()) { throw new Error('The moved editor was closed before it could be moved'); }
 +		const id = generateUuid();
 +		if (input && source) { this.pendingInputs.set(id, { input, source }); }
 +		try { await this.client.command({ type: 'addSurface', tileId: id, content, direction, relativeTo, dropTarget }); }
@@ -30148,14 +30263,21 @@ index 0000000..f33ff97
 +				if (!part.activeGroup.contains(input, { strictEquals: true })) { throw new Error('The terminal did not transfer to its destination'); }
 +				this.pendingTerminals.delete(tile.id);
 +			} else if (pending) {
++				this.pendingInputs.delete(tile.id);
++				if (pending.input.isDisposed()) { throw new Error('The moved editor was closed before its working tile opened'); }
 +				const pane = pending.source.activeEditorPane;
 +				const viewState = pane instanceof ProjectAreaEditor ? pane.getChildViewState(pending.input) : pane?.getViewState();
-+				await part.activeGroup.openEditor(pending.input, { pinned: true, viewState });
-+				if (!part.activeGroup.contains(pending.input, { strictEquals: true })) { throw new Error('The live editor did not transfer to its destination'); }
 +				const area = pending.source.editors.find((editor): editor is ProjectAreaEditorInput => editor instanceof ProjectAreaEditorInput && editor.editors.includes(pending.input));
-+				if (area) { area.releaseMovedChild(pending.input, part.activeGroup.id); }
-+				else if (!pending.source.moveEditor(pending.input, part.activeGroup, { pinned: true })) { throw new Error('The source editor could not complete its transfer'); }
-+				this.pendingInputs.delete(tile.id);
++				if (area) {
++					await part.activeGroup.openEditor(pending.input, { pinned: true, viewState });
++					if (!part.activeGroup.contains(pending.input, { strictEquals: true })) { throw new Error('The live editor did not transfer to its destination'); }
++					area.releaseMovedChild(pending.input, part.activeGroup.id);
++				} else {
++					if (!pending.source.moveEditor(pending.input, part.activeGroup, { pinned: true })) {
++						throw new Error('The source editor could not complete its transfer');
++					}
++					if (!part.activeGroup.contains(pending.input, { strictEquals: true })) { throw new Error('The live editor did not transfer to its destination'); }
++				}
 +			} else if (!part.groups.some(group => group.editors.length) && (!this.restoring.has(tile.id) || tile.content.kind === 'view')) {
 +				switch (tile.content.kind) {
 +					case 'editors': {
@@ -30181,6 +30303,13 @@ index 0000000..f33ff97
 +				}
 +			}
 +			ipcRenderer.send('vscode:workingAreaSurfaceState', { tileId: tile.id, status: 'ready' });
++			if (tile.content.kind === 'browser') {
++				auxiliary.window.requestAnimationFrame(() => {
++					if (!lifetime.isDisposed) {
++						auxiliary.layout();
++					}
++				});
++			}
 +		} catch (error) {
 +			this.entries.delete(tile.id);
 +			lifetime.dispose();
@@ -31151,3 +31280,78 @@ index 0000000..66e2b62
 +	console.error(err);
 +	app.exit(1);
 +});
+diff --git a/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts b/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
+index d2c1b6186f0..aed42f3906a 100644
+--- a/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
++++ b/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
+@@ -23,7 +23,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
+ import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
+ import { getZoomFactor, onDidChangeZoomLevel } from '../../../../base/browser/browser.js';
+-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
++import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+ import { Emitter, Event } from '../../../../base/common/event.js';
+ import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+ import { IAction } from '../../../../base/common/actions.js';
+@@ -441,6 +441,7 @@ export class BrowserEditor extends EditorPane {
+ 
+ 	private readonly _inputDisposables = this._register(new DisposableStore());
+ 	private _currentPadding: { top: number; right: number; bottom: number; left: number } = { top: 0, right: 0, bottom: 0, left: 0 };
++	private _needsResizeRelayout = false;
+ 
+ 	override get input(): BrowserEditorInput | undefined { return super.input as BrowserEditorInput | undefined; }
+ 
+@@ -510,6 +511,20 @@ export class BrowserEditor extends EditorPane {
+ 		this._browserContainerWrapper = $('.browser-container-wrapper');
+ 		this._browserContainerWrapper.style.setProperty('--zoom-factor', String(getZoomFactor(this.window)));
+ 		root.appendChild(this._browserContainerWrapper);
++		if (typeof this.window.ResizeObserver === 'function') {
++			const observer = new this.window.ResizeObserver(entries => {
++				if (!this._needsResizeRelayout || !this._model) {
++					return;
++				}
++				const rect = entries[0]?.contentRect;
++				if (rect && rect.width > 0 && rect.height > 0) {
++					this._needsResizeRelayout = false;
++					this.layoutBrowserContainer();
++				}
++			});
++			observer.observe(this._browserContainerWrapper);
++			this._register(toDisposable(() => observer.disconnect()));
++		}
+ 
+ 		// Create browser container (stub element for positioning)
+ 		this._browserContainer = $('.browser-container');
+@@ -693,11 +708,15 @@ export class BrowserEditor extends EditorPane {
+ 		this._currentPadding = padding;
+ 
+ 		const wrapperRect = this._browserContainerWrapper.getBoundingClientRect();
+-		if ((wrapperRect.width === 0 || wrapperRect.height === 0) && retries > 0) {
+-			// Wrapper not measured yet; retry on the next frame.
+-			this.window.requestAnimationFrame(() => this.layoutBrowserContainer(retries - 1));
++		if (wrapperRect.width === 0 || wrapperRect.height === 0) {
++			this._needsResizeRelayout = true;
++			if (retries > 0) {
++				// Wrapper not measured yet; retry on the next frame.
++				this.window.requestAnimationFrame(() => this.layoutBrowserContainer(retries - 1));
++			}
+ 			return;
+ 		}
++		this._needsResizeRelayout = false;
+ 
+ 		// Chain compute callbacks in priority order over the area available
+ 		// after padding. layout.top/left are local to the available area; pane
+diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
+index 60454c9c20e..69cabf23bfe 100644
+--- a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
++++ b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
+@@ -181,6 +181,9 @@ export class WebviewEditor extends EditorPane {
+ 	}
+ 
+ 	private claimWebview(input: WebviewInput): void {
++		if (input.isDisposed()) {
++			return;
++		}
+ 		input.claim(this, this.window, this.scopedContextKeyService);
+ 
+ 		if (this._element) {
