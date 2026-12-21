@@ -5246,28 +5246,49 @@ index 0000000..cff1be4
 +}
 diff --git a/src/vs/platform/multiplexer/common/terminalAttention.ts b/src/vs/platform/multiplexer/common/terminalAttention.ts
 new file mode 100644
-index 0000000..07f31ea
+index 0000000..74c9744
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/terminalAttention.ts
-@@ -0,0 +1,264 @@
+@@ -0,0 +1,505 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
 + *--------------------------------------------------------------------------------------------*/
 +
 +export type AttentionLevel = 'input' | 'fail' | 'done' | 'stall' | 'work' | 'idle';
++export type AttentionDetail =
++	| 'approval'
++	| 'question'
++	| 'review'
++	| 'fail'
++	| 'limit'
++	| 'done'
++	| 'stall'
++	| 'work'
++	| 'waiting_bg'
++	| 'starting'
++	| 'aborted'
++	| 'idle'
++	| 'ended';
++export type AttentionFamily = 'input' | 'problem' | 'done' | 'stall' | 'work' | 'waiting' | 'quiet';
 +export type AgentProvider = 'agy' | 'omp' | 'claude' | 'codex' | 'unknown';
 +export type TerminalAttentionSurface = 'workingArea' | 'promotedTile' | 'standalone';
 +
 +export type OscAgentBinding =
 +	| { readonly kind: 'attach'; readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean }
++	| { readonly kind: 'exit'; readonly sessionId: string; readonly agent: AgentProvider }
 +	| { readonly kind: 'detach' };
 +
 +export interface SessionAttentionItem {
 +	readonly session_id: string;
 +	readonly agent: AgentProvider;
 +	readonly attention: AttentionLevel;
++	readonly detail_state: AttentionDetail;
 +	readonly raw_state: string;
++	readonly stop_outcome: string;
++	readonly attended_at: number;
++	readonly attention_since: number;
++	readonly wait_summary: string;
 +	readonly needs: boolean;
 +	readonly unread: number;
 +	readonly open_ask: boolean;
@@ -5291,6 +5312,8 @@ index 0000000..07f31ea
 +	readonly agent: AgentProvider;
 +	readonly writable: boolean;
 +	readonly focused: boolean;
++	readonly inputSilenced?: boolean;
++	readonly exited?: boolean;
 +	readonly lastActiveAt: number;
 +	readonly surface: TerminalAttentionSurface;
 +	readonly tileId?: string;
@@ -5298,7 +5321,11 @@ index 0000000..07f31ea
 +
 +export interface TileAttentionSummary {
 +	readonly highest: AttentionLevel;
++	readonly highestDetail: AttentionDetail;
++	readonly hasUnseenInput: boolean;
 +	readonly counts: Readonly<Record<AttentionLevel, number>>;
++	readonly detailCounts: Readonly<Record<AttentionDetail, number>>;
++	readonly waitSummary?: string;
 +	readonly targetSessionId?: string;
 +	readonly targetTerminalId?: string;
 +	readonly totalAgents: number;
@@ -5314,6 +5341,10 @@ index 0000000..07f31ea
 +const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 +const VALID_PROVIDERS: ReadonlySet<string> = new Set(['agy', 'omp', 'claude', 'codex']);
 +const VALID_LEVELS: ReadonlySet<string> = new Set(['input', 'fail', 'done', 'stall', 'work', 'idle']);
++const VALID_DETAILS: ReadonlySet<string> = new Set([
++	'approval', 'question', 'review', 'fail', 'limit', 'done', 'stall',
++	'work', 'waiting_bg', 'starting', 'aborted', 'idle', 'ended',
++]);
 +
 +const PRIORITY: Readonly<Record<AttentionLevel, number>> = {
 +	input: 5,
@@ -5324,8 +5355,115 @@ index 0000000..07f31ea
 +	idle: 0,
 +};
 +
++const DETAIL_PRIORITY: Readonly<Record<AttentionDetail, number>> = {
++	approval: 12,
++	question: 11,
++	review: 10,
++	fail: 9,
++	limit: 8,
++	done: 7,
++	stall: 6,
++	work: 5,
++	waiting_bg: 4,
++	starting: 3,
++	aborted: 2,
++	idle: 1,
++	ended: 0,
++};
++
 +export function attentionPriority(level: AttentionLevel): number {
 +	return PRIORITY[level] ?? 0;
++}
++
++export function detailPriority(detail: AttentionDetail): number {
++	return DETAIL_PRIORITY[detail] ?? 0;
++}
++
++export function detailToFamily(detail: AttentionDetail): AttentionFamily {
++	switch (detail) {
++		case 'approval':
++		case 'question':
++		case 'review':
++			return 'input';
++		case 'fail':
++		case 'limit':
++			return 'problem';
++		case 'done':
++			return 'done';
++		case 'stall':
++			return 'stall';
++		case 'waiting_bg':
++			return 'waiting';
++		case 'work':
++		case 'starting':
++			return 'work';
++		default:
++			return 'quiet';
++	}
++}
++
++export function detailToLegacyAttention(detail: AttentionDetail): AttentionLevel {
++	switch (detail) {
++		case 'approval':
++		case 'question':
++		case 'review':
++			return 'input';
++		case 'fail':
++		case 'limit':
++			return 'fail';
++		case 'done':
++			return 'done';
++		case 'stall':
++			return 'stall';
++		case 'work':
++		case 'waiting_bg':
++		case 'starting':
++			return 'work';
++		default:
++			return 'idle';
++	}
++}
++
++export function detailGlyph(detail: AttentionDetail): string {
++	switch (detail) {
++		case 'approval': return '!';
++		case 'question': return '?';
++		case 'review': return '◎';
++		case 'fail': return '✗';
++		case 'limit': return '⊘';
++		case 'done': return '✓';
++		case 'stall': return '⏳';
++		case 'waiting_bg': return '◷';
++		case 'aborted': return '■';
++		case 'ended': return '⏹';
++		default: return '';
++	}
++}
++
++export function detailLabel(detail: AttentionDetail): string {
++	switch (detail) {
++		case 'approval': return 'Approval';
++		case 'question': return 'Question';
++		case 'review': return 'Review';
++		case 'fail': return 'Failed';
++		case 'limit': return 'Limit';
++		case 'done': return 'Completed';
++		case 'stall': return 'Stalled';
++		case 'work': return 'Working';
++		case 'waiting_bg': return 'Waiting';
++		case 'starting': return 'Starting';
++		case 'aborted': return 'Aborted';
++		case 'ended': return 'Ended';
++		default: return 'Idle';
++	}
++}
++
++export function isClearableOutcome(detail: AttentionDetail): boolean {
++	return detail === 'done' || detail === 'fail' || detail === 'limit';
++}
++
++export function isNeedsInputDetail(detail: AttentionDetail): boolean {
++	return detail === 'approval' || detail === 'question' || detail === 'review';
 +}
 +
 +export function highestAttention(levels: Iterable<AttentionLevel>): AttentionLevel {
@@ -5341,11 +5479,34 @@ index 0000000..07f31ea
 +	return best;
 +}
 +
++export function highestDetailState(details: Iterable<AttentionDetail>): AttentionDetail {
++	let best: AttentionDetail = 'idle';
++	let bestScore = -1;
++	for (const detail of details) {
++		const score = detailPriority(detail);
++		if (score > bestScore) {
++			best = detail;
++			bestScore = score;
++		}
++	}
++	return bestScore < 0 ? 'idle' : best;
++}
++
 +export function normalizeAttentionLevel(value: unknown): AttentionLevel {
 +	if (typeof value === 'string' && VALID_LEVELS.has(value)) {
 +		return value as AttentionLevel;
 +	}
 +	return 'idle';
++}
++
++export function normalizeAttentionDetail(value: unknown, fallbackAttention: AttentionLevel = 'idle', rawState = ''): AttentionDetail {
++	if (typeof value === 'string' && VALID_DETAILS.has(value)) {
++		return value as AttentionDetail;
++	}
++	if (fallbackAttention === 'input') { return 'question'; }
++	if (fallbackAttention === 'work' && rawState === 'background') { return 'waiting_bg'; }
++	if (fallbackAttention === 'idle' && rawState === 'ended') { return 'ended'; }
++	return fallbackAttention;
 +}
 +
 +export function normalizeAgentProvider(value: unknown): AgentProvider {
@@ -5367,6 +5528,7 @@ index 0000000..07f31ea
 +/**
 + * Strictly validate private OSC 6337 payloads emitted by `agy` / `omp` clients:
 + * - Attach: `session=<uuid>;agent=<agy|omp>;state=attach;writable=<0|1>`
++ * - Exit:   `session=<uuid>;agent=<agy|omp>;state=exit`
 + * - Detach: `session=;state=detach`
 + */
 +export function parseAgentOscPayload(raw: string): OscAgentBinding | undefined {
@@ -5390,7 +5552,7 @@ index 0000000..07f31ea
 +	if (state === 'detach') {
 +		return rawSession === '' ? { kind: 'detach' } : undefined;
 +	}
-+	if (state !== 'attach') {
++	if (state !== 'attach' && state !== 'exit') {
 +		return undefined;
 +	}
 +	const sessionId = parseUuid(rawSession);
@@ -5401,6 +5563,9 @@ index 0000000..07f31ea
 +	if (agent !== 'agy' && agent !== 'omp') {
 +		return undefined;
 +	}
++	if (state === 'exit') {
++		return { kind: 'exit', sessionId, agent };
++	}
 +	const writableRaw = fields.get('writable');
 +	const writable = writableRaw === undefined ? true : writableRaw === '1' || writableRaw === 'true';
 +	return { kind: 'attach', sessionId, agent, writable };
@@ -5410,27 +5575,66 @@ index 0000000..07f31ea
 +	return { input: 0, fail: 0, done: 0, stall: 0, work: 0, idle: 0 };
 +}
 +
++export function emptyDetailCounts(): Record<AttentionDetail, number> {
++	return {
++		approval: 0, question: 0, review: 0,
++		fail: 0, limit: 0, done: 0, stall: 0,
++		work: 0, waiting_bg: 0, starting: 0,
++		aborted: 0, idle: 0, ended: 0,
++	};
++}
++
 +export function summarizeTileAttention(
-+	items: readonly { readonly attention: AttentionLevel; readonly sessionId?: string; readonly terminalId?: string }[]
++	items: readonly {
++		readonly attention: AttentionLevel;
++		readonly detail?: AttentionDetail;
++		readonly pulseSilenced?: boolean;
++		readonly waitSummary?: string;
++		readonly sessionId?: string;
++		readonly terminalId?: string;
++	}[]
 +): TileAttentionSummary {
 +	const counts = emptyCounts();
++	const detailCounts = emptyDetailCounts();
 +	let highest: AttentionLevel = 'idle';
++	let highestDetail: AttentionDetail = 'idle';
 +	let bestScore = -1;
++	let hasUnseenInput = false;
++	let waitSummary: string | undefined;
 +	let targetSessionId: string | undefined;
 +	let targetTerminalId: string | undefined;
 +	for (const item of items) {
-+		counts[item.attention] = (counts[item.attention] ?? 0) + 1;
-+		const score = attentionPriority(item.attention);
++		const detail = item.detail ?? normalizeAttentionDetail(undefined, item.attention);
++		const level = detailToLegacyAttention(detail);
++		counts[level] = (counts[level] ?? 0) + 1;
++		detailCounts[detail] = (detailCounts[detail] ?? 0) + 1;
++		const isInput = isNeedsInputDetail(detail);
++		if (isInput && !item.pulseSilenced) {
++			hasUnseenInput = true;
++		}
++		if (!waitSummary && detail === 'waiting_bg' && item.waitSummary) {
++			waitSummary = item.waitSummary;
++		}
++		// Unseen pulsing Needs Input takes target/display priority over calmed Needs Input.
++		const score = isInput && !item.pulseSilenced ? detailPriority(detail) + 20 : detailPriority(detail);
 +		if (score > bestScore) {
 +			bestScore = score;
-+			highest = item.attention;
++			highest = level;
++			highestDetail = detail;
++			if (item.waitSummary) {
++				waitSummary = item.waitSummary;
++			}
 +			targetSessionId = item.sessionId;
 +			targetTerminalId = item.terminalId;
 +		}
 +	}
 +	return {
 +		highest,
++		highestDetail,
++		hasUnseenInput,
 +		counts,
++		detailCounts,
++		waitSummary,
 +		targetSessionId,
 +		targetTerminalId,
 +		totalAgents: items.length,
@@ -5456,14 +5660,15 @@ index 0000000..07f31ea
 +
 +/**
 + * Resolve effective attention for a terminal instance using OSC binding first,
-+ * falling back to `VSCODIUM_TERMINAL_ID`, and honoring local Smart Split dwell-ack
-+ * suppression for `done` / `fail` until a newer `updated_at` or `work`/`input` arrives.
++ * falling back to `VSCODIUM_TERMINAL_ID`, honoring local/server attendance watermarks
++ * for `done` / `fail` / `limit`, and preserving sticky `ended` after clean CLI exit.
 + */
 +export function resolveTerminalAttention(
 +	terminalId: string,
 +	boundSessionId: string | undefined,
 +	sessions: Readonly<Record<string, SessionAttentionItem>>,
-+	localAckUpdatedAt: number | undefined
++	localAckAt: number | undefined,
++	exitedFallback?: { readonly sessionId: string; readonly agent: AgentProvider }
 +): SessionAttentionItem | undefined {
 +	let item: SessionAttentionItem | undefined;
 +	if (boundSessionId) {
@@ -5479,13 +5684,39 @@ index 0000000..07f31ea
 +			}
 +		}
 +	}
-+	if (!item) { return undefined; }
-+	if (
-+		localAckUpdatedAt !== undefined
-+		&& (item.attention === 'done' || item.attention === 'fail')
-+		&& item.updated_at <= localAckUpdatedAt
-+	) {
-+		return { ...item, attention: 'idle', unread: 0 };
++	if (!item) {
++		if (exitedFallback) {
++			return {
++				session_id: exitedFallback.sessionId,
++				agent: exitedFallback.agent,
++				attention: 'idle',
++				detail_state: 'ended',
++				raw_state: 'ended',
++				stop_outcome: '',
++				attended_at: 0,
++				attention_since: 0,
++				wait_summary: '',
++				needs: false,
++				unread: 0,
++				open_ask: false,
++				thread_key: `session:${exitedFallback.sessionId}`,
++				latest_kind: '',
++				summary: 'CLI exited cleanly',
++				machine: '',
++				slug: '',
++				terminal_id: terminalId,
++				updated_at: 0,
++			};
++		}
++		return undefined;
++	}
++	const stopRef = item.attention_since > 0 ? item.attention_since : item.updated_at;
++	const ackWater = Math.max(localAckAt ?? 0, item.attended_at || 0);
++	if (isClearableOutcome(item.detail_state) && ackWater > 0 && stopRef > 0 && stopRef <= ackWater) {
++		return { ...item, attention: 'idle', detail_state: 'idle', unread: 0, attended_at: ackWater };
++	}
++	if (exitedFallback && item.detail_state === 'idle' && item.raw_state === 'ended') {
++		return { ...item, detail_state: 'ended' };
 +	}
 +	return item;
 +}
@@ -5497,13 +5728,23 @@ index 0000000..07f31ea
 +	if (!sessionId) { return undefined; }
 +	const cleanText = (v: unknown, max: number) =>
 +		typeof v === 'string' ? v.replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, max) : '';
++	const cleanInt = (v: unknown) =>
++		typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.floor(v)) : 0;
++	const attention = normalizeAttentionLevel(obj['attention']);
++	const rawState = cleanText(obj['raw_state'], 32) || 'idle';
++	const detailState = normalizeAttentionDetail(obj['detail_state'], attention, rawState);
 +	return {
 +		session_id: sessionId,
 +		agent: normalizeAgentProvider(obj['agent']),
-+		attention: normalizeAttentionLevel(obj['attention']),
-+		raw_state: cleanText(obj['raw_state'], 32) || 'idle',
-+		needs: obj['needs'] === true,
-+		unread: typeof obj['unread'] === 'number' && Number.isFinite(obj['unread']) ? Math.max(0, Math.floor(obj['unread'])) : 0,
++		attention: detailToLegacyAttention(detailState),
++		detail_state: detailState,
++		raw_state: rawState,
++		stop_outcome: cleanText(obj['stop_outcome'], 32),
++		attended_at: cleanInt(obj['attended_at']),
++		attention_since: cleanInt(obj['attention_since']),
++		wait_summary: cleanText(obj['wait_summary'], 240),
++		needs: obj['needs'] === true || isNeedsInputDetail(detailState),
++		unread: cleanInt(obj['unread']),
 +		open_ask: obj['open_ask'] === true,
 +		thread_key: cleanText(obj['thread_key'], 128) || `session:${sessionId}`,
 +		latest_kind: cleanText(obj['latest_kind'], 64),
@@ -5511,7 +5752,7 @@ index 0000000..07f31ea
 +		machine: cleanText(obj['machine'], 128),
 +		slug: cleanText(obj['slug'], 128),
 +		terminal_id: parseUuid(obj['terminal_id']) ?? '',
-+		updated_at: typeof obj['updated_at'] === 'number' && Number.isFinite(obj['updated_at']) ? Math.floor(obj['updated_at']) : 0,
++		updated_at: cleanInt(obj['updated_at']),
 +	};
 +}
 diff --git a/src/vs/platform/multiplexer/common/workingAreaLaunch.ts b/src/vs/platform/multiplexer/common/workingAreaLaunch.ts
@@ -6022,10 +6263,10 @@ index 0000000..018479b
 +export function getHostedSurface(contents: WebContents): HostedSurface | undefined { return hosted.get(contents); }
 diff --git a/src/vs/platform/multiplexer/electron-main/hubNotifierBridgeClient.ts b/src/vs/platform/multiplexer/electron-main/hubNotifierBridgeClient.ts
 new file mode 100644
-index 0000000..1111111
+index 0000000..daffdf9
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/hubNotifierBridgeClient.ts
-@@ -0,0 +1,615 @@
+@@ -0,0 +1,621 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6045,6 +6286,7 @@ index 0000000..1111111
 +	parseUuid,
 +	sanitizeSessionAttentionItem,
 +	selectBestBinding,
++	type AttentionDetail,
 +	type AttentionLevel,
 +	type AttentionSnapshotPayload,
 +	type SessionAttentionItem,
@@ -6409,9 +6651,13 @@ index 0000000..1111111
 +		return best?.entry;
 +	}
 +
-+	sendTerminalAttended(sessionId: string, trigger: 'dwell' | 'input', observedState: AttentionLevel): void {
++	sendTerminalAttended(
++		sessionId: string,
++		trigger: 'dwell' | 'input' | 'focus',
++		observedState: AttentionDetail | AttentionLevel
++	): void {
 +		const sid = parseUuid(sessionId);
-+		if (!sid || !this.connected || !this.socket || this.socket.readyState !== WebSocket.OPEN) {
++		if (!sid || !this.connected || !this.socket || this.socket.readyState !== LoopbackWebSocket.OPEN) {
 +			return;
 +		}
 +		this.safeSend({
@@ -6419,11 +6665,12 @@ index 0000000..1111111
 +			session_id: sid,
 +			trigger,
 +			observed_state: observedState,
++			detail_state: observedState,
 +		});
 +	}
 +
 +	sendFocusAck(requestId: string, ok: boolean, reason = ''): void {
-+		if (!this.socket || this.socket.readyState !== WebSocket.OPEN) { return; }
++		if (!this.socket || this.socket.readyState !== LoopbackWebSocket.OPEN) { return; }
 +		this.safeSend({
 +			t: 'focus_ack',
 +			request_id: requestId,
@@ -6782,10 +7029,10 @@ index 0000000..0f1da85
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
-index 00000000000..c4ff2d8e6cc
+index 0000000..77ef09f
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,1536 @@
+@@ -0,0 +1,1568 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6816,9 +7063,11 @@ index 00000000000..c4ff2d8e6cc
 +import { MultiplexerMachineMetadataStore } from './multiplexerMachineMetadataStore.js';
 +import { HubNotifierBridgeClient } from './hubNotifierBridgeClient.js';
 +import {
++	isClearableOutcome,
 +	parseUuid,
 +	resolveTerminalAttention,
 +	summarizeTileAttention,
++	type AttentionDetail,
 +	type AttentionLevel,
 +	type TerminalAttentionSnapshot,
 +	type TerminalBindingReport,
@@ -6928,7 +7177,8 @@ index 00000000000..c4ff2d8e6cc
 +		this._register(this.hubBridge.onDidChangeSnapshot(payload => {
 +			for (const [sid, ackAt] of [...this.localAckBySession.entries()]) {
 +				const live = payload.sessions[sid];
-+				if (!live || live.attention === 'work' || live.attention === 'input' || live.attention === 'stall' || live.updated_at > ackAt) {
++				const ref = live ? (live.attention_since > 0 ? live.attention_since : live.updated_at) : 0;
++				if (!live || live.attention === 'work' || live.attention === 'input' || live.attention === 'stall' || ref > ackAt) {
 +					this.localAckBySession.delete(sid);
 +				}
 +			}
@@ -6967,13 +7217,14 @@ index 00000000000..c4ff2d8e6cc
 +			if (!payload || typeof payload !== 'object') { return; }
 +			const obj = payload as { sessionId?: unknown; trigger?: unknown; observedState?: unknown };
 +			const sid = parseUuid(obj.sessionId);
-+			const trigger = obj.trigger === 'input' ? 'input' : 'dwell';
-+			const observed = typeof obj.observedState === 'string' ? (obj.observedState as AttentionLevel) : 'done';
++			const trigger: 'dwell' | 'input' | 'focus' = obj.trigger === 'input' ? 'input' : obj.trigger === 'focus' ? 'focus' : 'dwell';
++			const observed = typeof obj.observedState === 'string' ? (obj.observedState as AttentionDetail | AttentionLevel) : 'done';
 +			if (sid) {
-+				if (observed === 'done' || observed === 'fail') {
++				if (trigger !== 'focus' && (observed === 'done' || observed === 'fail' || observed === 'limit')) {
 +					const live = this.hubBridge.getSnapshot().sessions[sid];
 +					const prev = this.localAckBySession.get(sid) ?? 0;
-+					const watermark = Math.max(prev, live?.updated_at ?? Math.floor(Date.now() / 1000));
++					const ref = live ? Math.max(live.attention_since, live.updated_at) : 0;
++					const watermark = Math.max(prev, ref, Math.floor(Date.now() / 1000));
 +					this.localAckBySession.set(sid, watermark);
 +					for (const activeSession of this.sessions.values()) {
 +						this.broadcast(activeSession);
@@ -8281,18 +8532,46 @@ index 00000000000..c4ff2d8e6cc
 +		for (const tile of session.shell.layoutState?.tiles ?? []) {
 +			const tileBindings = allBindings.filter(e => (e.binding.tileId ?? e.tileId) === tile.id);
 +			if (!tileBindings.length) { continue; }
-+			const items: { attention: AttentionLevel; sessionId?: string; terminalId?: string }[] = [];
++			const items: {
++				attention: AttentionLevel;
++				detail?: AttentionDetail;
++				pulseSilenced?: boolean;
++				waitSummary?: string;
++				sessionId?: string;
++				terminalId?: string;
++			}[] = [];
 +			for (const b of tileBindings) {
 +				const initialAck = this.localAckBySession.get(b.binding.sessionId);
-+				let resolved = resolveTerminalAttention(b.binding.terminalId, b.binding.sessionId, bridgeSnap.sessions, initialAck);
++				const exitedFallback = b.binding.exited
++					? { sessionId: b.binding.sessionId, agent: b.binding.agent }
++					: undefined;
++				let resolved = resolveTerminalAttention(b.binding.terminalId, b.binding.sessionId, bridgeSnap.sessions, initialAck, exitedFallback);
 +				if (resolved && initialAck === undefined) {
 +					const fallbackAck = this.localAckBySession.get(resolved.session_id);
 +					if (fallbackAck !== undefined) {
-+						resolved = resolveTerminalAttention(b.binding.terminalId, resolved.session_id, bridgeSnap.sessions, fallbackAck);
++						resolved = resolveTerminalAttention(b.binding.terminalId, resolved.session_id, bridgeSnap.sessions, fallbackAck, exitedFallback);
++					}
++				}
++				const detail: AttentionDetail = resolved?.detail_state ?? (b.binding.exited ? 'ended' : 'idle');
++				if (isClearableOutcome(detail) && resolved) {
++					const ref = resolved.attention_since > 0 ? resolved.attention_since : resolved.updated_at;
++					const ack = this.localAckBySession.get(resolved.session_id) ?? 0;
++					if (ack > 0 && ref <= ack) {
++						items.push({
++							attention: 'idle',
++							detail: 'idle',
++							pulseSilenced: false,
++							sessionId: resolved.session_id,
++							terminalId: b.binding.terminalId,
++						});
++						continue;
 +					}
 +				}
 +				items.push({
 +					attention: resolved?.attention ?? 'idle',
++					detail,
++					pulseSilenced: b.binding.inputSilenced === true,
++					waitSummary: resolved?.wait_summary || undefined,
 +					sessionId: resolved?.session_id ?? b.binding.sessionId,
 +					terminalId: b.binding.terminalId,
 +				});
@@ -11595,10 +11874,10 @@ index 0000000..34b594c
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/terminalAttention.test.ts b/src/vs/platform/multiplexer/test/common/terminalAttention.test.ts
 new file mode 100644
-index 0000000..dace3d8
+index 0000000..3961e71
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/common/terminalAttention.test.ts
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,171 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -11606,7 +11885,9 @@ index 0000000..dace3d8
 +
 +import assert from 'assert';
 +import {
++	detailToFamily,
 +	highestAttention,
++	highestDetailState,
 +	parseAgentOscPayload,
 +	resolveTerminalAttention,
 +	selectBestBinding,
@@ -11617,9 +11898,35 @@ index 0000000..dace3d8
 +suite('TerminalAttention common model & OSC 6337 parser', () => {
 +	const sid1 = '11111111-1111-4111-8111-111111111111';
 +	const sid2 = '22222222-2222-4222-8222-222222222222';
++	const sid3 = '33333333-3333-4333-8333-333333333333';
 +	const tid1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 +
-+	test('parseAgentOscPayload accepts valid attach and detach payloads', () => {
++	function makeSession(overrides: Partial<SessionAttentionItem>): SessionAttentionItem {
++		return {
++			session_id: sid1,
++			agent: 'agy',
++			attention: 'done',
++			detail_state: 'done',
++			raw_state: 'completed',
++			stop_outcome: 'done',
++			attended_at: 0,
++			attention_since: 1000,
++			wait_summary: '',
++			needs: false,
++			unread: 1,
++			open_ask: false,
++			thread_key: `session:${sid1}`,
++			latest_kind: 'session_complete',
++			summary: 'Tests green',
++			machine: 'itcupsws',
++			slug: 'vscodium',
++			terminal_id: tid1,
++			updated_at: 1000,
++			...overrides,
++		};
++	}
++
++	test('parseAgentOscPayload accepts valid attach, exit, and detach payloads', () => {
 +		assert.deepStrictEqual(
 +			parseAgentOscPayload(`session=${sid1.toUpperCase()};agent=agy;state=attach;writable=1`),
 +			{ kind: 'attach', sessionId: sid1, agent: 'agy', writable: true }
@@ -11627,6 +11934,10 @@ index 0000000..dace3d8
 +		assert.deepStrictEqual(
 +			parseAgentOscPayload(`session=${sid2};agent=omp;state=attach;writable=0`),
 +			{ kind: 'attach', sessionId: sid2, agent: 'omp', writable: false }
++		);
++		assert.deepStrictEqual(
++			parseAgentOscPayload(`session=${sid2};agent=omp;state=exit`),
++			{ kind: 'exit', sessionId: sid2, agent: 'omp' }
 +		);
 +		assert.deepStrictEqual(
 +			parseAgentOscPayload('session=;state=detach'),
@@ -11640,26 +11951,47 @@ index 0000000..dace3d8
 +		assert.strictEqual(parseAgentOscPayload(`session=${sid1};agent=claude;state=attach`), undefined);
 +		assert.strictEqual(parseAgentOscPayload(`session=${sid1};agent=agy;state=attach\x07`), undefined);
 +		assert.strictEqual(parseAgentOscPayload(`session=${sid1};state=detach`), undefined);
++		assert.strictEqual(parseAgentOscPayload(`session=;agent=omp;state=exit`), undefined);
 +		assert.strictEqual(parseAgentOscPayload('a'.repeat(600)), undefined);
 +	});
 +
-+	test('priority ordering and tile summarization pick highest severity and target', () => {
++	test('13-state priority ordering, family mapping, and tile summarization track unseen vs calmed input', () => {
 +		assert.strictEqual(highestAttention(['work', 'done', 'stall']), 'done');
 +		assert.strictEqual(highestAttention(['done', 'fail', 'input']), 'input');
 +		assert.strictEqual(highestAttention([]), 'idle');
 +
-+		const summary = summarizeTileAttention([
-+			{ attention: 'work', sessionId: sid1, terminalId: 't1' },
-+			{ attention: 'fail', sessionId: sid2, terminalId: 't2' },
-+			{ attention: 'done', sessionId: '33333333-3333-4333-8333-333333333333', terminalId: 't3' },
++		assert.strictEqual(highestDetailState(['ended', 'idle', 'aborted', 'starting', 'waiting_bg']), 'waiting_bg');
++		assert.strictEqual(highestDetailState(['waiting_bg', 'work', 'stall', 'done', 'limit']), 'limit');
++		assert.strictEqual(highestDetailState(['limit', 'fail', 'review', 'question', 'approval']), 'approval');
++		assert.strictEqual(detailToFamily('waiting_bg'), 'waiting');
++		assert.strictEqual(detailToFamily('limit'), 'problem');
++		assert.strictEqual(detailToFamily('aborted'), 'quiet');
++
++		// 1 calmed approval + 1 unseen question -> hasUnseenInput is true and target picks the unseen question
++		const mixedInput = summarizeTileAttention([
++			{ attention: 'input', detail: 'approval', pulseSilenced: true, sessionId: sid1, terminalId: 't1' },
++			{ attention: 'input', detail: 'question', pulseSilenced: false, sessionId: sid2, terminalId: 't2' },
 +		]);
-+		assert.strictEqual(summary.highest, 'fail');
-+		assert.strictEqual(summary.targetSessionId, sid2);
-+		assert.strictEqual(summary.targetTerminalId, 't2');
-+		assert.strictEqual(summary.counts.fail, 1);
-+		assert.strictEqual(summary.counts.work, 1);
-+		assert.strictEqual(summary.counts.done, 1);
-+		assert.strictEqual(summary.totalAgents, 3);
++		assert.strictEqual(mixedInput.highest, 'input');
++		assert.strictEqual(mixedInput.highestDetail, 'question');
++		assert.strictEqual(mixedInput.hasUnseenInput, true);
++		assert.strictEqual(mixedInput.targetSessionId, sid2);
++
++		// Once all input terminals are silenced -> hasUnseenInput flips false
++		const allCalmed = summarizeTileAttention([
++			{ attention: 'input', detail: 'approval', pulseSilenced: true, sessionId: sid1, terminalId: 't1' },
++			{ attention: 'input', detail: 'question', pulseSilenced: true, sessionId: sid2, terminalId: 't2' },
++		]);
++		assert.strictEqual(allCalmed.highestDetail, 'approval');
++		assert.strictEqual(allCalmed.hasUnseenInput, false);
++
++		// Waiting summary propagates
++		const waitingTile = summarizeTileAttention([
++			{ attention: 'work', detail: 'waiting_bg', waitSummary: '1 subagent · 1 cmd', sessionId: sid3, terminalId: 't3' },
++		]);
++		assert.strictEqual(waitingTile.highestDetail, 'waiting_bg');
++		assert.strictEqual(waitingTile.detailCounts.waiting_bg, 1);
++		assert.strictEqual(waitingTile.waitSummary, '1 subagent · 1 cmd');
 +	});
 +
 +	test('selectBestBinding prefers writable over newer read-only', () => {
@@ -11670,52 +12002,51 @@ index 0000000..dace3d8
 +		assert.strictEqual(picked?.id, 'rw');
 +	});
 +
-+	test('resolveTerminalAttention uses OSC first, falls back to terminal_id, and honors Smart Split dwell ack', () => {
-+		const itemDone: SessionAttentionItem = {
-+			session_id: sid1,
-+			agent: 'agy',
-+			attention: 'done',
-+			raw_state: 'idle',
-+			needs: false,
-+			unread: 1,
-+			open_ask: false,
-+			thread_key: `session:${sid1}`,
-+			latest_kind: 'session_complete',
-+			summary: 'Tests green',
-+			machine: 'itcupsws',
-+			slug: 'vscodium',
-+			terminal_id: tid1,
-+			updated_at: 1000,
-+		};
-+		const itemInput: SessionAttentionItem = {
-+			...itemDone,
++	test('resolveTerminalAttention handles fallback, done/fail/limit ack, aborted/ended preservation, and exited fallback', () => {
++		const itemDone = makeSession({ session_id: sid1, detail_state: 'done', attention: 'done', attention_since: 1000, updated_at: 1000 });
++		const itemLimit = makeSession({ session_id: sid3, detail_state: 'limit', attention: 'fail', raw_state: 'limit', stop_outcome: 'limit', attention_since: 1010, updated_at: 1010, terminal_id: '' });
++		const itemInput = makeSession({
 +			session_id: sid2,
 +			attention: 'input',
++			detail_state: 'question',
 +			raw_state: 'waiting',
++			stop_outcome: '',
 +			needs: true,
 +			open_ask: true,
 +			terminal_id: '',
++			attention_since: 1005,
 +			updated_at: 1005,
-+		};
-+		const map = { [sid1]: itemDone, [sid2]: itemInput };
++		});
++		const map = { [sid1]: itemDone, [sid2]: itemInput, [sid3]: itemLimit };
 +
 +		// Fallback by VSCODIUM_TERMINAL_ID when OSC hasn't bound yet
 +		const viaFallback = resolveTerminalAttention(tid1, undefined, map, undefined);
 +		assert.strictEqual(viaFallback?.session_id, sid1);
-+		assert.strictEqual(viaFallback?.attention, 'done');
++		assert.strictEqual(viaFallback?.detail_state, 'done');
 +
-+		// Local dwell ack clears done -> idle until a newer updated_at arrives
-+		const acked = resolveTerminalAttention(tid1, sid1, map, 1000);
-+		assert.strictEqual(acked?.attention, 'idle');
-+		assert.strictEqual(acked?.unread, 0);
++		// Local dwell ack clears done -> idle and limit -> idle until a newer attention_since arrives
++		const ackedDone = resolveTerminalAttention(tid1, sid1, map, 1000);
++		assert.strictEqual(ackedDone?.detail_state, 'idle');
++		assert.strictEqual(ackedDone?.attention, 'idle');
++		const ackedLimit = resolveTerminalAttention(tid1, sid3, map, 1010);
++		assert.strictEqual(ackedLimit?.detail_state, 'idle');
 +
 +		// Newer event overrides previous local ack
-+		const newerMap = { [sid1]: { ...itemDone, updated_at: 1020 } };
-+		assert.strictEqual(resolveTerminalAttention(tid1, sid1, newerMap, 1000)?.attention, 'done');
++		const newerMap = { [sid1]: { ...itemDone, attention_since: 1020, updated_at: 1020 } };
++		assert.strictEqual(resolveTerminalAttention(tid1, sid1, newerMap, 1000)?.detail_state, 'done');
 +
 +		// Needs input is NEVER suppressed by local dwell ack
 +		const stillInput = resolveTerminalAttention(tid1, sid2, map, 9999);
-+		assert.strictEqual(stillInput?.attention, 'input');
++		assert.strictEqual(stillInput?.detail_state, 'question');
++
++		// Aborted is NOT cleared by dwell ack (only keypress in TerminalAttentionService)
++		const abortedMap = { [sid1]: makeSession({ session_id: sid1, detail_state: 'aborted', attention: 'idle', raw_state: 'aborted', stop_outcome: 'aborted' }) };
++		assert.strictEqual(resolveTerminalAttention(tid1, sid1, abortedMap, 9999)?.detail_state, 'aborted');
++
++		// Clean CLI exit renders sticky ended even when removed from active server snapshot
++		const exited = resolveTerminalAttention(tid1, sid1, {}, undefined, { sessionId: sid1, agent: 'omp' });
++		assert.strictEqual(exited?.detail_state, 'ended');
++		assert.strictEqual(exited?.agent, 'omp');
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/tileBackupRecovery.test.ts b/src/vs/platform/multiplexer/test/common/tileBackupRecovery.test.ts
@@ -12126,10 +12457,10 @@ index 0000000..ba196b8
 +}
 diff --git a/src/vs/platform/multiplexer/test/electron-main/hubNotifierBridgeClient.test.ts b/src/vs/platform/multiplexer/test/electron-main/hubNotifierBridgeClient.test.ts
 new file mode 100644
-index 0000000..fc23917
+index 0000000..5be475e
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/hubNotifierBridgeClient.test.ts
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,126 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12185,7 +12516,12 @@ index 0000000..fc23917
 +								session_id: sid,
 +								agent: 'agy',
 +								attention: 'input',
++								detail_state: 'question',
 +								raw_state: 'waiting',
++								stop_outcome: '',
++								attended_at: 0,
++								attention_since: 995,
++								wait_summary: '',
 +								needs: true,
 +								unread: 1,
 +								open_ask: true,
@@ -12220,6 +12556,8 @@ index 0000000..fc23917
 +			assert.strictEqual(focused.sessionId, sid);
 +			assert.strictEqual(client.isConnected, true);
 +			assert.strictEqual(client.getSnapshot().sessions[sid]?.attention, 'input');
++			assert.strictEqual(client.getSnapshot().sessions[sid]?.detail_state, 'question');
++			assert.strictEqual(client.getSnapshot().sessions[sid]?.attention_since, 995);
 +
 +			client.updateWindowBindings(7, 'tile-1', [{
 +				terminalId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
@@ -12227,18 +12565,21 @@ index 0000000..fc23917
 +				agent: 'agy',
 +				writable: true,
 +				focused: false,
++				inputSilenced: true,
 +				lastActiveAt: 100,
 +				surface: 'workingArea',
 +				tileId: 'tile-1',
 +			}]);
 +			client.sendFocusAck(reqId, true);
++			client.sendTerminalAttended(sid, 'focus', 'question');
 +			client.sendTerminalAttended(sid, 'dwell', 'done');
 +
 +			await new Promise(resolve => setTimeout(resolve, 60));
 +			assert.ok(received.some(m => m['t'] === 'hello'));
 +			assert.ok(received.some(m => m['t'] === 'bindings' && Array.isArray(m['sessions']) && (m['sessions'] as unknown[]).length === 1));
 +			assert.ok(received.some(m => m['t'] === 'focus_ack' && m['request_id'] === reqId && m['ok'] === true));
-+			assert.ok(received.some(m => m['t'] === 'terminal_attended' && m['session_id'] === sid && m['trigger'] === 'dwell'));
++			assert.ok(received.some(m => m['t'] === 'terminal_attended' && m['session_id'] === sid && m['trigger'] === 'focus' && m['detail_state'] === 'question'));
++			assert.ok(received.some(m => m['t'] === 'terminal_attended' && m['session_id'] === sid && m['trigger'] === 'dwell' && m['observed_state'] === 'done'));
 +		} finally {
 +			client.dispose();
 +			await new Promise<void>(resolve => wss.close(() => resolve()));
@@ -18263,10 +18604,10 @@ index b14fcb7..faa0452 100644
  			}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
 new file mode 100644
-index 0000000..c9e29c9
+index 0000000..c182688
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
-@@ -0,0 +1,396 @@
+@@ -0,0 +1,467 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -18550,9 +18891,12 @@ index 0000000..c9e29c9
 +	line-height: 1;
 +}
 +.project-area-utility-attn-badge.input { background: #ff9f1c; color: #161107; }
++.project-area-utility-attn-badge.input.pulse-silenced { background: rgba(255, 159, 28, 0.34); color: #e2bd82; border: 1px solid rgba(255, 159, 28, 0.55); }
++.project-area-utility-attn-badge.problem,
 +.project-area-utility-attn-badge.fail { background: #f85149; color: #fff; }
 +.project-area-utility-attn-badge.done { background: #2dd487; color: #062114; }
 +.project-area-utility-attn-badge.stall { background: #d29922; color: #1c1404; }
++.project-area-utility-attn-badge.waiting { background: rgba(167, 139, 250, 0.24); color: #c4b5fd; }
 +.project-area-utility-attn-badge.work { background: rgba(88, 166, 255, 0.22); color: #93c5fd; }
 +
 +.project-area-terminal-tab {
@@ -18571,24 +18915,43 @@ index 0000000..c9e29c9
 +	font-weight: 800;
 +	line-height: 1;
 +}
-+.project-area-terminal-status-icon.input {
++.project-area-terminal-status-icon.input,
++.project-area-terminal-status-icon.approval,
++.project-area-terminal-status-icon.question,
++.project-area-terminal-status-icon.review {
 +	background: #ff9f1c;
 +	color: #161107;
 +	animation: projectAreaAttnPulseRing 1.8s ease-in-out infinite;
 +}
-+.project-area-terminal-tab.active .project-area-terminal-status-icon.input,
-+.project-area-terminal-tab.focused-calm .project-area-terminal-status-icon.input {
++.project-area-terminal-tab.pulse-silenced .project-area-terminal-status-icon.input,
++.project-area-terminal-tab.pulse-silenced .project-area-terminal-status-icon.approval,
++.project-area-terminal-tab.pulse-silenced .project-area-terminal-status-icon.question,
++.project-area-terminal-tab.pulse-silenced .project-area-terminal-status-icon.review,
++.project-area-terminal-tab.focused-calm .project-area-terminal-status-icon.input,
++.project-area-terminal-tab.focused-calm .project-area-terminal-status-icon.approval,
++.project-area-terminal-tab.focused-calm .project-area-terminal-status-icon.question,
++.project-area-terminal-tab.focused-calm .project-area-terminal-status-icon.review {
 +	animation: none;
++	opacity: 0.78;
 +}
 +.project-area-terminal-status-icon.done { background: #2dd487; color: #062114; }
 +.project-area-terminal-status-icon.fail { background: #f85149; color: #fff; }
++.project-area-terminal-status-icon.limit { background: #fb7185; color: #20060a; }
 +.project-area-terminal-status-icon.stall { background: #d29922; color: #1c1404; }
++.project-area-terminal-status-icon.waiting_bg { background: #a78bfa; color: #160c2e; }
 +.project-area-terminal-status-icon.work {
 +	box-sizing: border-box;
 +	border: 2px solid rgba(88, 166, 255, 0.28);
 +	border-top-color: #58a6ff;
 +	animation: projectAreaAttnSpin 1.1s linear infinite;
 +}
++.project-area-terminal-status-icon.starting {
++	box-sizing: border-box;
++	border: 2px dotted rgba(122, 162, 247, 0.7);
++	animation: projectAreaAttnSpin 2.2s linear infinite;
++}
++.project-area-terminal-status-icon.aborted { background: #c08457; color: #18100a; }
++.project-area-terminal-status-icon.ended { background: rgba(91, 98, 112, 0.42); color: #a0a8b8; border: 1px solid #676f7e; box-sizing: border-box; }
 +.project-area-terminal-status-icon.idle {
 +	width: 7px;
 +	height: 7px;
@@ -18604,10 +18967,19 @@ index 0000000..c9e29c9
 +	background: rgba(255, 159, 28, 0.16);
 +	box-shadow: inset 0 2px 0 #ff9f1c;
 +}
++.project-area-terminal-tab[data-attention-state="input"].pulse-silenced {
++	background: rgba(255, 159, 28, 0.08);
++	box-shadow: inset 0 2px 0 rgba(255, 159, 28, 0.52);
++}
 +.project-area-terminal-tab[data-attention-state="input"].active,
 +html.multiplexer-tile-tinted .project-area-terminal-tab[data-attention-state="input"].active {
 +	background: color-mix(in srgb, #ff9f1c 14%, var(--vscode-tab-activeBackground));
 +	box-shadow: inset 0 2px 0 #ff9f1c, inset 0 -2px var(--multiplexer-machine-tint-rail, var(--vscode-focusBorder));
++}
++.project-area-terminal-tab[data-attention-state="input"].pulse-silenced.active,
++html.multiplexer-tile-tinted .project-area-terminal-tab[data-attention-state="input"].pulse-silenced.active {
++	background: color-mix(in srgb, #ff9f1c 8%, var(--vscode-tab-activeBackground));
++	box-shadow: inset 0 2px 0 rgba(255, 159, 28, 0.52), inset 0 -2px var(--multiplexer-machine-tint-rail, var(--vscode-focusBorder));
 +}
 +.project-area-terminal-tab[data-attention-state="done"] {
 +	background: rgba(45, 212, 135, 0.14);
@@ -18618,11 +18990,18 @@ index 0000000..c9e29c9
 +	background: color-mix(in srgb, #2dd487 12%, var(--vscode-tab-activeBackground));
 +	box-shadow: inset 0 2px 0 #2dd487, inset 0 -2px var(--multiplexer-machine-tint-rail, var(--vscode-focusBorder));
 +}
++.project-area-terminal-tab[data-attention-state="problem"],
 +.project-area-terminal-tab[data-attention-state="fail"] {
 +	background: rgba(248, 81, 73, 0.17);
 +	box-shadow: inset 0 2px 0 #f85149;
 +}
++.project-area-terminal-tab[data-attention-detail="limit"] {
++	background: rgba(251, 113, 133, 0.16);
++	box-shadow: inset 0 2px 0 #fb7185;
++}
++.project-area-terminal-tab[data-attention-state="problem"].active,
 +.project-area-terminal-tab[data-attention-state="fail"].active,
++html.multiplexer-tile-tinted .project-area-terminal-tab[data-attention-state="problem"].active,
 +html.multiplexer-tile-tinted .project-area-terminal-tab[data-attention-state="fail"].active {
 +	background: color-mix(in srgb, #f85149 14%, var(--vscode-tab-activeBackground));
 +	box-shadow: inset 0 2px 0 #f85149, inset 0 -2px var(--multiplexer-machine-tint-rail, var(--vscode-focusBorder));
@@ -18636,19 +19015,46 @@ index 0000000..c9e29c9
 +	background: color-mix(in srgb, #d29922 12%, var(--vscode-tab-activeBackground));
 +	box-shadow: inset 0 2px 0 #d29922, inset 0 -2px var(--multiplexer-machine-tint-rail, var(--vscode-focusBorder));
 +}
++.project-area-terminal-tab[data-attention-state="waiting"] {
++	background: rgba(167, 139, 250, 0.16);
++	box-shadow: inset 0 2px 0 #a78bfa;
++}
++.project-area-terminal-tab[data-attention-state="waiting"].active,
++html.multiplexer-tile-tinted .project-area-terminal-tab[data-attention-state="waiting"].active {
++	background: color-mix(in srgb, #a78bfa 13%, var(--vscode-tab-activeBackground));
++	box-shadow: inset 0 2px 0 #a78bfa, inset 0 -2px var(--multiplexer-machine-tint-rail, var(--vscode-focusBorder));
++}
++.project-area-terminal-tab[data-attention-detail="aborted"] {
++	background: rgba(192, 132, 87, 0.13);
++	box-shadow: inset 0 2px 0 #c08457;
++}
++.project-area-terminal-tab[data-attention-detail="ended"] {
++	background: rgba(91, 98, 112, 0.11);
++	box-shadow: inset 0 2px 0 #5b6270;
++	opacity: 0.78;
++}
 +
 +.project-area-terminal-pane[data-pane-attention="input"] {
-+	border-color: rgba(255, 159, 28, 0.75);
++	border-color: rgba(255, 159, 28, 0.8);
 +}
-+.project-area-terminal-pane[data-pane-attention="input"]:not(.focused-calm) {
++.project-area-terminal-pane[data-pane-attention="input"]:not(.pulse-silenced):not(.focused-calm) {
 +	animation: projectAreaAttnPanePulse 2.2s ease-in-out infinite;
++}
++.project-area-terminal-pane[data-pane-attention="input"].pulse-silenced {
++	animation: none;
++	border-color: rgba(255, 159, 28, 0.48);
 +}
 +.project-area-terminal-pane[data-pane-attention="input"] > .project-area-terminal-pane-header {
 +	box-shadow: inset 0 2px 0 #ff9f1c;
 +}
++.project-area-terminal-pane[data-pane-attention="input"].pulse-silenced > .project-area-terminal-pane-header {
++	box-shadow: inset 0 2px 0 rgba(255, 159, 28, 0.52);
++}
++.project-area-terminal-pane[data-pane-attention="problem"],
 +.project-area-terminal-pane[data-pane-attention="fail"] {
 +	border-color: rgba(248, 81, 73, 0.8);
 +}
++.project-area-terminal-pane[data-pane-attention="problem"] > .project-area-terminal-pane-header,
 +.project-area-terminal-pane[data-pane-attention="fail"] > .project-area-terminal-pane-header {
 +	box-shadow: inset 0 2px 0 #f85149;
 +}
@@ -18657,6 +19063,12 @@ index 0000000..c9e29c9
 +}
 +.project-area-terminal-pane[data-pane-attention="done"] > .project-area-terminal-pane-header {
 +	box-shadow: inset 0 2px 0 #2dd487;
++}
++.project-area-terminal-pane[data-pane-attention="waiting"] {
++	border-color: rgba(167, 139, 250, 0.65);
++}
++.project-area-terminal-pane[data-pane-attention="waiting"] > .project-area-terminal-pane-header {
++	box-shadow: inset 0 2px 0 #a78bfa;
 +}
 +
 +.monaco-workbench.hc-black .project-area-terminal-tab[data-attention-state],
@@ -18904,10 +19316,10 @@ index 0000000..4c46b85
 +});
 diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
 new file mode 100644
-index 0000000..48933eb
+index 0000000..c461936
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
-@@ -0,0 +1,595 @@
+@@ -0,0 +1,614 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -18924,6 +19336,7 @@ index 0000000..48933eb
 +import { localize } from '../../../../nls.js';
 +import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
 +import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
++import { detailGlyph, detailToFamily } from '../../../../platform/multiplexer/common/terminalAttention.js';
 +import { ITerminalAttentionService } from '../../terminal/browser/terminalAttentionService.js';
 +import type { ITerminalInstance } from '../../terminal/browser/terminal.js';
 +import { ILogService } from '../../../../platform/log/common/log.js';
@@ -19082,17 +19495,35 @@ index 0000000..48933eb
 +		const summary = input
 +			? this.terminalAttentionService?.summarizeInstances(nestedInstances)
 +			: this.terminalAttentionService?.getWorkspaceSummary();
-+		if (!summary || summary.highest === 'idle') {
++		if (!summary || (summary.highest === 'idle' && summary.highestDetail === 'idle')) {
 +			badge.hidden = true;
 +			badge.textContent = '';
 +			badge.className = 'project-area-utility-attn-badge';
 +			return;
 +		}
-+		const state = summary.highest;
-+		const count = summary.counts[state] ?? 0;
-+		const glyph = state === 'input' ? '?' : state === 'fail' ? '!' : state === 'done' ? '✓' : state === 'stall' ? '⏳' : '↻';
++		const detail = summary.highestDetail;
++		const family = detailToFamily(detail);
++		if (family === 'quiet') {
++			badge.hidden = true;
++			badge.textContent = '';
++			badge.className = 'project-area-utility-attn-badge';
++			return;
++		}
++		const count = family === 'input'
++			? summary.counts.input
++			: family === 'problem'
++				? summary.counts.fail
++				: family === 'done'
++					? summary.counts.done
++					: family === 'stall'
++						? summary.counts.stall
++						: family === 'waiting'
++							? summary.detailCounts.waiting_bg
++							: summary.detailCounts.work + summary.detailCounts.starting;
++		const glyph = detailGlyph(detail) || '↻';
++		const silenced = family === 'input' && !summary.hasUnseenInput;
 +		badge.textContent = `${glyph} ${count}`;
-+		badge.className = `project-area-utility-attn-badge ${state}`;
++		badge.className = `project-area-utility-attn-badge ${family}${silenced ? ' pulse-silenced' : ''}`;
 +		badge.hidden = false;
 +	}
 +
@@ -19875,10 +20306,10 @@ index 0000000..ce64dba
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
 new file mode 100644
-index 0000000..9dde444
+index 0000000..822535a
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
-@@ -0,0 +1,757 @@
+@@ -0,0 +1,777 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19893,7 +20324,14 @@ index 0000000..9dde444
 +import { ICommandService } from '../../../../platform/commands/common/commands.js';
 +import { IContextMenuService } from '../../../../platform/contextview/browser/contextView.js';
 +import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
-+import { highestAttention, type AttentionLevel } from '../../../../platform/multiplexer/common/terminalAttention.js';
++import {
++	detailGlyph,
++	detailLabel,
++	detailToFamily,
++	highestDetailState,
++	isNeedsInputDetail,
++	type AttentionDetail,
++} from '../../../../platform/multiplexer/common/terminalAttention.js';
 +import { ITerminalAttentionService } from '../../terminal/browser/terminalAttentionService.js';
 +import { SplitTreePreviewOverlay } from '../../../../platform/multiplexer/browser/splitTreeOverlay.js';
 +import { installSplitTreeSash } from '../../../../platform/multiplexer/browser/splitTreeSashes.js';
@@ -20285,8 +20723,9 @@ index 0000000..9dde444
 +		host.tabsContainer.replaceChildren();
 +		if (this.input.isDisposed()) { return; }
 +
-+		const paneStates: AttentionLevel[] = [];
-+		let paneFocusedCalm = false;
++		const paneDetails: AttentionDetail[] = [];
++		let paneHasInput = false;
++		let paneHasUnseenInput = false;
 +
 +		for (const terminalId of itemIds) {
 +			const terminal = this.input.getTerminalById(terminalId);
@@ -20296,22 +20735,29 @@ index 0000000..9dde444
 +			const instance = terminal instanceof TerminalEditorInput ? terminal.terminalInstance : undefined;
 +			const attn = instance ? this.terminalAttentionService?.getTerminalAttention(instance) : undefined;
 +			if (attn) {
-+				paneStates.push(attn.attention);
-+				if (attn.focusedCalm) { paneFocusedCalm = true; }
++				paneDetails.push(attn.detailState);
++				if (isNeedsInputDetail(attn.detailState)) {
++					paneHasInput = true;
++					if (!attn.pulseSilenced) { paneHasUnseenInput = true; }
++				}
 +			}
 +
 +			const tabWrap = host.tabsContainer.appendChild($('.project-area-terminal-tab', { draggable: true }));
 +			tabWrap.classList.toggle('active', isSelected);
 +			if (attn) {
-+				tabWrap.dataset.attentionState = attn.attention;
-+				if (attn.focusedCalm) { tabWrap.classList.add('focused-calm'); }
-+				const iconEl = tabWrap.appendChild($(`span.project-area-terminal-status-icon.${attn.attention}`, { 'aria-hidden': 'true' }));
-+				const glyph = attn.attention === 'input' ? '?' : attn.attention === 'done' ? '✓' : attn.attention === 'fail' ? '!' : attn.attention === 'stall' ? '⏳' : '';
++				tabWrap.dataset.attentionState = attn.family;
++				tabWrap.dataset.attentionDetail = attn.detailState;
++				if (attn.pulseSilenced) {
++					tabWrap.classList.add('pulse-silenced', 'focused-calm');
++				}
++				const iconEl = tabWrap.appendChild($(`span.project-area-terminal-status-icon.${attn.detailState}`, { 'aria-hidden': 'true' }));
++				const glyph = detailGlyph(attn.detailState);
 +				if (glyph) { iconEl.textContent = glyph; }
 +			}
 +
++			const tooltipBody = attn?.waitSummary || attn?.summary || '';
 +			const tooltip = attn
-+				? `${label} — ${attn.attention.toUpperCase()} (${attn.agent})${attn.summary ? `\n${attn.summary}` : ''}`
++				? `${label} — ${detailLabel(attn.detailState)} (${attn.agent})${attn.pulseSilenced ? ' [calmed]' : ''}${tooltipBody ? `\n${tooltipBody}` : ''}`
 +				: label;
 +			const tabButton = tabWrap.appendChild($('button.project-area-terminal-tab-label', {
 +				type: 'button',
@@ -20376,13 +20822,18 @@ index 0000000..9dde444
 +			}));
 +		}
 +
-+		const paneTop = highestAttention(paneStates);
-+		if (paneTop !== 'idle') {
-+			host.wrapper.dataset.paneAttention = paneTop;
++		const paneTopDetail = highestDetailState(paneDetails);
++		const paneFamily = detailToFamily(paneTopDetail);
++		if (paneFamily !== 'quiet') {
++			host.wrapper.dataset.paneAttention = paneFamily;
++			host.wrapper.dataset.paneAttentionDetail = paneTopDetail;
 +		} else {
 +			delete host.wrapper.dataset.paneAttention;
++			delete host.wrapper.dataset.paneAttentionDetail;
 +		}
-+		host.wrapper.classList.toggle('focused-calm', paneFocusedCalm);
++		const paneSilenced = paneHasInput && !paneHasUnseenInput;
++		host.wrapper.classList.toggle('pulse-silenced', paneSilenced);
++		host.wrapper.classList.toggle('focused-calm', paneSilenced);
 +	}
 +
 +	private refreshAllPaneTabs(): void {
@@ -22359,10 +22810,10 @@ index 0000000..f56baf2
 +});
 diff --git a/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
 new file mode 100644
-index 0000000..3e270a8
+index 0000000..cd64415
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
-@@ -0,0 +1,253 @@
+@@ -0,0 +1,288 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -22553,7 +23004,7 @@ index 0000000..3e270a8
 +		}
 +	});
 +
-+	test('renders semantic-pills-glow tab icons, tooltips, and highest-priority pane border state', async () => {
++	test('renders 13-state semantic icons, violet waiting tooltip, latched pulse-silenced classes, and pane roll-up', async () => {
 +		const h = createHarness();
 +		const t1 = createTerminalInput('agy-main', 101);
 +		const t2 = createTerminalInput('omp-worker', 102);
@@ -22562,9 +23013,14 @@ index 0000000..3e270a8
 +			sessionId: '11111111-1111-1111-1111-111111111111',
 +			agent: 'agy',
 +			attention: 'work',
-+			rawState: 'working',
-+			summary: 'Running build',
++			detailState: 'waiting_bg',
++			family: 'waiting',
++			rawState: 'waiting_bg',
++			waitSummary: '1 subagent · 1 cmd',
++			summary: 'Waiting for processes',
 +			updatedAt: 1000,
++			attentionSince: 1000,
++			pulseSilenced: false,
 +			focusedCalm: false,
 +			unread: 0,
 +			openAsk: false
@@ -22573,9 +23029,14 @@ index 0000000..3e270a8
 +			sessionId: '22222222-2222-2222-2222-222222222222',
 +			agent: 'omp',
 +			attention: 'input',
++			detailState: 'question',
++			family: 'input',
 +			rawState: 'waiting',
++			waitSummary: '',
 +			summary: 'Approve migration?',
 +			updatedAt: 2000,
++			attentionSince: 2000,
++			pulseSilenced: false,
 +			focusedCalm: false,
 +			unread: 1,
 +			openAsk: true
@@ -22587,22 +23048,46 @@ index 0000000..3e270a8
 +
 +		const tabs = Array.from(h.container.querySelectorAll<HTMLElement>('.project-area-terminal-tab'));
 +		assert.strictEqual(tabs.length, 2);
-+		assert.strictEqual(tabs[0].dataset.attentionState, 'work');
++		assert.strictEqual(tabs[0].dataset.attentionState, 'waiting');
++		assert.strictEqual(tabs[0].dataset.attentionDetail, 'waiting_bg');
++		assert.strictEqual(tabs[0].querySelector('.project-area-terminal-status-icon.waiting_bg')?.textContent, '◷');
++		assert.ok(tabs[0].querySelector('button.project-area-terminal-tab-label')?.getAttribute('title')?.includes('1 subagent · 1 cmd'));
++
 +		assert.strictEqual(tabs[1].dataset.attentionState, 'input');
-+		assert.strictEqual(tabs[1].querySelector('.project-area-terminal-status-icon.input')?.textContent, '?');
++		assert.strictEqual(tabs[1].dataset.attentionDetail, 'question');
++		assert.strictEqual(tabs[1].querySelector('.project-area-terminal-status-icon.question')?.textContent, '?');
++		assert.strictEqual(tabs[1].classList.contains('pulse-silenced'), false);
 +		assert.ok(tabs[1].querySelector('button.project-area-terminal-tab-label')?.getAttribute('title')?.includes('Approve migration?'));
 +
 +		const pane = h.container.querySelector<HTMLElement>('.project-area-terminal-pane')!;
 +		assert.strictEqual(pane.dataset.paneAttention, 'input');
++		assert.strictEqual(pane.classList.contains('pulse-silenced'), false);
 +
-+		// Calm input on focus and switch to done -> pane rolls down to done
++		// Latch pulseSilenced on Needs Input -> both tab and split pane get .pulse-silenced
++		h.attentionByInstance.set(102, {
++			...h.attentionByInstance.get(102)!,
++			pulseSilenced: true,
++			focusedCalm: true,
++		});
++		h.onDidChangeAttention.fire();
++		await h.editor.show({}, CancellationToken.None);
++		const calmedTabs = Array.from(h.container.querySelectorAll<HTMLElement>('.project-area-terminal-tab'));
++		assert.strictEqual(calmedTabs[1].classList.contains('pulse-silenced'), true);
++		assert.strictEqual(pane.classList.contains('pulse-silenced'), true);
++
++		// Switch to done -> pane rolls down to done and drops pulse-silenced
 +		h.attentionByInstance.set(102, {
 +			sessionId: '22222222-2222-2222-2222-222222222222',
 +			agent: 'omp',
 +			attention: 'done',
-+			rawState: 'idle',
++			detailState: 'done',
++			family: 'done',
++			rawState: 'completed',
++			waitSummary: '',
 +			summary: 'Finished',
 +			updatedAt: 3000,
++			attentionSince: 3000,
++			pulseSilenced: false,
 +			focusedCalm: false,
 +			unread: 1,
 +			openAsk: false
@@ -22614,13 +23099,14 @@ index 0000000..3e270a8
 +		assert.strictEqual(updatedTabs[1].dataset.attentionState, 'done');
 +		assert.strictEqual(updatedTabs[1].querySelector('.project-area-terminal-status-icon.done')?.textContent, '✓');
 +		assert.strictEqual(pane.dataset.paneAttention, 'done');
++		assert.strictEqual(pane.classList.contains('pulse-silenced'), false);
 +	});
 +});
 diff --git a/src/vs/workbench/contrib/terminal/browser/media/terminal.css b/src/vs/workbench/contrib/terminal/browser/media/terminal.css
-index 2b5edff..227560c 100644
+index 2b5edff..5602984 100644
 --- a/src/vs/workbench/contrib/terminal/browser/media/terminal.css
 +++ b/src/vs/workbench/contrib/terminal/browser/media/terminal.css
-@@ -633,3 +633,61 @@
+@@ -633,3 +633,98 @@
  .monaco-workbench .xterm.terminal.hide {
  	visibility: hidden;
  }
@@ -22648,10 +23134,20 @@ index 2b5edff..227560c 100644
 +	font-weight: 800;
 +	line-height: 1;
 +}
-+.monaco-workbench .terminal-tab-attention-icon.input { display: inline-flex; background: #ff9f1c; color: #161107; }
++.monaco-workbench .terminal-tab-attention-icon.input,
++.monaco-workbench .terminal-tab-attention-icon.approval,
++.monaco-workbench .terminal-tab-attention-icon.question,
++.monaco-workbench .terminal-tab-attention-icon.review { display: inline-flex; background: #ff9f1c; color: #161107; }
++.monaco-workbench .terminal-tabs-entry.pulse-silenced .terminal-tab-attention-icon.approval,
++.monaco-workbench .terminal-tabs-entry.pulse-silenced .terminal-tab-attention-icon.question,
++.monaco-workbench .terminal-tabs-entry.pulse-silenced .terminal-tab-attention-icon.review { opacity: 0.78; }
 +.monaco-workbench .terminal-tab-attention-icon.fail { display: inline-flex; background: #f85149; color: #fff; }
++.monaco-workbench .terminal-tab-attention-icon.limit { display: inline-flex; background: #fb7185; color: #20060a; }
 +.monaco-workbench .terminal-tab-attention-icon.done { display: inline-flex; background: #2dd487; color: #062114; }
 +.monaco-workbench .terminal-tab-attention-icon.stall { display: inline-flex; background: #d29922; color: #1c1404; }
++.monaco-workbench .terminal-tab-attention-icon.waiting_bg { display: inline-flex; background: #a78bfa; color: #160c2e; }
++.monaco-workbench .terminal-tab-attention-icon.aborted { display: inline-flex; background: #c08457; color: #18100a; }
++.monaco-workbench .terminal-tab-attention-icon.ended { display: inline-flex; background: rgba(91, 98, 112, 0.42); color: #a0a8b8; border: 1px solid #676f7e; box-sizing: border-box; }
 +.monaco-workbench .terminal-tab-attention-icon.work {
 +	display: inline-flex;
 +	box-sizing: border-box;
@@ -22659,13 +23155,28 @@ index 2b5edff..227560c 100644
 +	border-top-color: #58a6ff;
 +	animation: terminalTabAttnSpin 1.1s linear infinite;
 +}
++.monaco-workbench .terminal-tab-attention-icon.starting {
++	display: inline-flex;
++	box-sizing: border-box;
++	border: 2px dotted rgba(122, 162, 247, 0.7);
++	animation: terminalTabAttnSpin 2.2s linear infinite;
++}
 +.monaco-workbench .terminal-tabs-entry[data-attention-state="input"] {
 +	box-shadow: inset 3px 0 0 #ff9f1c;
-+	background: rgba(255, 159, 28, 0.12);
++	background: rgba(255, 159, 28, 0.14);
 +}
++.monaco-workbench .terminal-tabs-entry[data-attention-state="input"].pulse-silenced {
++	box-shadow: inset 3px 0 0 rgba(255, 159, 28, 0.55);
++	background: rgba(255, 159, 28, 0.07);
++}
++.monaco-workbench .terminal-tabs-entry[data-attention-state="problem"],
 +.monaco-workbench .terminal-tabs-entry[data-attention-state="fail"] {
 +	box-shadow: inset 3px 0 0 #f85149;
 +	background: rgba(248, 81, 73, 0.13);
++}
++.monaco-workbench .terminal-tabs-entry[data-attention-detail="limit"] {
++	box-shadow: inset 3px 0 0 #fb7185;
++	background: rgba(251, 113, 133, 0.12);
 +}
 +.monaco-workbench .terminal-tabs-entry[data-attention-state="done"] {
 +	box-shadow: inset 3px 0 0 #2dd487;
@@ -22675,8 +23186,20 @@ index 2b5edff..227560c 100644
 +	box-shadow: inset 3px 0 0 #d29922;
 +	background: rgba(210, 153, 34, 0.1);
 +}
++.monaco-workbench .terminal-tabs-entry[data-attention-state="waiting"] {
++	box-shadow: inset 3px 0 0 #a78bfa;
++	background: rgba(167, 139, 250, 0.12);
++}
 +.monaco-workbench .terminal-tabs-entry[data-attention-state="work"] {
 +	box-shadow: inset 2px 0 0 #58a6ff;
++}
++.monaco-workbench .terminal-tabs-entry[data-attention-detail="aborted"] {
++	box-shadow: inset 2px 0 0 #c08457;
++	background: rgba(192, 132, 87, 0.09);
++}
++.monaco-workbench .terminal-tabs-entry[data-attention-detail="ended"] {
++	box-shadow: inset 2px 0 0 #5b6270;
++	opacity: 0.78;
 +}
 +.monaco-workbench.hc-black .terminal-tabs-entry[data-attention-state],
 +.monaco-workbench.hc-light .terminal-tabs-entry[data-attention-state] {
@@ -22853,7 +23376,7 @@ index b03a5f2..f000370 100644
  		return this._remoteTerminalChannel.listProcesses();
  	}
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminal.ts b/src/vs/workbench/contrib/terminal/browser/terminal.ts
-index 5b8c9c463b8..635536666e8 100644
+index 5b8c9c4..5ae1d7c 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminal.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminal.ts
 @@ -11,10 +11,12 @@ import { DisposableStore, IDisposable, type IReference } from '../../../../base/
@@ -22894,7 +23417,7 @@ index 5b8c9c463b8..635536666e8 100644
  	readonly reconnectionProperties?: IReconnectionProperties;
  	readonly shellIntegrationNonce: string;
 +	readonly vscodiumTerminalId?: string;
-+	readonly agentSessionBinding?: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean };
++	readonly agentSessionBinding?: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean; readonly exited?: boolean };
  }
  
  export interface ISerializedTerminalEditorInput extends ITerminalEditorInputObject {
@@ -22919,9 +23442,9 @@ index 5b8c9c463b8..635536666e8 100644
 +	/**
 +	 * Live agent session binding announced via private OSC 6337.
 +	 */
-+	readonly agentSessionBinding?: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean };
-+	readonly onDidChangeAgentBinding?: Event<{ readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean } | undefined>;
-+	restoreAgentSessionBinding?(binding: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean }): void;
++	readonly agentSessionBinding?: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean; readonly exited?: boolean };
++	readonly onDidChangeAgentBinding?: Event<{ readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean; readonly exited?: boolean } | undefined>;
++	restoreAgentSessionBinding?(binding: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean; readonly exited?: boolean }): void;
  	/**
  	 * A unique URI for this terminal instance with the following encoding:
  	 * path: /<workspace ID>/<instance ID>
@@ -23158,10 +23681,10 @@ index 00000000000..ff84aa694ad
 +}
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
 new file mode 100644
-index 0000000..fdb16b0
+index 0000000..eaea72b
 --- /dev/null
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
-@@ -0,0 +1,611 @@
+@@ -0,0 +1,754 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -23175,10 +23698,15 @@ index 0000000..fdb16b0
 +import { IStorageService, StorageScope, StorageTarget } from '../../../../platform/storage/common/storage.js';
 +import { findLeafByItem } from '../../../../platform/multiplexer/common/splitTreeLayout.js';
 +import {
++	detailToFamily,
++	isClearableOutcome,
++	isNeedsInputDetail,
 +	parseUuid,
 +	resolveTerminalAttention,
 +	summarizeTileAttention,
 +	type AgentProvider,
++	type AttentionDetail,
++	type AttentionFamily,
 +	type AttentionLevel,
 +	type AttentionSnapshotPayload,
 +	type SessionAttentionItem,
@@ -23204,9 +23732,16 @@ index 0000000..fdb16b0
 +	readonly sessionId: string;
 +	readonly agent: AgentProvider;
 +	readonly attention: AttentionLevel;
++	readonly detailState: AttentionDetail;
++	readonly family: AttentionFamily;
 +	readonly rawState: string;
++	readonly waitSummary: string;
 +	readonly summary: string;
 +	readonly updatedAt: number;
++	readonly attentionSince: number;
++	/** Latched true once the user focuses this Needs Input prompt; stays calm even after blur until a new prompt arrives. */
++	readonly pulseSilenced: boolean;
++	/** Backward-compatible alias for `pulseSilenced`. */
 +	readonly focusedCalm: boolean;
 +	readonly unread: number;
 +	readonly openAsk: boolean;
@@ -23215,7 +23750,7 @@ index 0000000..fdb16b0
 +export interface ITerminalAttentionTransport {
 +	querySnapshot(): Promise<AttentionSnapshotPayload>;
 +	sendBindings(bindings: readonly TerminalBindingReport[], tileId?: string): void;
-+	sendAttended(sessionId: string, trigger: 'dwell' | 'input', observedState: AttentionLevel): void;
++	sendAttended(sessionId: string, trigger: 'dwell' | 'input' | 'focus', observedState: AttentionDetail | AttentionLevel): void;
 +	sendFocusAck(requestId: string, ok: boolean, reason?: string): void;
 +	onDidChangeSnapshot(listener: (payload: AttentionSnapshotPayload) => void): IDisposable;
 +	onDidRequestFocus(listener: (req: { readonly requestId: string; readonly sessionId?: string; readonly terminalId?: string; readonly surfaceTileId?: string }) => void): IDisposable;
@@ -23242,6 +23777,7 @@ index 0000000..fdb16b0
 +	readonly sessionId: string;
 +	readonly agent: AgentProvider;
 +	readonly writable: boolean;
++	readonly exited?: boolean;
 +}
 +
 +export class TerminalAttentionService extends Disposable implements ITerminalAttentionService {
@@ -23267,9 +23803,14 @@ index 0000000..fdb16b0
 +	private readonly persistedBindings = new Map<string, PersistedBinding>();
 +	private readonly lastActiveByInstance = new Map<number, number>();
 +	private readonly localAckBySession = new Map<string, number>();
++	private readonly abortedAckBySession = new Map<string, number>();
++	/** Latched pulse-off watermark per Needs Input session (keyed by prompt `attention_since || updated_at`). */
++	private readonly silencedPromptBySession = new Map<string, number>();
++	/** Guards clearable outcomes that finished while the terminal was already focused (clear on keypress or blur->refocus). */
++	private readonly alreadyFocusedOutcomeBySession = new Map<string, number>();
 +
 +	private dwellTimer: ReturnType<typeof setTimeout> | undefined;
-+	private dwellTarget: { readonly instanceId: number; readonly sessionId: string; readonly updatedAt: number; readonly state: AttentionLevel } | undefined;
++	private dwellTarget: { readonly instanceId: number; readonly sessionId: string; readonly outcomeRef: number; readonly detail: AttentionDetail } | undefined;
 +
 +	get connected(): boolean { return this._connected; }
 +	get enabled(): boolean { return this._enabled; }
@@ -23304,9 +23845,12 @@ index 0000000..fdb16b0
 +			this.windowFocused = focused;
 +			if (!focused) {
 +				this.cancelDwell();
++				this.alreadyFocusedOutcomeBySession.clear();
 +			} else {
++				this.handleFocusedTerminalAttention();
 +				this.evaluateDwellForFocused();
 +			}
++			this.pushBindings();
 +			this._onDidChangeAttention.fire();
 +		}));
 +
@@ -23397,7 +23941,12 @@ index 0000000..fdb16b0
 +				const sid = parseUuid(entry['sessionId']);
 +				const agent = entry['agent'] === 'omp' ? 'omp' : entry['agent'] === 'agy' ? 'agy' : undefined;
 +				if (sid && agent) {
-+					this.persistedBindings.set(cleanTid, { sessionId: sid, agent, writable: entry['writable'] !== false });
++					this.persistedBindings.set(cleanTid, {
++						sessionId: sid,
++						agent,
++						writable: entry['writable'] !== false,
++						exited: entry['exited'] === true,
++					});
 +				}
 +			}
 +		} catch {
@@ -23432,6 +23981,7 @@ index 0000000..fdb16b0
 +					}
 +					this.savePersistedBindings();
 +				}
++				this.handleFocusedTerminalAttention();
 +				this.pushBindings();
 +				this.evaluateDwellForFocused();
 +				this.updateStatusBar();
@@ -23442,6 +23992,7 @@ index 0000000..fdb16b0
 +		store.add(instance.onDidFocus(() => {
 +			this.focusedInstanceId = instance.instanceId;
 +			this.lastActiveByInstance.set(instance.instanceId, Date.now());
++			this.handleFocusedTerminalAttention();
 +			this.pushBindings();
 +			this.evaluateDwellForFocused();
 +			this._onDidChangeAttention.fire();
@@ -23449,8 +24000,13 @@ index 0000000..fdb16b0
 +
 +		store.add(instance.onDidBlur(() => {
 +			if (this.focusedInstanceId === instance.instanceId) {
++				const attn = this.getTerminalAttention(instance);
++				if (attn) {
++					this.alreadyFocusedOutcomeBySession.delete(attn.sessionId);
++				}
 +				this.focusedInstanceId = undefined;
 +				this.cancelDwell();
++				this.pushBindings();
 +				this._onDidChangeAttention.fire();
 +			}
 +		}));
@@ -23466,16 +24022,69 @@ index 0000000..fdb16b0
 +		this.instanceDisposables.set(instance.instanceId, store);
 +	}
 +
++	private promptRefOf(item: SessionAttentionItem): number {
++		return item.attention_since > 0 ? item.attention_since : item.updated_at;
++	}
++
 +	private applySnapshot(payload: AttentionSnapshotPayload): void {
++		const prevSessions = this.sessions;
 +		this._connected = payload.connected;
 +		this.sessions = payload.sessions ?? {};
++
++		// Identify clearable outcomes that arrived while their terminal was ALREADY focused.
++		if (this.windowFocused && this.focusedInstanceId !== undefined) {
++			const focusedInst = this.terminalService.instances.find(i => i.instanceId === this.focusedInstanceId);
++			if (focusedInst) {
++				const tid = focusedInst.vscodiumTerminalId ?? '';
++				const binding = this.getEffectiveBinding(focusedInst);
++				const nextItem = resolveTerminalAttention(tid, binding?.sessionId, this.sessions, undefined);
++				if (nextItem && isClearableOutcome(nextItem.detail_state)) {
++					const prevItem = prevSessions[nextItem.session_id];
++					const nextRef = this.promptRefOf(nextItem);
++					const prevRef = prevItem ? this.promptRefOf(prevItem) : 0;
++					const newlyFinished = !prevItem || !isClearableOutcome(prevItem.detail_state) || nextRef > prevRef;
++					if (newlyFinished) {
++						this.alreadyFocusedOutcomeBySession.set(nextItem.session_id, nextRef);
++					}
++				}
++			}
++		}
++
 +		// Drop obsolete local ack entries for removed sessions or newer/active updates
 +		for (const [sid, ackAt] of [...this.localAckBySession.entries()]) {
 +			const live = this.sessions[sid];
-+			if (!live || live.attention === 'work' || live.attention === 'input' || live.attention === 'stall' || live.updated_at > ackAt) {
++			const ref = live ? this.promptRefOf(live) : 0;
++			if (!live || live.attention === 'work' || live.attention === 'input' || live.attention === 'stall' || ref > ackAt) {
 +				this.localAckBySession.delete(sid);
 +			}
 +		}
++		for (const [sid, ackAt] of [...this.abortedAckBySession.entries()]) {
++			const live = this.sessions[sid];
++			const ref = live ? this.promptRefOf(live) : 0;
++			if (!live || live.detail_state !== 'aborted' || ref > ackAt) {
++				this.abortedAckBySession.delete(sid);
++			}
++		}
++		// Reset latched pulse-off ONLY when session leaves Needs Input or a newer prompt arrives.
++		for (const [sid, silencedAt] of [...this.silencedPromptBySession.entries()]) {
++			const live = this.sessions[sid];
++			if (!live || !isNeedsInputDetail(live.detail_state)) {
++				this.silencedPromptBySession.delete(sid);
++				continue;
++			}
++			const ref = this.promptRefOf(live);
++			if (ref > silencedAt) {
++				this.silencedPromptBySession.delete(sid);
++			}
++		}
++		for (const [sid, guardRef] of [...this.alreadyFocusedOutcomeBySession.entries()]) {
++			const live = this.sessions[sid];
++			if (!live || !isClearableOutcome(live.detail_state) || this.promptRefOf(live) !== guardRef) {
++				this.alreadyFocusedOutcomeBySession.delete(sid);
++			}
++		}
++
++		this.handleFocusedTerminalAttention();
 +		this.pushBindings();
 +		this.evaluateDwellForFocused();
 +		this.updateStatusBar();
@@ -23490,45 +24099,86 @@ index 0000000..fdb16b0
 +		return tid ? this.persistedBindings.get(tid) : undefined;
 +	}
 +
++	private handleFocusedTerminalAttention(): void {
++		if (!this.windowFocused || this.focusedInstanceId === undefined) { return; }
++		const instance = this.terminalService.instances.find(i => i.instanceId === this.focusedInstanceId);
++		if (!instance) { return; }
++		const attn = this.getTerminalAttention(instance);
++		if (!attn || !isNeedsInputDetail(attn.detailState)) { return; }
++		const promptRef = attn.attentionSince > 0 ? attn.attentionSince : attn.updatedAt;
++		if (this.silencedPromptBySession.get(attn.sessionId) === promptRef) { return; }
++		this.silencedPromptBySession.set(attn.sessionId, promptRef);
++		this.transport?.sendAttended(attn.sessionId, 'focus', attn.detailState);
++	}
++
 +	getTerminalAttention(instance: ITerminalInstance): ResolvedTerminalAttention | undefined {
-+		if (!this._enabled || !this._connected) { return undefined; }
++		if (!this._enabled) { return undefined; }
 +		const tid = instance.vscodiumTerminalId ?? '';
 +		const binding = this.getEffectiveBinding(instance);
++		const exitedFallback = binding?.exited
++			? { sessionId: binding.sessionId, agent: binding.agent }
++			: undefined;
++		if (!this._connected && !exitedFallback) { return undefined; }
 +		const provisionalSid = binding?.sessionId;
 +		const localAck = provisionalSid ? this.localAckBySession.get(provisionalSid) : undefined;
-+		let item = resolveTerminalAttention(tid, provisionalSid, this.sessions, localAck);
++		let item = resolveTerminalAttention(tid, provisionalSid, this.sessions, localAck, exitedFallback);
 +		if (!item) { return undefined; }
 +		if (!provisionalSid) {
 +			const sidAck = this.localAckBySession.get(item.session_id);
 +			if (sidAck !== undefined) {
-+				item = resolveTerminalAttention(tid, item.session_id, this.sessions, sidAck);
++				item = resolveTerminalAttention(tid, item.session_id, this.sessions, sidAck, exitedFallback);
 +				if (!item) { return undefined; }
 +			}
 +		}
-+		const isFocused = this.windowFocused && this.focusedInstanceId === instance.instanceId;
++		let detailState = item.detail_state;
++		const promptRef = this.promptRefOf(item);
++		if (detailState === 'aborted') {
++			const abortAck = this.abortedAckBySession.get(item.session_id);
++			if (abortAck !== undefined && promptRef <= abortAck) {
++				detailState = 'idle';
++			}
++		}
++		const isInput = isNeedsInputDetail(detailState);
++		const silencedAt = isInput ? this.silencedPromptBySession.get(item.session_id) : undefined;
++		const pulseSilenced = isInput && silencedAt !== undefined && promptRef <= silencedAt;
 +		return {
 +			sessionId: item.session_id,
 +			agent: item.agent !== 'unknown' ? item.agent : (binding?.agent ?? 'unknown'),
-+			attention: item.attention,
++			attention: detailState === 'idle' ? 'idle' : item.attention,
++			detailState,
++			family: detailToFamily(detailState),
 +			rawState: item.raw_state,
++			waitSummary: item.wait_summary,
 +			summary: item.summary,
 +			updatedAt: item.updated_at,
-+			focusedCalm: isFocused && item.attention === 'input',
++			attentionSince: item.attention_since,
++			pulseSilenced,
++			focusedCalm: pulseSilenced,
 +			unread: item.unread,
 +			openAsk: item.open_ask,
 +		};
 +	}
 +
 +	summarizeInstances(instances: readonly ITerminalInstance[]): TileAttentionSummary {
-+		if (!this._enabled || !this._connected) {
++		if (!this._enabled) {
 +			return summarizeTileAttention([]);
 +		}
-+		const items: { attention: AttentionLevel; sessionId?: string; terminalId?: string }[] = [];
++		const items: {
++			attention: AttentionLevel;
++			detail: AttentionDetail;
++			pulseSilenced: boolean;
++			waitSummary?: string;
++			sessionId?: string;
++			terminalId?: string;
++		}[] = [];
 +		for (const instance of instances) {
 +			const attn = this.getTerminalAttention(instance);
 +			if (attn) {
 +				items.push({
 +					attention: attn.attention,
++					detail: attn.detailState,
++					pulseSilenced: attn.pulseSilenced,
++					waitSummary: attn.waitSummary || undefined,
 +					sessionId: attn.sessionId,
 +					terminalId: instance.vscodiumTerminalId,
 +				});
@@ -23546,7 +24196,6 @@ index 0000000..fdb16b0
 +		if (!ownTileId) {
 +			return { surface: 'standalone' };
 +		}
-+		// Check if hosted inside an auxiliary promoted surface window
 +		const ownerDoc = instance.domElement?.ownerDocument;
 +		const auxSurfaceId = ownerDoc?.body?.dataset?.workingAreaSurface;
 +		if (auxSurfaceId) {
@@ -23566,6 +24215,7 @@ index 0000000..fdb16b0
 +			const fallbackItem = !binding ? resolveTerminalAttention(tid, undefined, this.sessions, undefined) : undefined;
 +			const sessionId = binding?.sessionId ?? fallbackItem?.session_id;
 +			if (!sessionId) { continue; }
++			const attn = this.getTerminalAttention(instance);
 +			const { surface, tileId } = this.resolveSurfaceForInstance(instance);
 +			reports.push({
 +				terminalId: tid,
@@ -23573,12 +24223,14 @@ index 0000000..fdb16b0
 +				agent: binding?.agent ?? fallbackItem?.agent ?? 'unknown',
 +				writable: binding?.writable ?? true,
 +				focused: this.windowFocused && this.focusedInstanceId === instance.instanceId,
++				inputSilenced: attn?.pulseSilenced === true,
++				exited: binding?.exited === true,
 +				lastActiveAt: this.lastActiveByInstance.get(instance.instanceId) ?? 0,
 +				surface,
 +				tileId,
 +			});
 +		}
-+		const sig = JSON.stringify([ownTileId ?? '', reports.map(r => [r.terminalId, r.sessionId, r.agent, r.writable, r.focused, r.surface, r.tileId ?? ''])]);
++		const sig = JSON.stringify([ownTileId ?? '', reports.map(r => [r.terminalId, r.sessionId, r.agent, r.writable, r.focused, r.inputSilenced, r.exited, r.surface, r.tileId ?? ''])]);
 +		if (!force && sig === this.lastBindingsSignature) {
 +			return;
 +		}
@@ -23605,7 +24257,13 @@ index 0000000..fdb16b0
 +			return;
 +		}
 +		const attn = this.getTerminalAttention(instance);
-+		if (!attn || (attn.attention !== 'done' && attn.attention !== 'fail')) {
++		if (!attn || !isClearableOutcome(attn.detailState)) {
++			this.cancelDwell();
++			return;
++		}
++		const outcomeRef = attn.attentionSince > 0 ? attn.attentionSince : attn.updatedAt;
++		// Guard: if the turn ended while already focused, stay visible until keypress or blur->refocus.
++		if (this.alreadyFocusedOutcomeBySession.get(attn.sessionId) === outcomeRef) {
 +			this.cancelDwell();
 +			return;
 +		}
@@ -23613,12 +24271,12 @@ index 0000000..fdb16b0
 +			this.dwellTarget
 +			&& this.dwellTarget.instanceId === instance.instanceId
 +			&& this.dwellTarget.sessionId === attn.sessionId
-+			&& this.dwellTarget.updatedAt === attn.updatedAt
++			&& this.dwellTarget.outcomeRef === outcomeRef
 +		) {
 +			return;
 +		}
 +		this.cancelDwell();
-+		this.dwellTarget = { instanceId: instance.instanceId, sessionId: attn.sessionId, updatedAt: attn.updatedAt, state: attn.attention };
++		this.dwellTarget = { instanceId: instance.instanceId, sessionId: attn.sessionId, outcomeRef, detail: attn.detailState };
 +		this.dwellTimer = setTimeout(() => {
 +			this.dwellTimer = undefined;
 +			const target = this.dwellTarget;
@@ -23634,20 +24292,26 @@ index 0000000..fdb16b0
 +	private acknowledgeInstance(instance: ITerminalInstance, trigger: 'dwell' | 'input'): void {
 +		const attn = this.getTerminalAttention(instance);
 +		if (!attn) { return; }
-+		if (attn.attention === 'done' || attn.attention === 'fail') {
++		const outcomeRef = attn.attentionSince > 0 ? attn.attentionSince : attn.updatedAt;
++		if (isClearableOutcome(attn.detailState)) {
 +			this.cancelDwell();
-+			this.localAckBySession.set(attn.sessionId, attn.updatedAt);
-+			this.transport?.sendAttended(attn.sessionId, trigger, attn.attention);
++			this.alreadyFocusedOutcomeBySession.delete(attn.sessionId);
++			const watermark = outcomeRef > 0 ? outcomeRef : Math.floor(Date.now() / 1000);
++			this.localAckBySession.set(attn.sessionId, watermark);
++			this.transport?.sendAttended(attn.sessionId, trigger, attn.detailState);
 +			this.updateStatusBar();
 +			this._onDidChangeAttention.fire();
-+		} else if (attn.attention === 'input' && trigger === 'input') {
-+			// Dismiss floating desktop popup while keeping Needs input active until agent resumes.
-+			this.transport?.sendAttended(attn.sessionId, 'input', 'input');
++		} else if (attn.detailState === 'aborted' && trigger === 'input') {
++			const watermark = outcomeRef > 0 ? outcomeRef : Math.floor(Date.now() / 1000);
++			this.abortedAckBySession.set(attn.sessionId, watermark);
++			this.updateStatusBar();
++			this._onDidChangeAttention.fire();
++		} else if (isNeedsInputDetail(attn.detailState) && trigger === 'input') {
++			this.transport?.sendAttended(attn.sessionId, 'input', attn.detailState);
 +		}
 +	}
 +
 +	private updateStatusBar(): void {
-+		// In Working Area tiles, the tile header owns roll-up badges; show status-bar + panel badge in standalone windows.
 +		const inWorkingArea = Boolean(this.tileIdProvider?.());
 +		if (inWorkingArea || !this._enabled || !this._connected) {
 +			this.statusEntry.clear();
@@ -23658,7 +24322,7 @@ index 0000000..fdb16b0
 +		const alertCount = summary.counts.input + summary.counts.fail + summary.counts.done + summary.counts.stall;
 +		if (alertCount > 0 && this.activityService?.showViewActivity) {
 +			const label = summary.counts.input > 0 ? 'needing input'
-+				: summary.counts.fail > 0 ? 'failed'
++				: summary.counts.fail > 0 ? 'failed or at limit'
 +					: summary.counts.done > 0 ? 'completed'
 +						: 'stalled';
 +			this.viewActivity.value = this.activityService.showViewActivity(TERMINAL_VIEW_ID, {
@@ -23667,12 +24331,17 @@ index 0000000..fdb16b0
 +		} else {
 +			this.viewActivity.clear();
 +		}
++		const dc = summary.detailCounts;
 +		const parts: string[] = [];
-+		if (summary.counts.input > 0) { parts.push(`? ${summary.counts.input} input`); }
-+		if (summary.counts.fail > 0) { parts.push(`! ${summary.counts.fail} fail`); }
-+		if (summary.counts.done > 0) { parts.push(`✓ ${summary.counts.done} done`); }
-+		if (summary.counts.stall > 0) { parts.push(`⏳ ${summary.counts.stall} stall`); }
-+		if (!parts.length && summary.counts.work > 0) { parts.push(`$(sync~spin) ${summary.counts.work} working`); }
++		if (dc.approval > 0) { parts.push(`! ${dc.approval} approval`); }
++		if (dc.question > 0) { parts.push(`? ${dc.question} question`); }
++		if (dc.review > 0) { parts.push(`◎ ${dc.review} review`); }
++		if (dc.fail > 0) { parts.push(`✗ ${dc.fail} fail`); }
++		if (dc.limit > 0) { parts.push(`⊘ ${dc.limit} limit`); }
++		if (dc.done > 0) { parts.push(`✓ ${dc.done} done`); }
++		if (dc.stall > 0) { parts.push(`⏳ ${dc.stall} stall`); }
++		if (dc.waiting_bg > 0) { parts.push(`◷ ${dc.waiting_bg} waiting`); }
++		if (!parts.length && (dc.work + dc.starting) > 0) { parts.push(`$(sync~spin) ${dc.work + dc.starting} working`); }
 +		if (!parts.length) {
 +			this.statusEntry.clear();
 +			return;
@@ -23719,7 +24388,6 @@ index 0000000..fdb16b0
 +		}
 +		if (!target) { return false; }
 +
-+		// 1. Check ProjectAreaEditorInput nested terminals
 +		for (const group of this.editorGroupsService.groups) {
 +			for (const editor of group.editors) {
 +				if (editor instanceof ProjectAreaEditorInput) {
@@ -23747,7 +24415,6 @@ index 0000000..fdb16b0
 +			}
 +		}
 +
-+		// 2. Check promoted terminal tiles or standalone editor terminals
 +		for (const group of this.editorGroupsService.groups) {
 +			for (const editor of group.editors) {
 +				if (editor instanceof TerminalEditorInput && editor.terminalInstance === target) {
@@ -23759,7 +24426,6 @@ index 0000000..fdb16b0
 +			}
 +		}
 +
-+		// 3. Standalone bottom-panel terminal
 +		this.terminalService.setActiveInstance(target);
 +		await this.terminalService.revealActiveTerminal(false);
 +		await target.focus(true);
@@ -23934,7 +24600,7 @@ index 3bf35662d68..17b10c8ea43 100644
  	}
  
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts b/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts
-index 4c79ff0..e8398ea 100644
+index 4c79ff0..e8b665b 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts
 @@ -57,7 +57,8 @@ import { PANEL_BACKGROUND, SIDE_BAR_BACKGROUND } from '../../../common/theme.js'
@@ -23959,11 +24625,11 @@ index 4c79ff0..e8398ea 100644
  		this._onDidChangeTarget.fire(value);
  	}
  
-+	private readonly _onDidChangeAgentBinding = this._register(new Emitter<{ readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean } | undefined>());
++	private readonly _onDidChangeAgentBinding = this._register(new Emitter<{ readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean; readonly exited?: boolean } | undefined>());
 +	readonly onDidChangeAgentBinding = this._onDidChangeAgentBinding.event;
-+	private _agentSessionBinding: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean } | undefined;
++	private _agentSessionBinding: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean; readonly exited?: boolean } | undefined;
 +	get agentSessionBinding() { return this._agentSessionBinding; }
-+	restoreAgentSessionBinding(binding: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean }): void {
++	restoreAgentSessionBinding(binding: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean; readonly exited?: boolean }): void {
 +		if (!this._agentSessionBinding) {
 +			this._agentSessionBinding = binding;
 +			this._onDidChangeAgentBinding.fire(binding);
@@ -24026,7 +24692,7 @@ index 4c79ff0..e8398ea 100644
  			// Ignore exceptions if the terminal is already disposed
  			if (!this.isDisposed) {
  				throw err;
-@@ -827,6 +870,29 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -827,6 +870,32 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  			disableShellIntegrationReporting,
  		}, this.onDidExecuteText);
  		this.xterm = xterm;
@@ -24040,12 +24706,15 @@ index 4c79ff0..e8398ea 100644
 +				this._onDidChangeAgentBinding.fire(undefined);
 +				return true;
 +			}
-+			const next = { sessionId: parsed.sessionId, agent: parsed.agent, writable: parsed.writable };
++			const next = parsed.kind === 'exit'
++				? { sessionId: parsed.sessionId, agent: parsed.agent, writable: false, exited: true }
++				: { sessionId: parsed.sessionId, agent: parsed.agent, writable: parsed.writable, exited: false };
 +			if (
 +				!this._agentSessionBinding
 +				|| this._agentSessionBinding.sessionId !== next.sessionId
 +				|| this._agentSessionBinding.agent !== next.agent
 +				|| this._agentSessionBinding.writable !== next.writable
++				|| Boolean(this._agentSessionBinding.exited) !== Boolean(next.exited)
 +			) {
 +				this._agentSessionBinding = next;
 +				this._onDidChangeAgentBinding.fire(next);
@@ -24056,7 +24725,7 @@ index 4c79ff0..e8398ea 100644
  		this._resizeDebouncer = this._register(new TerminalResizeDebouncer(
  			() => this._isVisible,
  			() => xterm,
-@@ -1307,6 +1373,11 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1307,6 +1376,11 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  	}
  
  	override dispose(reason?: TerminalExitReason): void {
@@ -24068,7 +24737,7 @@ index 4c79ff0..e8398ea 100644
  		if (this.shellLaunchConfig.type === 'Task' && reason === TerminalExitReason.Process && this._exitCode !== 0 && !this.shellLaunchConfig.waitOnExit) {
  			return;
  		}
-@@ -1384,6 +1455,30 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1384,6 +1458,30 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  		this.dispose(reason);
  	}
  
@@ -24099,7 +24768,7 @@ index 4c79ff0..e8398ea 100644
  	focus(force?: boolean): void {
  		this._refreshAltBufferContextKey();
  		if (!this.xterm) {
-@@ -1517,6 +1612,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1517,6 +1615,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  		);
  		this.capabilities.add(processManager.capabilities);
  		this._register(processManager.onProcessReady(async (e) => {
@@ -24107,7 +24776,7 @@ index 4c79ff0..e8398ea 100644
  			this._onProcessIdReady.fire(this);
  			this._initialCwd = await this.getInitialCwd();
  			// Set the initial name based on the _resolved_ shell launch config, this will also
-@@ -1616,12 +1712,14 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1616,12 +1715,14 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  	}
  
  	private async _createProcess(): Promise<void> {
@@ -24123,7 +24792,7 @@ index 4c79ff0..e8398ea 100644
  		if (this._workspaceContextService.getWorkspace().folders.length === 0 && this._cwd && this._userHome && normalizeDriveLetter(this._cwd) !== normalizeDriveLetter(this._userHome)) {
  			// something strange is going on if cwd is not userHome in an empty workspace
  			this._onProcessExit({
-@@ -1719,10 +1817,15 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1719,10 +1820,15 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  	 * through user action.
  	 */
  	private async _onProcessExit(exitCodeOrError?: number | ITerminalLaunchError): Promise<void> {
@@ -24139,7 +24808,7 @@ index 4c79ff0..e8398ea 100644
  		const parsedExitResult = parseExitResult(exitCodeOrError, this.shellLaunchConfig, this._processManager.processState, this._initialCwd);
  
  		if (this._usedShellIntegrationInjection && this._processManager.processState === ProcessState.KilledDuringLaunch && parsedExitResult?.code !== 0) {
-@@ -1882,9 +1985,13 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1882,9 +1988,13 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  	}
  
  	async reuseTerminal(shell: IShellLaunchConfig, reset: boolean = false): Promise<void> {
@@ -24153,7 +24822,7 @@ index 4c79ff0..e8398ea 100644
  			return;
  		}
  
-@@ -1893,7 +2000,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1893,7 +2003,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  		this._pressAnyKeyToCloseListener = undefined;
  
  		const xterm = this.xterm;
@@ -24162,7 +24831,7 @@ index 4c79ff0..e8398ea 100644
  			if (!reset) {
  				// Ensure new processes' output starts at start of new line
  				await new Promise<void>(r => xterm.raw.write('\n\x1b[G', r));
-@@ -1918,7 +2025,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1918,7 +2028,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  		// Dispose the environment info widget if it exists
  		this.statusList.remove(TerminalStatus.RelaunchNeeded);
  
@@ -24171,7 +24840,7 @@ index 4c79ff0..e8398ea 100644
  			// HACK: Force initialText to be non-falsy for reused terminals such that the
  			// conptyInheritCursor flag is passed to the node-pty, this flag can cause a Window to stop
  			// responding in Windows 10 1903 so we only want to use it when something is definitely written
-@@ -1932,6 +2039,8 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1932,6 +2042,8 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  		await this._processManager.relaunch(this._shellLaunchConfig, this._cols || Constants.DefaultCols, this._rows || Constants.DefaultRows, reset).then(result => {
  			if (result) {
  				if (hasKey(result, { message: true })) {
@@ -24180,7 +24849,7 @@ index 4c79ff0..e8398ea 100644
  					this._onProcessExit(result);
  				} else if (hasKey(result, { injectedArgs: true })) {
  					this._injectedArgs = result.injectedArgs;
-@@ -1942,6 +2051,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1942,6 +2054,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  
  	@debounce(1000)
  	relaunch(): void {
@@ -24188,7 +24857,7 @@ index 4c79ff0..e8398ea 100644
  		// Clear the attachPersistentProcess flag to ensure we create a new process
  		// instead of trying to reattach to the existing one during relaunch.
  		const shellLaunchConfig = { ...this._shellLaunchConfig };
-@@ -1986,6 +2096,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
+@@ -1986,6 +2099,7 @@ export class TerminalInstance extends Disposable implements ITerminalInstance {
  		const trusted = this._isRemoteResolverTerminal || await this._trust();
  		const isRemoteTerminal = !!this.remoteAuthority;
  		if (!trusted && !(isRemoteTerminal && this._workbenchEnvironmentService.remoteAuthority)) {
@@ -24449,20 +25118,21 @@ index 08dd402..c47142c 100644
  			let location: TerminalLocation | { viewColumn: number; preserveState?: boolean } | { splitActiveTerminal: boolean } | undefined;
  			if (splitActiveTerminal) {
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalTabsList.ts b/src/vs/workbench/contrib/terminal/browser/terminalTabsList.ts
-index ad97f63..08921b4 100644
+index ad97f63..b5aa81b 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalTabsList.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalTabsList.ts
-@@ -13,7 +13,9 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
+@@ -13,7 +13,10 @@ import { ThemeIcon } from '../../../../base/common/themables.js';
  import { ITerminalConfigurationService, ITerminalGroupService, ITerminalInstance, ITerminalService, ITerminalEditingService, TerminalDataTransfers } from './terminal.js';
  import { localize } from '../../../../nls.js';
  import * as DOM from '../../../../base/browser/dom.js';
 +import { MarkdownString } from '../../../../base/common/htmlContent.js';
  import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
++import { detailGlyph, detailLabel } from '../../../../platform/multiplexer/common/terminalAttention.js';
 +import { ITerminalAttentionService } from './terminalAttentionService.js';
  import { ActionBar } from '../../../../base/browser/ui/actionbar/actionbar.js';
  import { MenuItemAction } from '../../../../platform/actions/common/actions.js';
  import { MenuEntryActionViewItem } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
-@@ -90,6 +92,7 @@ export class TerminalTabList extends WorkbenchList<ITerminalInstance> {
+@@ -90,6 +93,7 @@ export class TerminalTabList extends WorkbenchList<ITerminalInstance> {
  		@IStorageService private readonly _storageService: IStorageService,
  		@ILifecycleService lifecycleService: ILifecycleService,
  		@IHoverService private readonly _hoverService: IHoverService,
@@ -24470,7 +25140,7 @@ index ad97f63..08921b4 100644
  	) {
  		super('TerminalTabsList', container,
  			{
-@@ -139,6 +142,7 @@ export class TerminalTabList extends WorkbenchList<ITerminalInstance> {
+@@ -139,6 +143,7 @@ export class TerminalTabList extends WorkbenchList<ITerminalInstance> {
  				this.refresh();
  			}),
  			this._storageService.onDidChangeValue(StorageScope.APPLICATION, TerminalStorageKeys.TabsShowDetailed, this.disposables)(() => this.refresh()),
@@ -24478,7 +25148,7 @@ index ad97f63..08921b4 100644
  		];
  
  		// Dispose of instance listeners on shutdown to avoid extra work and so tabs don't disappear
-@@ -286,11 +290,13 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
+@@ -286,11 +291,13 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
  		@IStorageService private readonly _storageService: IStorageService,
  		@IThemeService private readonly _themeService: IThemeService,
  		@ICommandService private readonly _commandService: ICommandService,
@@ -24492,7 +25162,7 @@ index ad97f63..08921b4 100644
  		const context: { hoverActions?: IHoverAction[] } = {};
  		const templateDisposables = new DisposableStore();
  
-@@ -330,6 +336,7 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
+@@ -330,6 +337,7 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
  
  		return {
  			element,
@@ -24500,36 +25170,36 @@ index ad97f63..08921b4 100644
  			label,
  			actionBar,
  			context,
-@@ -349,6 +356,22 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
+@@ -349,6 +357,21 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
  
  		template.element.classList.toggle('has-text', hasText);
  		template.element.classList.toggle('is-active', this._terminalGroupService.activeInstance === instance);
 +		const attn = this._terminalAttentionService?.getTerminalAttention(instance);
-+		if (attn && attn.attention !== 'idle') {
-+			template.element.dataset.attentionState = attn.attention;
-+			template.element.classList.toggle('focused-calm', attn.focusedCalm);
-+			template.attentionIcon.className = `terminal-tab-attention-icon ${attn.attention}`;
-+			template.attentionIcon.textContent = attn.attention === 'input' ? '?'
-+				: attn.attention === 'fail' ? '!'
-+					: attn.attention === 'done' ? '✓'
-+						: attn.attention === 'stall' ? '⏳'
-+							: '';
++		if (attn && attn.detailState !== 'idle') {
++			template.element.dataset.attentionState = attn.family;
++			template.element.dataset.attentionDetail = attn.detailState;
++			template.element.classList.toggle('pulse-silenced', attn.pulseSilenced);
++			template.element.classList.toggle('focused-calm', attn.pulseSilenced);
++			template.attentionIcon.className = `terminal-tab-attention-icon ${attn.detailState}`;
++			template.attentionIcon.textContent = detailGlyph(attn.detailState);
 +		} else {
 +			delete template.element.dataset.attentionState;
-+			template.element.classList.remove('focused-calm');
++			delete template.element.dataset.attentionDetail;
++			template.element.classList.remove('pulse-silenced', 'focused-calm');
 +			template.attentionIcon.className = 'terminal-tab-attention-icon';
 +			template.attentionIcon.textContent = '';
 +		}
  
  		let prefix: string = '';
  		if (group.terminalInstances.length > 1) {
-@@ -410,6 +433,13 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
+@@ -410,6 +433,14 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
  			extraClasses.push(...uriClasses);
  		}
  
-+		const hoverMarkdown = attn && attn.attention !== 'idle'
++		const attnDetailText = attn ? (attn.waitSummary || attn.summary) : '';
++		const hoverMarkdown = attn && attn.detailState !== 'idle'
 +			? new MarkdownString(
-+				`**${attn.attention.toUpperCase()} (${attn.agent})**${attn.summary ? `: ${attn.summary}` : ''}\n\n---\n\n` +
++				`**${detailLabel(attn.detailState)} (${attn.agent})**${attn.pulseSilenced ? ' _(calmed)_' : ''}${attnDetailText ? `: ${attnDetailText}` : ''}\n\n---\n\n` +
 +				(typeof hoverInfo.content === 'string' ? hoverInfo.content : hoverInfo.content.value)
 +			)
 +			: hoverInfo.content;
@@ -24537,7 +25207,7 @@ index ad97f63..08921b4 100644
  		template.label.setResource({
  			resource: instance.resource,
  			name: label,
-@@ -420,7 +450,7 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
+@@ -420,7 +451,7 @@ class TerminalTabsRenderer implements IListRenderer<ITerminalInstance, ITerminal
  				badges: hasText
  			},
  			title: {
@@ -24546,7 +25216,7 @@ index ad97f63..08921b4 100644
  				markdownNotSupportedFallback: undefined
  			},
  			extraClasses
-@@ -505,6 +535,7 @@ interface ITerminalTabsRendererOptions {
+@@ -505,6 +536,7 @@ interface ITerminalTabsRendererOptions {
  
  interface ITerminalTabEntryTemplate {
  	readonly element: HTMLElement;
@@ -25031,10 +25701,10 @@ index 00000000000..21577e45c8b
 +});
 diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts
 new file mode 100644
-index 0000000..69b82c3
+index 0000000..3b97772
 --- /dev/null
 +++ b/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,322 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -25046,7 +25716,7 @@ index 0000000..69b82c3
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
 +import { IConfigurationService } from '../../../../../platform/configuration/common/configuration.js';
 +import { IStorageService } from '../../../../../platform/storage/common/storage.js';
-+import type { AttentionLevel, AttentionSnapshotPayload, TerminalBindingReport } from '../../../../../platform/multiplexer/common/terminalAttention.js';
++import type { AttentionDetail, AttentionLevel, AttentionSnapshotPayload, SessionAttentionItem, TerminalBindingReport } from '../../../../../platform/multiplexer/common/terminalAttention.js';
 +import { IActivityService } from '../../../../services/activity/common/activity.js';
 +import { IEditorGroupsService } from '../../../../services/editor/common/editorGroupsService.js';
 +import { IEditorService } from '../../../../services/editor/common/editorService.js';
@@ -25055,17 +25725,43 @@ index 0000000..69b82c3
 +import { ITerminalEditorService, ITerminalInstance, ITerminalService } from '../../browser/terminal.js';
 +import { ITerminalAttentionTransport, TerminalAttentionService } from '../../browser/terminalAttentionService.js';
 +
-+suite('TerminalAttentionService Smart Split & Fallback Correlation', () => {
++suite('TerminalAttentionService Smart Split, Latched Pulse-Off & Lifecycle Guards', () => {
 +	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	function makeSession(overrides: Partial<SessionAttentionItem>): SessionAttentionItem {
++		const sid = overrides.session_id ?? '11111111-1111-4111-8111-111111111111';
++		return {
++			session_id: sid,
++			agent: 'agy',
++			attention: 'done',
++			detail_state: 'done',
++			raw_state: 'completed',
++			stop_outcome: 'done',
++			attended_at: 0,
++			attention_since: 500,
++			wait_summary: '',
++			needs: false,
++			unread: 1,
++			open_ask: false,
++			thread_key: `session:${sid}`,
++			latest_kind: 'session_complete',
++			summary: 'Build complete',
++			machine: 'itcupsws',
++			slug: 'vscodium',
++			terminal_id: '',
++			updated_at: 500,
++			...overrides,
++		};
++	}
 +
 +	function createFakeInstance(id: number, tid: string) {
 +		const onData = store.add(new Emitter<string>());
 +		const onDidInputData = store.add(new Emitter<string>());
 +		const onDidFocus = store.add(new Emitter<ITerminalInstance>());
 +		const onDidBlur = store.add(new Emitter<ITerminalInstance>());
-+		const onDidChangeAgentBinding = store.add(new Emitter<{ readonly sessionId: string; readonly agent: 'agy' | 'omp'; readonly writable: boolean } | undefined>());
++		const onDidChangeAgentBinding = store.add(new Emitter<{ readonly sessionId: string; readonly agent: 'agy' | 'omp'; readonly writable: boolean; readonly exited?: boolean } | undefined>());
 +
-+		let binding: { readonly sessionId: string; readonly agent: 'agy' | 'omp'; readonly writable: boolean } | undefined;
++		let binding: { readonly sessionId: string; readonly agent: 'agy' | 'omp'; readonly writable: boolean; readonly exited?: boolean } | undefined;
 +		const instance = {
 +			instanceId: id,
 +			vscodiumTerminalId: tid,
@@ -25084,7 +25780,7 @@ index 0000000..69b82c3
 +			emitUserInput: (s: string) => onDidInputData.fire(s),
 +			focus: () => onDidFocus.fire(instance),
 +			blur: () => onDidBlur.fire(instance),
-+			setBinding: (b: { readonly sessionId: string; readonly agent: 'agy' | 'omp'; readonly writable: boolean } | undefined) => {
++			setBinding: (b: { readonly sessionId: string; readonly agent: 'agy' | 'omp'; readonly writable: boolean; readonly exited?: boolean } | undefined) => {
 +				binding = b;
 +				onDidChangeAgentBinding.fire(b);
 +			},
@@ -25102,7 +25798,7 @@ index 0000000..69b82c3
 +
 +		const storage = new Map<string, string>();
 +		const sentBindings: TerminalBindingReport[][] = [];
-+		const sentAttended: { sessionId: string; trigger: string; observedState: AttentionLevel }[] = [];
++		const sentAttended: { sessionId: string; trigger: string; observedState: AttentionDetail | AttentionLevel }[] = [];
 +		const viewActivities: unknown[] = [];
 +
 +		const transport: ITerminalAttentionTransport = {
@@ -25152,6 +25848,7 @@ index 0000000..69b82c3
 +		return {
 +			service,
 +			pushSnapshot: (payload: AttentionSnapshotPayload) => onDidChangeSnapshot.fire(payload),
++			setWindowFocus: (focused: boolean) => onDidChangeFocus.fire(focused),
 +			sentBindings,
 +			sentAttended,
 +			viewActivities,
@@ -25168,47 +25865,32 @@ index 0000000..69b82c3
 +		h.pushSnapshot({
 +			connected: true,
 +			sessions: {
-+				[sid]: {
-+					session_id: sid,
-+					agent: 'agy',
-+					attention: 'done',
-+					raw_state: 'idle',
-+					needs: false,
-+					unread: 1,
-+					open_ask: false,
-+					thread_key: `session:${sid}`,
-+					latest_kind: 'session_complete',
-+					summary: 'Build complete',
-+					machine: 'itcupsws',
-+					slug: 'vscodium',
-+					terminal_id: tid,
-+					updated_at: 500,
-+				},
++				[sid]: makeSession({ session_id: sid, terminal_id: tid, detail_state: 'done', attention: 'done', attention_since: 500, updated_at: 500 }),
 +			},
 +		});
 +
 +		// Fallback terminal_id correlation must immediately push binding upstream so Hub Notifier can focus it
 +		assert.ok(h.sentBindings.some(batch => batch.some(b => b.sessionId === sid && b.terminalId === tid)));
-+		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.attention, 'done');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'done');
 +		assert.ok(h.viewActivities.length > 0, 'Standalone window should set TERMINAL view badge');
 +
 +		// Focus terminal and emit noisy PTY output — must NOT clear Done immediately!
 +		fake.focus();
 +		fake.emitPtyOutput('prompt> \r\n');
 +		assert.strictEqual(h.sentAttended.length, 0);
-+		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.attention, 'done');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'done');
 +
 +		// Real user keyboard input (onDidInputData) clears Done immediately and notifies Hub Notifier
 +		fake.emitUserInput('ls\r');
 +		assert.strictEqual(h.sentAttended.length, 1);
 +		assert.deepStrictEqual(h.sentAttended[0], { sessionId: sid, trigger: 'input', observedState: 'done' });
-+		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.attention, 'idle');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'idle');
 +
-+		// Blur before dwell completes cancels cleanly
++		// Blur cancels cleanly
 +		fake.blur();
 +	});
 +
-+	test('OSC detach unconditionally clears persisted binding', () => {
++	test('latches pulseSilenced on focus across blur and heartbeats, sends focus trigger, and resets only on new prompt', () => {
 +		const tid = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 +		const sid = '22222222-2222-4222-8222-222222222222';
 +		const fake = createFakeInstance(2, tid);
@@ -25218,35 +25900,131 @@ index 0000000..69b82c3
 +		h.pushSnapshot({
 +			connected: true,
 +			sessions: {
-+				[sid]: {
++				[sid]: makeSession({
 +					session_id: sid,
 +					agent: 'omp',
 +					attention: 'input',
++					detail_state: 'question',
 +					raw_state: 'waiting',
++					stop_outcome: '',
 +					needs: true,
-+					unread: 1,
 +					open_ask: true,
-+					thread_key: `session:${sid}`,
 +					latest_kind: 'question',
 +					summary: 'Approve?',
-+					machine: 'itcupsws',
-+					slug: 'vscodium',
-+					terminal_id: '',
++					attention_since: 600,
 +					updated_at: 600,
-+				},
++				}),
 +			},
 +		});
-+		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.attention, 'input');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.pulseSilenced, false);
 +
-+		// Needs input calms on focus without auto-clearing on user keystroke
++		// Focusing latches pulseSilenced, notifies Hub Notifier with trigger='focus', and reports inputSilenced=true
 +		fake.focus();
-+		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.focusedCalm, true);
-+		fake.emitUserInput('y');
-+		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.attention, 'input');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.pulseSilenced, true);
++		assert.strictEqual(h.sentAttended.at(-1)?.trigger, 'focus');
++		assert.strictEqual(h.sentAttended.at(-1)?.observedState, 'question');
++		assert.strictEqual(h.sentBindings.at(-1)?.[0]?.inputSilenced, true);
++
++		// Clicking away (blur) keeps pulseSilenced latched!
++		fake.blur();
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.pulseSilenced, true);
++		assert.strictEqual(h.sentBindings.at(-1)?.[0]?.inputSilenced, true);
++
++		// Benign heartbeat bumping updated_at while attention_since is unchanged must NOT re-pulse!
++		h.pushSnapshot({
++			connected: true,
++			sessions: {
++				[sid]: makeSession({
++					session_id: sid,
++					agent: 'omp',
++					attention: 'input',
++					detail_state: 'question',
++					raw_state: 'waiting',
++					stop_outcome: '',
++					needs: true,
++					open_ask: true,
++					latest_kind: 'question',
++					summary: 'Approve?',
++					attention_since: 600,
++					updated_at: 645,
++				}),
++			},
++		});
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.pulseSilenced, true);
++
++		// A brand-new prompt (attention_since advances) resets pulseSilenced back to false
++		h.pushSnapshot({
++			connected: true,
++			sessions: {
++				[sid]: makeSession({
++					session_id: sid,
++					agent: 'omp',
++					attention: 'input',
++					detail_state: 'approval',
++					raw_state: 'waiting',
++					stop_outcome: '',
++					needs: true,
++					open_ask: true,
++					latest_kind: 'permission',
++					summary: 'Run deploy?',
++					attention_since: 700,
++					updated_at: 700,
++				}),
++			},
++		});
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.pulseSilenced, false);
 +
 +		// Detach clears binding immediately
 +		fake.setBinding(undefined);
 +		assert.strictEqual(h.service.getTerminalAttention(fake.instance), undefined);
++	});
++
++	test('guards already-focused turns from auto-clearing until keypress or blur->refocus, and preserves sticky exit', async () => {
++		const tid = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
++		const sid = '33333333-3333-4333-8333-333333333333';
++		const fake = createFakeInstance(3, tid);
++		const h = createService([fake.instance]);
++
++		fake.setBinding({ sessionId: sid, agent: 'agy', writable: true });
++		fake.focus();
++		h.pushSnapshot({
++			connected: true,
++			sessions: {
++				[sid]: makeSession({ session_id: sid, detail_state: 'work', attention: 'work', raw_state: 'working', stop_outcome: '', attention_since: 800, updated_at: 800 }),
++			},
++		});
++
++		// Turn finishes while terminal is ALREADY focused -> must NOT start dwell timer
++		h.pushSnapshot({
++			connected: true,
++			sessions: {
++				[sid]: makeSession({ session_id: sid, detail_state: 'done', attention: 'done', raw_state: 'completed', stop_outcome: 'done', attention_since: 810, updated_at: 810 }),
++			},
++		});
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'done');
++		assert.strictEqual(h.sentAttended.length, 0);
++
++		// Keypress clears it immediately
++		fake.emitUserInput('\r');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'idle');
++		assert.strictEqual(h.sentAttended.at(-1)?.trigger, 'input');
++
++		// Aborted clears on keypress
++		h.pushSnapshot({
++			connected: true,
++			sessions: {
++				[sid]: makeSession({ session_id: sid, detail_state: 'aborted', attention: 'idle', raw_state: 'aborted', stop_outcome: 'aborted', attention_since: 820, updated_at: 820 }),
++			},
++		});
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'aborted');
++		fake.emitUserInput('a');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'idle');
++
++		// Clean CLI exit (OSC state=exit) retains sticky ended even after server removes session
++		fake.setBinding({ sessionId: sid, agent: 'agy', writable: true, exited: true });
++		h.pushSnapshot({ connected: true, sessions: {} });
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'ended');
++		fake.blur();
 +	});
 +});
 diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalProcessManager.test.ts
@@ -26187,10 +26965,10 @@ index 00000000000..b0d23884a6d
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 new file mode 100644
-index 00000000000..815107412d9
+index 0000000..b5faacf
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
-@@ -0,0 +1,876 @@
+@@ -0,0 +1,906 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -26263,6 +27041,10 @@ index 00000000000..815107412d9
 +	parseSyncedMachineMetadata
 +} from '../../../platform/multiplexer/common/machineTint.js';
 +import {
++	detailGlyph,
++	detailLabel,
++	detailToFamily,
++	type AttentionFamily,
 +	type AttentionSnapshotPayload,
 +	type TileAttentionSummary
 +} from '../../../platform/multiplexer/common/terminalAttention.js';
@@ -26848,13 +27630,35 @@ index 00000000000..815107412d9
 +		}
 +	}
 +
-+	private attentionPillLabel(summary: TileAttentionSummary, compactLabel = false): { readonly level: 'input' | 'fail' | 'done' | 'stall' | 'work'; readonly text: string } | undefined {
-+		if (summary.counts.input > 0) { return { level: 'input', text: compactLabel ? `? ${summary.counts.input}` : `? ${summary.counts.input} input` }; }
-+		if (summary.counts.fail > 0) { return { level: 'fail', text: compactLabel ? `! ${summary.counts.fail}` : `! ${summary.counts.fail} fail` }; }
-+		if (summary.counts.done > 0) { return { level: 'done', text: compactLabel ? `✓ ${summary.counts.done}` : `✓ ${summary.counts.done} done` }; }
-+		if (summary.counts.stall > 0) { return { level: 'stall', text: `⏳ ${summary.counts.stall}` }; }
-+		if (summary.counts.work > 0) { return { level: 'work', text: `↻ ${summary.counts.work}` }; }
-+		return undefined;
++	private attentionPillLabel(summary: TileAttentionSummary, compactLabel = false): { readonly family: AttentionFamily; readonly silenced: boolean; readonly text: string } | undefined {
++		const detail = summary.highestDetail;
++		const family = detailToFamily(detail);
++		if (family === 'quiet') {
++			if (detail === 'aborted' && summary.detailCounts.aborted > 0) {
++				return { family: 'quiet', silenced: false, text: compactLabel ? `■ ${summary.detailCounts.aborted}` : `■ ${summary.detailCounts.aborted} aborted` };
++			}
++			if (detail === 'ended' && summary.detailCounts.ended > 0) {
++				return { family: 'quiet', silenced: false, text: compactLabel ? `⏹ ${summary.detailCounts.ended}` : `⏹ ${summary.detailCounts.ended} ended` };
++			}
++			return undefined;
++		}
++		const glyph = detailGlyph(detail) || '↻';
++		const word = detailLabel(detail).toLowerCase();
++		const count = family === 'input'
++			? summary.counts.input
++			: family === 'problem'
++				? summary.counts.fail
++				: family === 'done'
++					? summary.counts.done
++					: family === 'stall'
++						? summary.counts.stall
++						: family === 'waiting'
++							? summary.detailCounts.waiting_bg
++							: summary.detailCounts.work + summary.detailCounts.starting;
++		if (count <= 0) { return undefined; }
++		const silenced = family === 'input' && !summary.hasUnseenInput;
++		const text = compactLabel || family === 'stall' ? `${glyph} ${count}` : `${glyph} ${count} ${word}`;
++		return { family, silenced, text };
 +	}
 +
 +	private openKebabMenu(anchor: HTMLElement, tile: LayoutTile): void {
@@ -26924,7 +27728,9 @@ index 00000000000..815107412d9
 +		const tint = snapshot.machineTint;
 +		const visual = tint?.tiles[tile.id];
 +		const tileAttn = snapshot.terminalAttention?.connected ? snapshot.terminalAttention.tiles[tile.id] : undefined;
-+		const attnState = tileAttn && tileAttn.highest !== 'idle' ? tileAttn.highest : undefined;
++		const attnFamily = tileAttn ? detailToFamily(tileAttn.highestDetail) : 'quiet';
++		const attnState = attnFamily !== 'quiet' ? attnFamily : undefined;
++		const attnSilenced = attnFamily === 'input' && Boolean(tileAttn && !tileAttn.hasUnseenInput);
 +		const stacked = isNarrowTileHeader(bounds.width);
 +		const headerHeight = computeTileHeaderHeight(bounds.width, bounds.height);
 +		const header = mainWindow.document.createElement('div'); header.className = 'multiplexer-tile-header';
@@ -26932,6 +27738,7 @@ index 00000000000..815107412d9
 +		header.classList.toggle('multiplexer-header-stacked', stacked);
 +		if (attnState) {
 +			header.dataset.attentionState = attnState;
++			header.classList.toggle('pulse-silenced', attnSilenced);
 +		}
 +		if (tint?.enabled && visual?.tintColor) {
 +			const mix = computeTintMixPercentages(tint.strength);
@@ -26986,8 +27793,9 @@ index 00000000000..815107412d9
 +						terminalId: tileAttn.targetTerminalId,
 +					});
 +				});
-+				attnBtn.className = `multiplexer-attn-pill ${pill.level}`;
-+				attnBtn.title = `Focus agent terminal (${pill.text})`;
++				attnBtn.className = `multiplexer-attn-pill ${pill.family}${pill.silenced ? ' pulse-silenced' : ''}`;
++				const waitHint = tileAttn.waitSummary ? ` — ${tileAttn.waitSummary}` : '';
++				attnBtn.title = `Focus agent terminal (${pill.text}${pill.silenced ? ' · calmed' : ''})${waitHint}`;
 +			}
 +		}
 +		const addBtn = this.button(controls, stacked ? '+' : '+ Add', () => { void this.addTile().catch(error => this.notifications.error(error)); });
@@ -27009,9 +27817,9 @@ index 00000000000..815107412d9
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragstart', onDragStart));
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragend', onDragEnd));
 +		this.root.appendChild(header);
-+		if (attnState === 'input' || attnState === 'fail' || attnState === 'done') {
++		if (attnState === 'input' || attnState === 'problem' || attnState === 'done' || attnState === 'waiting') {
 +			const frame = mainWindow.document.createElement('div');
-+			frame.className = `multiplexer-tile-attention-frame ${attnState}`;
++			frame.className = `multiplexer-tile-attention-frame ${attnState}${attnSilenced ? ' pulse-silenced' : ''}`;
 +			Object.assign(frame.style, {
 +				left: `${bounds.x}px`,
 +				top: `${bounds.y}px`,
@@ -27069,10 +27877,10 @@ index 00000000000..815107412d9
 +registerWorkbenchContribution2('workbench.contrib.nativeMultiplexer', MultiplexerContribution, WorkbenchPhase.BlockRestore);
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
 new file mode 100644
-index 00000000000..08093971466
+index 0000000..972061d
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,207 @@
 +/* Native tile chrome stays above editor content without replacing shared workbench parts. */
 +.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
 +.multiplexer-overlay .native-multiplexer, .multiplexer-overlay .native-multiplexer * { pointer-events: none !important; }
@@ -27182,11 +27990,18 @@ index 00000000000..08093971466
 +.native-multiplexer .multiplexer-tile-header[data-attention-state="input"] {
 +	background: linear-gradient(90deg, color-mix(in srgb, var(--multiplexer-machine-tint, transparent) var(--multiplexer-tint-header-pct, 0%), var(--vscode-editorGroupHeader-tabsBackground)) 42%, rgba(255, 159, 28, 0.26) 100%);
 +}
++.native-multiplexer .multiplexer-tile-header[data-attention-state="input"].pulse-silenced {
++	background: linear-gradient(90deg, color-mix(in srgb, var(--multiplexer-machine-tint, transparent) var(--multiplexer-tint-header-pct, 0%), var(--vscode-editorGroupHeader-tabsBackground)) 54%, rgba(255, 159, 28, 0.12) 100%);
++}
++.native-multiplexer .multiplexer-tile-header[data-attention-state="problem"],
 +.native-multiplexer .multiplexer-tile-header[data-attention-state="fail"] {
 +	background: linear-gradient(90deg, color-mix(in srgb, var(--multiplexer-machine-tint, transparent) var(--multiplexer-tint-header-pct, 0%), var(--vscode-editorGroupHeader-tabsBackground)) 42%, rgba(248, 81, 73, 0.28) 100%);
 +}
 +.native-multiplexer .multiplexer-tile-header[data-attention-state="done"] {
 +	background: linear-gradient(90deg, color-mix(in srgb, var(--multiplexer-machine-tint, transparent) var(--multiplexer-tint-header-pct, 0%), var(--vscode-editorGroupHeader-tabsBackground)) 42%, rgba(45, 212, 135, 0.22) 100%);
++}
++.native-multiplexer .multiplexer-tile-header[data-attention-state="waiting"] {
++	background: linear-gradient(90deg, color-mix(in srgb, var(--multiplexer-machine-tint, transparent) var(--multiplexer-tint-header-pct, 0%), var(--vscode-editorGroupHeader-tabsBackground)) 42%, rgba(167, 139, 250, 0.22) 100%);
 +}
 +.monaco-workbench.hc-black .native-multiplexer .multiplexer-tile-header[data-attention-state],
 +.monaco-workbench.hc-light .native-multiplexer .multiplexer-tile-header[data-attention-state] {
@@ -27204,12 +28019,21 @@ index 00000000000..08093971466
 +	border-color: #ff9f1c;
 +	animation: multiplexerAttnBorderPulse 2.2s ease-in-out infinite;
 +}
++.native-multiplexer .multiplexer-tile-attention-frame.input.pulse-silenced {
++	animation: none;
++	border-color: rgba(255, 159, 28, 0.52);
++	box-shadow: none;
++}
++.native-multiplexer .multiplexer-tile-attention-frame.problem,
 +.native-multiplexer .multiplexer-tile-attention-frame.fail {
 +	border-color: #f85149;
 +	box-shadow: inset 0 0 0 1px rgba(248, 81, 73, 0.24);
 +}
 +.native-multiplexer .multiplexer-tile-attention-frame.done {
 +	border-color: rgba(45, 212, 135, 0.75);
++}
++.native-multiplexer .multiplexer-tile-attention-frame.waiting {
++	border-color: rgba(167, 139, 250, 0.72);
 +}
 +
 +.native-multiplexer button.multiplexer-attn-pill {
@@ -27228,6 +28052,12 @@ index 00000000000..08093971466
 +	color: #ffd48a;
 +	border-color: #ff9f1c;
 +}
++.native-multiplexer button.multiplexer-attn-pill.input.pulse-silenced {
++	background: rgba(255, 159, 28, 0.13);
++	color: #e2bd82;
++	border-color: rgba(255, 159, 28, 0.55);
++}
++.native-multiplexer button.multiplexer-attn-pill.problem,
 +.native-multiplexer button.multiplexer-attn-pill.fail {
 +	background: rgba(248, 81, 73, 0.24);
 +	color: #fecaca;
@@ -27243,10 +28073,20 @@ index 00000000000..08093971466
 +	color: #fde68a;
 +	border-color: #d29922;
 +}
++.native-multiplexer button.multiplexer-attn-pill.waiting {
++	background: rgba(167, 139, 250, 0.2);
++	color: #ddd6fe;
++	border-color: rgba(167, 139, 250, 0.65);
++}
 +.native-multiplexer button.multiplexer-attn-pill.work {
 +	background: rgba(88, 166, 255, 0.16);
 +	color: #93c5fd;
 +	border-color: rgba(88, 166, 255, 0.4);
++}
++.native-multiplexer button.multiplexer-attn-pill.quiet {
++	background: rgba(110, 118, 129, 0.16);
++	color: #b6bdc8;
++	border-color: rgba(110, 118, 129, 0.4);
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts
 new file mode 100644
@@ -31728,10 +32568,10 @@ index 0000000..d54604f
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 00000000000..cc4e7dec63e
+index 0000000..fa3975f
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,987 @@
+@@ -0,0 +1,1019 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -31754,6 +32594,7 @@ index 00000000000..cc4e7dec63e
 +import { RuntimeTarget, TileContent, TILE_HEADER_HEIGHT } from '../../../platform/multiplexer/common/multiplexer.js';
 +import { LayoutTile, LayoutDirection } from '../../../platform/multiplexer/common/multiplexerLayout.js';
 +import type { DropTarget } from '../../../platform/multiplexer/common/splitTreeLayout.js';
++import { detailGlyph, detailLabel, detailToFamily } from '../../../platform/multiplexer/common/terminalAttention.js';
 +import { IEditorGroupsService, IAuxiliaryEditorPart, IEditorGroup, IEditorPart } from '../../services/editor/common/editorGroupsService.js';
 +import { IEditorService } from '../../services/editor/common/editorService.js';
 +import { IAuxiliaryWindowService, IAuxiliaryWindowOpenOptions } from '../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
@@ -31962,26 +32803,57 @@ index 00000000000..cc4e7dec63e
 +	const updateSurfaceAttention = () => {
 +		const snap = client.snapshot?.terminalAttention;
 +		const summary = snap?.connected ? snap.tiles[tile.id] : undefined;
-+		const state = summary && summary.highest !== 'idle' ? summary.highest : undefined;
-+		if (state) {
-+			header.dataset.attentionState = state;
-+			const label = summary!.counts.input > 0 ? `? ${summary!.counts.input} input`
-+				: summary!.counts.fail > 0 ? `! ${summary!.counts.fail} fail`
-+					: summary!.counts.done > 0 ? `✓ ${summary!.counts.done} done`
-+						: summary!.counts.stall > 0 ? `⏳ ${summary!.counts.stall}`
-+							: `↻ ${summary!.counts.work}`;
++		const detail = summary?.highestDetail;
++		const family = detail ? detailToFamily(detail) : 'quiet';
++		const hasPill = Boolean(summary && (family !== 'quiet' || detail === 'aborted' || detail === 'ended'));
++		if (summary && detail && hasPill) {
++			const silenced = family === 'input' && !summary.hasUnseenInput;
++			const count = family === 'input'
++				? summary.counts.input
++				: family === 'problem'
++					? summary.counts.fail
++					: family === 'done'
++						? summary.counts.done
++						: family === 'stall'
++							? summary.counts.stall
++							: family === 'waiting'
++								? summary.detailCounts.waiting_bg
++								: detail === 'aborted'
++									? summary.detailCounts.aborted
++									: detail === 'ended'
++										? summary.detailCounts.ended
++										: summary.detailCounts.work + summary.detailCounts.starting;
++			if (count <= 0) {
++				delete header.dataset.attentionState;
++				header.classList.remove('pulse-silenced');
++				attnPill.style.display = 'none';
++				attnFrame.style.display = 'none';
++				return;
++			}
++			const glyph = detailGlyph(detail) || '↻';
++			const word = detailLabel(detail).toLowerCase();
++			const label = family === 'stall' ? `${glyph} ${count}` : `${glyph} ${count} ${word}`;
++			if (family !== 'quiet') {
++				header.dataset.attentionState = family;
++				header.classList.toggle('pulse-silenced', silenced);
++			} else {
++				delete header.dataset.attentionState;
++				header.classList.remove('pulse-silenced');
++			}
 +			attnPill.textContent = label;
-+			attnPill.className = `multiplexer-attn-pill ${state}`;
-+			attnPill.title = `Agent terminal status (${label})`;
++			attnPill.className = `multiplexer-attn-pill ${family}${silenced ? ' pulse-silenced' : ''}`;
++			const waitHint = summary.waitSummary ? ` — ${summary.waitSummary}` : '';
++			attnPill.title = `Agent terminal status (${label}${silenced ? ', calmed' : ''})${waitHint}`;
 +			attnPill.style.display = 'inline-flex';
-+			if (state === 'input' || state === 'fail' || state === 'done') {
-+				attnFrame.className = `multiplexer-tile-attention-frame ${state}`;
++			if (family === 'input' || family === 'problem' || family === 'done' || family === 'waiting') {
++				attnFrame.className = `multiplexer-tile-attention-frame ${family}${silenced ? ' pulse-silenced' : ''}`;
 +				attnFrame.style.display = 'block';
 +			} else {
 +				attnFrame.style.display = 'none';
 +			}
 +		} else {
 +			delete header.dataset.attentionState;
++			header.classList.remove('pulse-silenced');
 +			attnPill.style.display = 'none';
 +			attnFrame.style.display = 'none';
 +		}

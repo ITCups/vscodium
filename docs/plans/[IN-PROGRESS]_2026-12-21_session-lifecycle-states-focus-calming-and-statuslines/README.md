@@ -92,8 +92,8 @@ Upgrade the end-to-end agent session state pipeline across `agent-tracker`, `hub
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [Agent Tracker 13-state model, `stop_outcome`, `attended_at` & UI/Atlas sync](phase01_agent-tracker-states-and-attendance.md) | pending |
-| 02 | [Hub Notifier attendance persistence, local watermark & focus popup dismiss](phase02_hub-notifier-attendance-and-popup-calm.md) | pending |
-| 03 | [AI-Agents `agy` & `omp` outcomes, async waits, OSC `exit` & statuslines](phase03_ai-agents-outcomes-waiting-and-statuslines.md) | pending |
-| 04 | [VSCodium 13-state two-tier UI, latched pulse-off & already-focused guards](phase04_vscodium-13-state-ui-and-latched-pulse-calm.md) | pending |
-| 05 | [Project Hub fallback parity, E2E verification & staged multi-repo rollout](phase05_project-hub-compat-verification-and-rollout.md) | pending |
+| 01 | [Agent Tracker 13-state model, `stop_outcome`, `attended_at` & UI/Atlas sync]([COMPLETED]_phase01_agent-tracker-states-and-attendance.md) | done |
+| 02 | [Hub Notifier attendance persistence, local watermark & focus popup dismiss]([COMPLETED]_phase02_hub-notifier-attendance-and-popup-calm.md) | done |
+| 03 | [AI-Agents `agy` & `omp` outcomes, async waits, OSC `exit` & statuslines]([COMPLETED]_phase03_ai-agents-outcomes-waiting-and-statuslines.md) | done |
+| 04 | [VSCodium 13-state two-tier UI, latched pulse-off & already-focused guards]([COMPLETED]_phase04_vscodium-13-state-ui-and-latched-pulse-calm.md) | done |
+| 05 | [Project Hub fallback parity, E2E verification & staged multi-repo rollout]([IN-PROGRESS]_phase05_project-hub-compat-verification-and-rollout.md) | in progress |
