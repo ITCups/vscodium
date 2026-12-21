@@ -7,7 +7,7 @@
   The launchpad window remains open and no new tile/window is created.
 - **Affected targets:** Local Windows VSCodium Insiders - Multiplexer `1.143.17966` (`git_commit: e646868227c3e3a9e3f24277c8c7220be42c0be7`)
 - **Invasiveness agreed:** reversible source/patch fix, rebuild, and Project Hub desktop release publish
-- **Changes made on live systems:** Pending Project Hub publish of rebuilt `VSCode-win32-x64`
+- **Changes made on live systems:** Published `vscodium-1.143.17970-win32-x64.zip` (`sha256:7f9d390b7ba386799d3b1aa58d9d7150b4aacc541622cd23c4ad2d4f9ef98912`, VS Code commit `e646868227c3e3a9e3f24277c8c7220be42c0be7`, repo HEAD `136dabdbc7c3`) to Project Hub Release Store (prior `1.143.17969` retained; undo: install `1.143.17969` or revert `136dabd`, rebuild `VSCode-win32-x64`, and publish next patch).
 
 ## TL;DR
 
@@ -74,7 +74,7 @@ Running `node --expose-gc` with the exact `launchQueue` pattern and an unsettled
 | Target | Affected | Fix deployed | Verified | Date |
 |---|---|---|---|---|
 | `vscode/` source + `patches/90-project-multiplexer.patch` | yes | yes | yes (unit + tsc + patch-layering tests) | 2026-12-21 |
-| Local `VSCode-win32-x64` / Project Hub desktop release | yes | pending publish | pending live desktop verification | 2026-12-21 |
+| Local `VSCode-win32-x64` / Project Hub desktop release | yes | yes (`v1.143.17970`) | Pending live desktop verification | 2026-12-21 |
 
 ## Immediate workaround
 
@@ -89,4 +89,4 @@ Restart VSCodium Insiders to reset the poisoned in-memory `launchQueue`.
 
 ## Open questions / follow-ups
 
-- Publish rebuilt `VSCode-win32-x64` to Project Hub (`scripts/publish_hub_release.py --package-win32-zip --auto-bump-patch`), verify in the auto-updated live desktop app, and promote this doc to `[RESOLVED]_`.
+- Verify in the auto-updated live desktop app (`v1.143.17970`), then promote this doc to `[RESOLVED]_`.
