@@ -60,3 +60,16 @@ Verify the full end-to-end flow across all 4 repos (`agent-tracker`, `hub-notifi
 
 - All 6 live E2E scenarios observed passing across local Windows, Remote-SSH Linux, promoted tile, and standalone window.
 - `publish_hub_release.py --package-win32-zip --auto-bump-patch` succeeds and `phub release info vscodium --json` confirms the published version + SHA-256.
+
+## Rollout Status (2026-12-21)
+
+- **Merged to `main`/`master` (worktrees cleaned up):**
+  - `agent-tracker` (`main` @ `5846542`) — additive PG migration `0020_session_terminal_id.sql`, `/api/app/ws` `session_states` deltas, `tests/test_app_ws_session_states.py` (7/7 unit/WS tests passing on Windows with `fcntl` stub; full Postgres integration + `itcupsserver` deploy pending).
+  - `hub-notifier` (`main` @ `f436a9f`) — authenticated loopback `EditorBridge`, `Store` `sessionStates` & ack watermark, click-to-jump routing, 36/36 `flutter test` + `flutter analyze` passing (Windows desktop build/install pending).
+  - `ai-agents` (`main` @ `4202a1b`) — `OSC 6337` emitter (`agy`, `omp`, `terminal-broker/client.cjs` including `agy` `external-session.json`), `VSCODIUM_TERMINAL_ID` forwarding, 5/5 `unittest` passing (hook/runtime reinstall on workstation + `itcupsserver` pending).
+  - `vscodium` (`master` @ `5eaa42a`) — pure-stdlib `LoopbackWebSocket` bridge client, OSC 6337 parser, Smart Split `TerminalAttentionService`, `semantic-pills-glow` + `header-wash-edge-glow` UI across all 4 surfaces, `docs/usage.md`, `patches/90-project-multiplexer.patch`; independent `completion_validator` **PASS**; `VSCode-win32-x64` rebuilt with `nodeCompileCache` (503 entries) and **published to Project Hub as `v1.143.17967`** (`vscodium-1.143.17967-win32-x64.zip`, `288.6 MiB`, `sha256:9a6a77aecbb82ef4c0ca64ba6e4c60f3af7218886aa87a0ab8184df409a28eb3`, commit parity `e646868227c3`).
+- **Remaining before closing Phase 05:**
+  1. Deploy `agent-tracker` (`main` @ `5846542`) to `itcupsserver` (runs additive `0020_session_terminal_id.sql` + Postgres verification).
+  2. Rebuild & install `hub-notifier` Windows desktop (`main` @ `f436a9f`).
+  3. Reinstall `ai-agents` (`main` @ `4202a1b`) hooks/scripts on Windows workstation and `itcupsserver`.
+  4. Apply VSCodium `v1.143.17967` via Project Hub auto-updater and verify the 6 live E2E scenarios visually across all 4 surfaces.
