@@ -63,13 +63,12 @@ Verify the full end-to-end flow across all 4 repos (`agent-tracker`, `hub-notifi
 
 ## Rollout Status (2026-12-21)
 
-- **Merged to `main`/`master` (worktrees cleaned up):**
-  - `agent-tracker` (`main` @ `5846542`) — additive PG migration `0020_session_terminal_id.sql`, `/api/app/ws` `session_states` deltas, `tests/test_app_ws_session_states.py` (7/7 unit/WS tests passing on Windows with `fcntl` stub; full Postgres integration + `itcupsserver` deploy pending).
-  - `hub-notifier` (`main` @ `f436a9f`) — authenticated loopback `EditorBridge`, `Store` `sessionStates` & ack watermark, click-to-jump routing, 36/36 `flutter test` + `flutter analyze` passing (Windows desktop build/install pending).
-  - `ai-agents` (`main` @ `4202a1b`) — `OSC 6337` emitter (`agy`, `omp`, `terminal-broker/client.cjs` including `agy` `external-session.json`), `VSCODIUM_TERMINAL_ID` forwarding, 5/5 `unittest` passing (hook/runtime reinstall on workstation + `itcupsserver` pending).
-  - `vscodium` (`master` @ `5eaa42a`) — pure-stdlib `LoopbackWebSocket` bridge client, OSC 6337 parser, Smart Split `TerminalAttentionService`, `semantic-pills-glow` + `header-wash-edge-glow` UI across all 4 surfaces, `docs/usage.md`, `patches/90-project-multiplexer.patch`; independent `completion_validator` **PASS**; `VSCode-win32-x64` rebuilt with `nodeCompileCache` (503 entries) and **published to Project Hub as `v1.143.17967`** (`vscodium-1.143.17967-win32-x64.zip`, `288.6 MiB`, `sha256:9a6a77aecbb82ef4c0ca64ba6e4c60f3af7218886aa87a0ab8184df409a28eb3`, commit parity `e646868227c3`).
-- **Remaining before closing Phase 05:**
-  1. Deploy `agent-tracker` (`main` @ `5846542`) to `itcupsserver` (runs additive `0020_session_terminal_id.sql` + Postgres verification).
-  2. Rebuild & install `hub-notifier` Windows desktop (`main` @ `f436a9f`).
-  3. Reinstall `ai-agents` (`main` @ `4202a1b`) hooks/scripts on Windows workstation and `itcupsserver`.
-  4. Apply VSCodium `v1.143.17967` via Project Hub auto-updater and verify the 6 live E2E scenarios visually across all 4 surfaces.
+- **All 4 repos merged, verified, and pushed to `origin` (`0 ahead / 0 behind`):**
+  - `agent-tracker` (`main` @ `7f6abdd`) — rebased cleanly onto `v3.4.0`, verified on isolated PG17 (`timescale/timescaledb:latest-pg17`, migrations `1..20`, `pytest tests/test_app_ws_session_states.py -v` **7/7 passed**), rollback pin saved (`agent-tracker:pre-terminal-attention-20261221`, `sha256:807a415f...`), deployed 5-file exact-base overlay to `itcupsserver` (`tracker` recreated `(healthy)`, live PG `schema_migrations` row `20`, live `/api/app/ws` `session_states` `full=True` with 30 sessions, rollout receipt recorded in `docs/targets/home-server.md`).
+  - `hub-notifier` (`main` @ `9076abf`, `0.14.0+20`) — rebased cleanly onto `0.13.0`, fixed clean-build `runner/updater/CMakeLists.txt` install destination (`$<TARGET_FILE_DIR:${BINARY_NAME}>`), passed all **354** `flutter test` cases, built & uploaded `hub-notifier-0.14.0-setup.exe` (`13.2 MB`) to Project Hub (`200`), installed locally on Windows, and running (`editor-bridge.json` active on `127.0.0.1`).
+  - `ai-agents` (`main` @ `fb34ff1`, includes `v1.38.0` @ `0cd4b24`) — published `v1.38.0` bundle to Project Hub and reinstalled both Antigravity (`install-antigravity`) and OMP (`install-omp`) hooks/runtime on **both** Windows workstation (`itcupsws`) and Linux home server (`itcupsserver`).
+  - `vscodium` (`master` @ `e83bbf8`, includes terminal-attention merge `5eaa42a` + published build `v1.143.17967`, commit parity `e646868227c3`).
+- **Live E2E transport probe verified (2026-12-21):**
+  - Compiled VSCodium `HubNotifierBridgeClient` (`LoopbackWebSocket`) connected live to running Hub Notifier `0.14.0` (`editor-bridge.json`, unauth rejected with `401`) and received live `attention_snapshot` directly from live `agent-tracker` (`28` active sessions: `done: 5, idle: 18, work: 4, input: 1`, including active session `c942f618-ed13-4427-aab6-797ba5d7f97e`).
+- **Remaining before marking plan `[COMPLETED]_`:**
+  - Restart/update the user's running VSCodium desktop instance via Project Hub's **Restart to Update** prompt (to apply `v1.143.17967`+) and visually confirm the live terminal badges & click-to-jump across open `agy`/`omp` terminals.
