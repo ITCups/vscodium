@@ -6784,10 +6784,10 @@ index 00000000000..6c1315e9e37
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexerCommands.ts b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
 new file mode 100644
-index 00000000000..9df4db45cbb
+index 0000000..7d5d660
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,132 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -6869,6 +6869,7 @@ index 00000000000..9df4db45cbb
 +
 +export interface MultiplexerSnapshot {
 +	readonly schemaVersion: 1;
++	readonly processId?: string;
 +	readonly projectWindows?: readonly { readonly windowId: number; readonly label: string; readonly processId: string; readonly tileId?: string }[];
 +	readonly projectTransfer?: { readonly operationId: string; readonly status: 'prepared' | 'cancelled' | 'closed' | 'pending' | 'recoveryRequired'; readonly message?: string };
 +	readonly projectRecoveries?: readonly { readonly operationId: string; readonly state: string; readonly message?: string }[];
@@ -8341,10 +8342,10 @@ index 00000000000..6490f9faf5e
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
-index 00000000000..f58df8a7e4d
+index 0000000..251b19a
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,1218 @@
+@@ -0,0 +1,1231 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -9124,11 +9125,12 @@ index 00000000000..f58df8a7e4d
 +			if (!source?.isReady || !source.openedWorkspace || this.sessions.has(source.id)) { throw new Error('The source project is unavailable or is a working-area host'); }
 +			if (source.profile && !this.profilesService.profiles.some(profile => profile.id === source.profile!.id)) { throw new Error('The source profile is unavailable; project recreation cannot substitute another profile'); }
 +			const tile = [...this.sessions.values()].flatMap(activeSession => [...activeSession.shell.runtimeTiles]).find(tile => tile === source);
++			const sourceSession = tile ? this.getSessionForWindow(source.id) : undefined;
 +			if (command.detach && !tile) { throw new Error('Only a working-area project can be detached'); }
-+			if (!command.detach && tile) { throw new Error('This project is already in the working area. Move its project handle to rearrange it without recreation.'); }
++			if (!command.detach && tile && (!callerSession || sourceSession === callerSession)) { throw new Error('This project is already in this working area. Drag its title handle to rearrange it without recreation.'); }
 +			const workspace = 'uri' in source.openedWorkspace ? source.openedWorkspace.uri : source.openedWorkspace.configPath;
 +			const descriptor: TileDescriptor = { id: generateUuid(), runtimeTarget: { id: generateUuid(), label: workspace.path.split('/').at(-1) ?? workspace.path, workspace, remoteAuthority: source.remoteAuthority }, profileId: source.profile?.id, content: { kind: 'project' } };
-+			if (!command.detach) { this.assertProjectNotAttached(descriptor); }
++			if (!command.detach) { this.assertProjectNotAttached(descriptor, tile?.descriptor.id); }
 +			const operationId = generateUuid();
 +			for (const [id, operation] of this.preparedProjects) { if (operation.callerId === caller.id) { this.preparedProjects.delete(id); } }
 +			const dropTarget = command.dropTarget && this.isValidDropTarget(command.dropTarget) ? command.dropTarget : undefined;
@@ -9144,13 +9146,17 @@ index 00000000000..f58df8a7e4d
 +		if (!source.isReady || source.getWebContents()?.isDestroyed()) { throw new Error('Source project is no longer available'); }
 +		const workspace = source.openedWorkspace;
 +		if (!workspace || !this.launchUriIdentity.isEqual('uri' in workspace ? workspace.uri : workspace.configPath, descriptor.runtimeTarget.workspace) || source.remoteAuthority !== descriptor.runtimeTarget.remoteAuthority || source.profile?.id !== descriptor.profileId) { throw new Error('The source project changed after preparation; prepare it again'); }
++		const sourceTile = [...this.sessions.values()].flatMap(activeSession => [...activeSession.shell.runtimeTiles]).find(tile => tile === source);
++		const sourceSession = sourceTile ? this.getSessionForWindow(source.id) : undefined;
++		if (!detach && sourceTile && (!callerSession || sourceSession === callerSession)) { throw new Error('This project is already in this working area. Drag its title handle to rearrange it without recreation.'); }
 +		if (detach && this.windowsService.getWindows().some(window => {
 +			const existing = window.openedWorkspace;
 +			return existing && this.launchUriIdentity.isEqual('uri' in existing ? existing.uri : existing.configPath, descriptor.runtimeTarget.workspace) && window.remoteAuthority === source.remoteAuthority && (window.profile?.id ?? this.profilesService.defaultProfile.id) === (source.profile?.id ?? this.profilesService.defaultProfile.id);
 +		})) { throw new Error('This exact project, authority and profile is already open in a separate window. Neither project was changed.'); }
-+		if (!detach) { this.assertProjectNotAttached(descriptor); }
++		if (!detach) { this.assertProjectNotAttached(descriptor, sourceTile?.descriptor.id); }
 +		this.combiningProject = true;
 +		let destination: ICodeWindow | undefined;
++		let destinationSession: ShellSession | undefined;
 +		const operation = { source: prepared.source, destination: undefined as ICodeWindow | undefined, backup: { operationId: command.operationId, state: '', phase: 'captured' } as ProjectCombinationBackup };
 +		this.projectOperations.set(command.operationId, operation);
 +		try {
@@ -9165,7 +9171,10 @@ index 00000000000..f58df8a7e4d
 +				if (!await raceTimeout(destination.ready(), 60000)) { throw new Error('Destination readiness timed out; source remains open'); }
 +			} else {
 +				const session = callerSession ?? await this.ensureSession(undefined, true);
-+				this.assertProjectNotAttached(descriptor);
++				if (sourceSession === session) { throw new Error('This project is already in this working area. Drag its title handle to rearrange it without recreation.'); }
++				if (session.shell.isUnloading) { throw new Error('The destination working area is unloading'); }
++				destinationSession = session;
++				this.assertProjectNotAttached(descriptor, sourceTile?.descriptor.id);
 +				const requestedDropTarget = (command.dropTarget && this.isValidDropTarget(command.dropTarget) ? command.dropTarget : undefined) ?? prepared.dropTarget;
 +				this.add(session, descriptor, 'right', true, { projectTransferPending: true, dropTarget: requestedDropTarget });
 +				if (!await raceTimeout(Promise.resolve(session.operations.get(descriptor.id)?.result).then(() => true), 60000)) { throw new Error('Destination readiness timed out; source remains open'); }
@@ -9205,6 +9214,11 @@ index 00000000000..f58df8a7e4d
 +				operation.backup.phase = 'closed';
 +				await this.projectJournal.persist(operation.backup);
 +				this.projectOperations.delete(command.operationId);
++				if (!detach && destinationSession && !destinationSession.shell.isUnloading) {
++					destinationSession.shell.activate(descriptor.id);
++					destinationSession.shell.host.focus();
++					this.lastFocusedHostId = destinationSession.shell.host.id;
++				}
 +				return { ...snapshot(), projectTransfer: { operationId: command.operationId, status: 'closed', message: 'Source close observed; destination owns the verified terminal processes. Protected editor backup retained.' } };
 +			}
 +			if (close.state === 'vetoed') { return { ...snapshot(), projectTransfer: await this.recoverProject(command.operationId) }; }
@@ -9295,9 +9309,9 @@ index 00000000000..f58df8a7e4d
 +		return { operationId, status: backup.phase === 'closed' ? 'closed' : 'cancelled', message: 'Native terminal ownership settled. Copied dirty editors and protected operation backup were retained, not discarded.' };
 +	}
 +
-+	private assertProjectNotAttached(descriptor: TileDescriptor): void {
++	private assertProjectNotAttached(descriptor: TileDescriptor, excludeTileId?: string): void {
 +		for (const session of this.sessions.values()) {
-+			if (session.shell.layoutState?.tiles.some(tile => !tile.ownerTileId && this.launchUriIdentity.isEqual(URI.revive(tile.runtimeTarget.workspace), descriptor.runtimeTarget.workspace) && tile.runtimeTarget.remoteAuthority === descriptor.runtimeTarget.remoteAuthority && (tile.profileId ?? this.profilesService.defaultProfile.id) === (descriptor.profileId ?? this.profilesService.defaultProfile.id))) {
++			if (session.shell.layoutState?.tiles.some(tile => !tile.ownerTileId && tile.id !== excludeTileId && this.launchUriIdentity.isEqual(URI.revive(tile.runtimeTarget.workspace), descriptor.runtimeTarget.workspace) && tile.runtimeTarget.remoteAuthority === descriptor.runtimeTarget.remoteAuthority && (tile.profileId ?? this.profilesService.defaultProfile.id) === (descriptor.profileId ?? this.profilesService.defaultProfile.id))) {
 +				throw new Error('This exact workspace, remote authority and profile is already attached. Neither project was changed.');
 +			}
 +		}
@@ -9551,7 +9565,7 @@ index 00000000000..f58df8a7e4d
 +			const surface = session.shell.getHostedSurfaceState(tile.id);
 +			return { tileId: tile.id, status: surface?.status ?? (owner?.status === 'failed' ? 'failed' : 'waiting'), attempt: owner?.attempt ?? 0, failureCategory: owner?.failureCategory, message: surface?.message ?? owner?.message };
 +		});
-+		return { schemaVersion: 1, enabled: true, tileId, layout: session.shell.layoutState, contentBounds: session.shell.contentBounds, runtimes: [...session.states.values(), ...surfaces], machineTint: this.buildMachineTintSnapshot(session) };
++		return { schemaVersion: 1, processId: this.combinations.processId, enabled: true, tileId, layout: session.shell.layoutState, contentBounds: session.shell.contentBounds, runtimes: [...session.states.values(), ...surfaces], machineTint: this.buildMachineTintSnapshot(session) };
 +	}
 +
 +	private broadcast(session: ShellSession): void {
@@ -17193,10 +17207,10 @@ index 00000000000..abc9829f174
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 new file mode 100644
-index 00000000000..6702d266218
+index 0000000..9731f71
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
-@@ -0,0 +1,655 @@
+@@ -0,0 +1,686 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -17245,6 +17259,7 @@ index 00000000000..6702d266218
 +import { IWorkspaceContextService } from '../../../platform/workspace/common/workspace.js';
 +import { IWorkspacesService } from '../../../platform/workspaces/common/workspaces.js';
 +import { IFileService } from '../../../platform/files/common/files.js';
++import { INativeWorkbenchEnvironmentService } from '../../services/environment/electron-browser/environmentService.js';
 +import { IWorkingAreaSurfaces, WorkingAreaSurfaces, WorkingAreaProjectContext } from './workingAreaSurfaces.js';
 +import { BrowserViewUri } from '../../../platform/browserView/common/browserViewUri.js';
 +import {
@@ -17252,6 +17267,7 @@ index 00000000000..6702d266218
 +	installWorkingAreaPreviewOverlay,
 +	notifyWorkingAreaDragEnd,
 +	notifyWorkingAreaDragStart,
++	PROJECT_HANDLE_MIME,
 +	WORKING_AREA_TILE_MIME as TILE_MIME
 +} from './workingAreaDocking.js';
 +import { registerContextualInstanceAction } from '../../contrib/terminal/browser/terminalActions.js';
@@ -17509,16 +17525,21 @@ index 00000000000..6702d266218
 +});
 +
 +/** Desktop-only chrome. Ordinary windows never receive DOM or content mutations. */
-+class MultiplexerContribution extends Disposable {
++export class MultiplexerContribution extends Disposable {
 +	private readonly client = this._register(new MultiplexerClient());
 +	private readonly rendered = this._register(new DisposableStore());
 +	private readonly root = mainWindow.document.createElement('div');
 +	private presentation: TilePresentation | undefined;
 +	private started = false;
 +	private disposed = false;
-+	private dragging = false;
++	private tileDragging = false;
++	private sashDragging = false;
 +	private deferredRender = false;
 +	private dockingInstalled = false;
++
++	private get dragging(): boolean {
++		return this.tileDragging || this.sashDragging;
++	}
 +
 +	constructor(
 +		@IQuickInputService private readonly quickInput: IQuickInputService,
@@ -17534,7 +17555,8 @@ index 00000000000..6702d266218
 +		@ICommandService private readonly commands: ICommandService,
 +		@IExtensionService private readonly extensions: IExtensionService,
 +		@IEditorGroupsService private readonly groups: IEditorGroupsService,
-+		@IWorkingAreaSurfaces private readonly surfaces: WorkingAreaSurfaces
++		@IWorkingAreaSurfaces private readonly surfaces: WorkingAreaSurfaces,
++		@INativeWorkbenchEnvironmentService private readonly environment: INativeWorkbenchEnvironmentService
 +	) {
 +		super();
 +		this.root.className = 'native-multiplexer';
@@ -17543,6 +17565,16 @@ index 00000000000..6702d266218
 +			this.clearDocumentTint();
 +			this.root.remove();
 +		}));
++		const dragSessionListener = (_event: unknown, payload: unknown) => {
++			if (!payload) { this.endTileDrag(false); }
++		};
++		ipcRenderer.on('vscode:multiplexerDragStart', dragSessionListener);
++		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:multiplexerDragStart', dragSessionListener)));
++		this._register(addDisposableListener(mainWindow.document, 'dragend', () => this.endTileDrag(true), true));
++		this._register(addDisposableListener(mainWindow.document, 'drop', () => this.endTileDrag(true), true));
++		this._register(addDisposableListener(mainWindow.document, 'pointerdown', () => this.endTileDrag(true), true));
++		this._register(addDisposableListener(mainWindow.document, 'pointermove', event => { if (event.buttons === 0) { this.endTileDrag(true); } }, true));
++		this._register(addDisposableListener(mainWindow.document, 'keydown', event => { if (event.key === 'Escape') { this.endTileDrag(true); } }, true));
 +		const presentationListener = (_event: unknown, payload: unknown) => {
 +			const presentation = payload as TilePresentation | undefined;
 +			if (!presentation?.bounds || !presentation.viewport || typeof presentation.active !== 'boolean' || !Object.values(presentation.bounds).every(Number.isFinite) || !Object.values(presentation.viewport).every(Number.isFinite)) { return; }
@@ -17715,6 +17747,16 @@ index 00000000000..6702d266218
 +		docEl.style.setProperty('--multiplexer-tint-tab-pct', `${isActive ? mix.tabActive : mix.tabInactive}%`);
 +	}
 +
++	private endTileDrag(notify: boolean): void {
++		if (!this.tileDragging) { return; }
++		this.tileDragging = false;
++		if (notify) { notifyWorkingAreaDragEnd(); }
++		if (!this.dragging && this.deferredRender) {
++			this.deferredRender = false;
++			this.render();
++		}
++	}
++
 +	private render(): void {
 +		if (this.disposed) { return; }
 +		if (this.dragging) { this.deferredRender = true; return; }
@@ -17792,16 +17834,19 @@ index 00000000000..6702d266218
 +		});
 +		this.button(controls, 'Close', () => { void this.send({ type: 'close', tileId: tile.id }); });
 +		const onDragStart = (event: DragEvent) => {
-+			this.dragging = true;
++			this.tileDragging = true;
 +			event.dataTransfer?.setData(TILE_MIME, tile.id);
++			if (tile.id === snapshot.tileId && !tile.ownerTileId && tile.content.kind === 'project' && snapshot.processId) {
++				event.dataTransfer?.setData(PROJECT_HANDLE_MIME, JSON.stringify({
++					windowId: this.environment.window.id,
++					processId: snapshot.processId,
++					tileId: tile.id
++				}));
++			}
 +			if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; }
 +			notifyWorkingAreaDragStart({ sessionId: generateUuid(), sourceTileId: tile.id, kind: 'tile' });
 +		};
-+		const onDragEnd = () => {
-+			this.dragging = false;
-+			notifyWorkingAreaDragEnd();
-+			if (this.deferredRender) { this.deferredRender = false; this.render(); }
-+		};
++		const onDragEnd = () => this.endTileDrag(true);
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragstart', onDragStart));
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragend', onDragEnd));
 +		this.root.appendChild(header);
@@ -17809,8 +17854,8 @@ index 00000000000..6702d266218
 +			this.rendered.add(observeHeaderTagOverflow(mainWindow, header, builtTitle.tagsContainer, () => this.dragging));
 +		}
 +		this.rendered.add(installWorkingAreaSashes(mainWindow, this.root, tile, snapshot, compact, this.client, this.notifications, dragging => {
-+			this.dragging = dragging;
-+			if (!dragging && this.deferredRender) { this.deferredRender = false; this.render(); }
++			this.sashDragging = dragging;
++			if (!this.dragging && this.deferredRender) { this.deferredRender = false; this.render(); }
 +		}));
 +	}
 +
@@ -17999,10 +18044,10 @@ index 00000000000..0363d47232d
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
 new file mode 100644
-index 00000000000..a5906a5944f
+index 0000000..76873df
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
-@@ -0,0 +1,494 @@
+@@ -0,0 +1,496 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -18166,8 +18211,10 @@ index 00000000000..a5906a5944f
 +			event.preventDefault();
 +			event.stopPropagation();
 +			void (async () => {
-+				const source = JSON.parse(payload) as { windowId: number; processId: string };
-+				if (!(await sendMultiplexerCommand({ type: 'snapshot' })).enabled) { throw new Error('Drop the project onto a working area'); }
++				const source = JSON.parse(payload) as { windowId: number; processId: string; tileId?: string };
++				const snapshot = await sendMultiplexerCommand({ type: 'snapshot' });
++				if (!snapshot.enabled) { throw new Error('Drop the project onto a working area'); }
++				if (source.tileId && snapshot.layout?.tiles.some(tile => tile.id === source.tileId)) { return; }
 +				await transferProject(dialogs, notifications, source);
 +			})().catch(error => notifications.error(error));
 +		}));
@@ -19471,10 +19518,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaDocking.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaDocking.ts
 new file mode 100644
-index 00000000000..947c5d061fe
+index 0000000..bfccbf9
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaDocking.ts
-@@ -0,0 +1,522 @@
+@@ -0,0 +1,562 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19493,6 +19540,7 @@ index 00000000000..947c5d061fe
 +import {
 +	getTileBounds,
 +	LayoutBounds,
++	MultiplexerLayout,
 +	WORKING_AREA_DROP_POLICY,
 +	WORKING_AREA_PROJECT_COMBINE_DROP_POLICY
 +} from '../../../platform/multiplexer/common/multiplexerLayout.js';
@@ -19634,9 +19682,37 @@ index 00000000000..947c5d061fe
 +
 +type DragKind = 'tile' | 'project' | 'surface';
 +
-+function classifyDrag(types: readonly string[]): DragKind | undefined {
++function isLocalWorkingAreaTileDrag(
++	transfer: DataTransfer,
++	layout: MultiplexerLayout | undefined,
++	activeDragSession: MultiplexerDragSession | undefined
++): boolean {
++	const tiles = layout?.tiles;
++	if (!tiles?.length) {
++		return false;
++	}
++	const sessionTileId = activeDragSession?.kind === 'tile' ? activeDragSession.sourceTileId : undefined;
++	if (sessionTileId && tiles.some(tile => tile.id === sessionTileId)) {
++		return true;
++	}
++	const transferTileId = transfer.getData(WORKING_AREA_TILE_MIME);
++	return !!transferTileId && tiles.some(tile => tile.id === transferTileId);
++}
++
++function classifyDrag(
++	transfer: DataTransfer,
++	layout: MultiplexerLayout | undefined,
++	activeDragSession: MultiplexerDragSession | undefined
++): DragKind | undefined {
++	const types = transfer.types;
 +	if (types.includes(WORKING_AREA_TILE_MIME)) {
-+		return 'tile';
++		if (isLocalWorkingAreaTileDrag(transfer, layout, activeDragSession)) {
++			return 'tile';
++		}
++		if (types.includes(PROJECT_HANDLE_MIME)) {
++			return 'project';
++		}
++		return undefined;
 +	}
 +	if (types.includes(PROJECT_HANDLE_MIME)) {
 +		return 'project';
@@ -19759,20 +19835,14 @@ index 00000000000..947c5d061fe
 +		}
 +		const policy = kind === 'project' ? WORKING_AREA_PROJECT_COMBINE_DROP_POLICY : WORKING_AREA_DROP_POLICY;
 +		const sourcePaneId = kind === 'tile'
-+			? (explicitSourceTileId ?? (activeDragSession?.kind === 'tile' ? activeDragSession.sourceTileId : undefined))
++			? (explicitSourceTileId ?? (activeDragSession?.kind === 'tile' ? activeDragSession.sourceTileId : (event.dataTransfer?.getData(WORKING_AREA_TILE_MIME) || undefined)))
 +			: undefined;
 +		const drag: DropContext = kind === 'tile'
 +			? { sourcePaneId, sourceItemId: sourcePaneId, external: false }
 +			: { external: true };
 +
 +		if (kind === 'tile' && !sourcePaneId) {
-+			// Source tile unknown during dragover; fallback to non-self drop check via external=false if available.
-+			const target = resolveDropTarget(layout.tree, coords.contentBounds, coords.hostPoint, { external: true }, policy);
-+			if (!target) {
-+				return undefined;
-+			}
-+			const simulation = simulateDrop(layout.tree, coords.contentBounds, target, { external: true });
-+			return { target, simulation };
++			return undefined;
 +		}
 +
 +		const target = resolveDropTarget(layout.tree, coords.contentBounds, coords.hostPoint, drag, policy);
@@ -19805,10 +19875,10 @@ index 00000000000..947c5d061fe
 +	// views) populate dataTransfer.types, ensuring cross-tile drag sessions are broadcast.
 +	lifetime.add(addDisposableListener(document, 'dragstart', event => {
 +		const id = client.snapshot?.tileId;
-+		if (!id || event.dataTransfer?.types.includes(WORKING_AREA_TILE_MIME)) {
++		if (!id || !event.dataTransfer || event.dataTransfer.types.includes(WORKING_AREA_TILE_MIME)) {
 +			return;
 +		}
-+		const kind = classifyDrag(event.dataTransfer?.types ?? []);
++		const kind = classifyDrag(event.dataTransfer, client.snapshot?.layout, activeDragSession);
 +		if (kind === 'surface') {
 +			const session: MultiplexerDragSession = { sessionId: generateUuid(), sourceTileId: id, kind: 'surface' };
 +			activeDragSession = session;
@@ -19825,8 +19895,11 @@ index 00000000000..947c5d061fe
 +		if (!transfer) {
 +			return;
 +		}
-+		const kind = classifyDrag(transfer.types);
++		const kind = classifyDrag(transfer, client.snapshot?.layout, activeDragSession);
 +		if (!kind) {
++			if (transfer.types.includes(WORKING_AREA_TILE_MIME)) {
++				sendPreview({ clear: true, immediate: false });
++			}
 +			return;
 +		}
 +		if (shouldYieldToInnerTerminalHost(event, kind)) {
@@ -19841,6 +19914,11 @@ index 00000000000..947c5d061fe
 +		const resolved = resolveEventDrop(event, kind);
 +		if (!resolved) {
 +			sendPreview({ clear: true, immediate: false });
++			if (kind === 'tile') {
++				// Prevent same-window self-hover from bubbling to PROJECT_HANDLE_MIME fallbacks.
++				event.stopPropagation();
++				return;
++			}
 +			// Allow same-project nested file drops in the center of a tile.
 +			if (kind === 'surface' && transfer.types.includes(RESOURCE_MIME)) {
 +				const bounds = getBounds();
@@ -19873,8 +19951,14 @@ index 00000000000..947c5d061fe
 +		if (!transfer) {
 +			return;
 +		}
-+		const kind = classifyDrag(transfer.types);
++		const kind = classifyDrag(transfer, client.snapshot?.layout, activeDragSession);
 +		if (!kind) {
++			if (transfer.types.includes(WORKING_AREA_TILE_MIME)) {
++				sendPreview({ clear: true, immediate: true });
++				event.preventDefault();
++				event.stopPropagation();
++				notifications.warn('Only full project tiles can be moved between Working Area windows. Move the owning project instead.');
++			}
 +			return;
 +		}
 +		if (shouldYieldToInnerTerminalHost(event, kind)) {
@@ -19895,6 +19979,9 @@ index 00000000000..947c5d061fe
 +			}
 +			const resolved = resolveEventDrop(event, 'tile', sourceTileId);
 +			if (!resolved) {
++				// Prevent same-window self-drops from bubbling into PROJECT_HANDLE_MIME fallback handlers.
++				event.preventDefault();
++				event.stopPropagation();
 +				return;
 +			}
 +			event.preventDefault();
@@ -20234,10 +20321,10 @@ index 0000000..0000000
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 0000000..0000000
+index 0000000..c03b3d1
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,642 @@
+@@ -0,0 +1,652 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -20410,14 +20497,24 @@ index 0000000..0000000
 +	button('Return to Project', callbacks.onClose);
 +	button('Layout', callbacks.onOpenLayoutMenu);
 +	button('Close', callbacks.onDismiss);
++	let surfaceDragging = false;
++	const endSurfaceDrag = () => {
++		if (!surfaceDragging) { return; }
++		surfaceDragging = false;
++		notifyWorkingAreaDragEnd();
++	};
 +	lifetime.add(addDisposableListener(titleHandle, 'dragstart', event => {
++		surfaceDragging = true;
 +		event.dataTransfer?.setData(WORKING_AREA_TILE_MIME, tile.id);
 +		if (event.dataTransfer) { event.dataTransfer.effectAllowed = 'move'; }
 +		notifyWorkingAreaDragStart({ sessionId: generateUuid(), sourceTileId: tile.id, kind: 'tile' });
 +	}));
-+	lifetime.add(addDisposableListener(titleHandle, 'dragend', () => {
-+		notifyWorkingAreaDragEnd();
-+	}));
++	lifetime.add(addDisposableListener(titleHandle, 'dragend', endSurfaceDrag));
++	lifetime.add(addDisposableListener(window.document, 'dragend', endSurfaceDrag, true));
++	lifetime.add(addDisposableListener(window.document, 'drop', endSurfaceDrag, true));
++	lifetime.add(addDisposableListener(window.document, 'pointerdown', endSurfaceDrag, true));
++	lifetime.add(addDisposableListener(window.document, 'pointermove', event => { if (event.buttons === 0) { endSurfaceDrag(); } }, true));
++	lifetime.add(addDisposableListener(window.document, 'keydown', event => { if (event.key === 'Escape') { endSurfaceDrag(); } }, true));
 +	chrome.appendChild(header);
 +	parent.appendChild(chrome);
 +	lifetime.add(toDisposable(() => chrome.remove()));
@@ -21850,10 +21947,10 @@ index 00000000000..af0480a4c62
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaDocking.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaDocking.test.ts
 new file mode 100644
-index 0000000..0000000
+index 0000000..dbc4cfc
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaDocking.test.ts
-@@ -0,0 +1,440 @@
+@@ -0,0 +1,530 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -21987,6 +22084,96 @@ index 0000000..0000000
 +		mainWindow.document.body.dispatchEvent(selfDrop);
 +		await new Promise(resolve => setTimeout(resolve, 10));
 +		assert.strictEqual(h.commands.length, 3);
++	});
++
++	test('cross-window project tile drag previews and routes to onProjectDrop while foreign surface tile drag is rejected', async () => {
++		const h = createDockingHarness('tile-a', 'tile-a');
++		const foreignProjectPayload = JSON.stringify({ windowId: 1_000_000_099, processId: 'proc-1', tileId: 'foreign-tile-1' });
++
++		// 1. Protected-mode dragover from another Working Area window's project tile (no local activeDragSession, getData returns "")
++		const protectedProjectTransfer = new DataTransfer();
++		protectedProjectTransfer.setData(WORKING_AREA_TILE_MIME, 'foreign-tile-1');
++		protectedProjectTransfer.setData(PROJECT_HANDLE_MIME, foreignProjectPayload);
++		Object.defineProperty(protectedProjectTransfer, 'getData', { value: () => '' });
++		const projectOver = new DragEvent('dragover', {
++			bubbles: true,
++			cancelable: true,
++			clientX: 990,
++			clientY: 300,
++			dataTransfer: protectedProjectTransfer
++		});
++		mainWindow.document.body.dispatchEvent(projectOver);
++		assert.strictEqual(projectOver.defaultPrevented, true);
++		const lastPreview = h.previews.at(-1) as MultiplexerDragPreview;
++		assert.strictEqual(lastPreview.actionLabel, 'Full-height');
++
++		// 2. Drop routes to onProjectDrop with exact dropTarget instead of swapTiles/dropTile
++		const projectDrop = createDragEvent('drop', 990, 300, {
++			[WORKING_AREA_TILE_MIME]: 'foreign-tile-1',
++			[PROJECT_HANDLE_MIME]: foreignProjectPayload
++		});
++		mainWindow.document.body.dispatchEvent(projectDrop);
++		await new Promise(resolve => setTimeout(resolve, 10));
++		assert.strictEqual(h.commands.length, 0);
++		assert.strictEqual(h.projectDrops.length, 1);
++		assert.deepStrictEqual(h.projectDrops[0], {
++			source: { windowId: 1_000_000_099, processId: 'proc-1', tileId: 'foreign-tile-1' },
++			target: { kind: 'root-edge', direction: 'right' }
++		});
++
++		// 3. Foreign auxiliary surface tile drag (WORKING_AREA_TILE_MIME only, no PROJECT_HANDLE_MIME, no local activeDragSession)
++		const protectedSurfaceTransfer = new DataTransfer();
++		protectedSurfaceTransfer.setData(WORKING_AREA_TILE_MIME, 'foreign-surface-1');
++		Object.defineProperty(protectedSurfaceTransfer, 'getData', { value: () => '' });
++		const surfaceOver = new DragEvent('dragover', {
++			bubbles: true,
++			cancelable: true,
++			clientX: 750,
++			clientY: 150,
++			dataTransfer: protectedSurfaceTransfer
++		});
++		mainWindow.document.body.dispatchEvent(surfaceOver);
++		assert.strictEqual(surfaceOver.defaultPrevented, false);
++		assert.deepStrictEqual(h.previews.at(-1), { clear: true, immediate: false });
++
++		const surfaceDrop = createDragEvent('drop', 750, 150, { [WORKING_AREA_TILE_MIME]: 'foreign-surface-1' });
++		mainWindow.document.body.dispatchEvent(surfaceDrop);
++		await new Promise(resolve => setTimeout(resolve, 10));
++		assert.strictEqual(surfaceDrop.defaultPrevented, true);
++		assert.strictEqual(h.commands.length, 0);
++		assert.strictEqual(h.projectDrops.length, 1);
++		assert.match(h.warnings.at(-1) ?? '', /only full project tiles can be moved between working area windows/i);
++
++		// 4. Same-window project tile drag (carrying both MIME types + local activeDragSession):
++		// sibling center drops still swapTiles; self-drop does NOT trigger onProjectDrop or bubble to fallback listeners.
++		notifyWorkingAreaDragStart({ sessionId: 'local-proj-1', sourceTileId: 'tile-a', kind: 'tile' });
++		let fallbackBubbleFired = false;
++		const fallbackListener = () => { fallbackBubbleFired = true; };
++		mainWindow.document.addEventListener('drop', fallbackListener, false);
++		try {
++			const localPayload = JSON.stringify({ windowId: 1_000_000_001, processId: 'proc-1', tileId: 'tile-a' });
++			const localSwapDrop = createDragEvent('drop', 750, 150, {
++				[WORKING_AREA_TILE_MIME]: 'tile-a',
++				[PROJECT_HANDLE_MIME]: localPayload
++			});
++			mainWindow.document.body.dispatchEvent(localSwapDrop);
++			await new Promise(resolve => setTimeout(resolve, 10));
++			assert.deepStrictEqual(h.commands[0], { type: 'swapTiles', sourceTileId: 'tile-a', targetTileId: 'tile-b' });
++			assert.strictEqual(h.projectDrops.length, 1);
++
++			const localSelfDrop = createDragEvent('drop', 250, 300, {
++				[WORKING_AREA_TILE_MIME]: 'tile-a',
++				[PROJECT_HANDLE_MIME]: localPayload
++			});
++			mainWindow.document.body.dispatchEvent(localSelfDrop);
++			await new Promise(resolve => setTimeout(resolve, 10));
++			assert.strictEqual(h.commands.length, 1);
++			assert.strictEqual(h.projectDrops.length, 1);
++			assert.strictEqual(fallbackBubbleFired, false);
++		} finally {
++			mainWindow.document.removeEventListener('drop', fallbackListener, false);
++			notifyWorkingAreaDragEnd();
++		}
 +	});
 +
 +	test('surface drags: same-owner edge/rim docks, center nests, cross-project center warns, standalone warns on edge', async () => {
@@ -27288,5 +27475,383 @@ new file mode 100644
 +		assert.deepStrictEqual(h.readyAcks(), []);
 +		h.flushRaf();
 +		assert.deepStrictEqual(h.readyAcks(), [12]);
++	});
++});
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts
+new file mode 100644
+index 0000000..c4ab8d0
+--- /dev/null
++++ b/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts
+@@ -0,0 +1,174 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { toDisposable } from '../../../../base/common/lifecycle.js';
++import { mainWindow } from '../../../../base/browser/window.js';
++import { URI } from '../../../../base/common/uri.js';
++import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
++import type { IpcRendererEvent } from '../../../../base/parts/sandbox/electron-browser/electronTypes.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
++import { appendProject, createLayout } from '../../../../platform/multiplexer/common/multiplexerLayout.js';
++import type { MultiplexerSnapshot } from '../../../../platform/multiplexer/common/multiplexerCommands.js';
++import type { TilePresentation } from '../../../../platform/multiplexer/common/multiplexer.js';
++import { MultiplexerContribution } from '../multiplexer.contribution.js';
++import { PROJECT_HANDLE_MIME, WORKING_AREA_TILE_MIME } from '../workingAreaDocking.js';
++import type { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
++import type { IFileDialogService, IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
++import type { INotificationService } from '../../../../platform/notification/common/notification.js';
++import type { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
++import type { IEditorService } from '../../../services/editor/common/editorService.js';
++import type { IViewsService } from '../../../services/views/common/viewsService.js';
++import type { IViewDescriptorService } from '../../../common/views.js';
++import type { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
++import type { IRemoteAgentService } from '../../../services/remote/common/remoteAgentService.js';
++import type { ICommandService } from '../../../../platform/commands/common/commands.js';
++import type { IExtensionService } from '../../../services/extensions/common/extensions.js';
++import type { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
++import type { WorkingAreaSurfaces } from '../workingAreaSurfaces.js';
++import type { INativeWorkbenchEnvironmentService } from '../../../services/environment/electron-browser/environmentService.js';
++
++suite('MultiplexerContribution drag lifecycle recovery & cross-window payload', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	function createHarness() {
++		const listeners = new Map<string, Set<(event: IpcRendererEvent, ...args: unknown[]) => void>>();
++		const sent: { channel: string; args: unknown[] }[] = [];
++		const origSend = ipcRenderer.send;
++		const origOn = ipcRenderer.on;
++		const origRemove = ipcRenderer.removeListener;
++		const origInvoke = ipcRenderer.invoke;
++
++		const tileA = { id: 'tile-a', runtimeTarget: { id: 'rt-a', label: 'alpha', workspace: URI.file('/work/alpha') }, content: { kind: 'project' as const } };
++		const tileB = { id: 'tile-b', runtimeTarget: { id: 'rt-b', label: 'hub_notifier', workspace: URI.file('/work/hub_notifier') }, content: { kind: 'project' as const } };
++		const layout = appendProject(createLayout(tileA), tileB);
++		const snapshot: MultiplexerSnapshot = {
++			schemaVersion: 1,
++			processId: 'proc-main-1',
++			enabled: true,
++			tileId: 'tile-b',
++			contentBounds: { x: 240, y: 36, width: 1000, height: 600 },
++			layout,
++			runtimes: [
++				{ tileId: 'tile-a', status: 'ready', attempt: 0 },
++				{ tileId: 'tile-b', status: 'ready', attempt: 0 }
++			]
++		};
++
++		(ipcRenderer as { send: typeof ipcRenderer.send }).send = (channel: string, ...args: unknown[]) => {
++			sent.push({ channel, args });
++		};
++		(ipcRenderer as { on: typeof ipcRenderer.on }).on = (channel: string, listener: (event: IpcRendererEvent, ...args: unknown[]) => void) => {
++			let set = listeners.get(channel);
++			if (!set) { set = new Set(); listeners.set(channel, set); }
++			set.add(listener);
++			return ipcRenderer;
++		};
++		(ipcRenderer as { removeListener: typeof ipcRenderer.removeListener }).removeListener = (channel: string, listener: (event: IpcRendererEvent, ...args: unknown[]) => void) => {
++			listeners.get(channel)?.delete(listener);
++			return ipcRenderer;
++		};
++		(ipcRenderer as { invoke: typeof ipcRenderer.invoke }).invoke = async () => snapshot;
++		store.add(toDisposable(() => {
++			(ipcRenderer as { send: typeof ipcRenderer.send }).send = origSend;
++			(ipcRenderer as { on: typeof ipcRenderer.on }).on = origOn;
++			(ipcRenderer as { removeListener: typeof ipcRenderer.removeListener }).removeListener = origRemove;
++			(ipcRenderer as { invoke: typeof ipcRenderer.invoke }).invoke = origInvoke;
++		}));
++
++		const hostContainer = mainWindow.document.createElement('div');
++		mainWindow.document.body.appendChild(hostContainer);
++		store.add(toDisposable(() => hostContainer.remove()));
++
++		const emit = (channel: string, payload: unknown) => {
++			for (const listener of [...(listeners.get(channel) ?? [])]) {
++				listener({} as IpcRendererEvent, payload);
++			}
++		};
++
++		const contribution = store.add(new MultiplexerContribution(
++			{} as IQuickInputService,
++			{} as IFileDialogService,
++			{} as IDialogService,
++			{ error: () => undefined, warn: () => undefined, info: () => undefined } as unknown as INotificationService,
++			{ invokeFunction: async () => undefined } as unknown as IInstantiationService,
++			{} as IEditorService,
++			{} as IViewsService,
++			{} as IViewDescriptorService,
++			{ getContainer: () => hostContainer } as unknown as IWorkbenchLayoutService,
++			{ getRawEnvironment: async () => undefined } as unknown as IRemoteAgentService,
++			{} as ICommandService,
++			{} as IExtensionService,
++			{} as IEditorGroupsService,
++			{ nestResource: async () => undefined } as unknown as WorkingAreaSurfaces,
++			{ window: { id: 1_000_000_005 } } as unknown as INativeWorkbenchEnvironmentService
++		));
++
++		return { contribution, hostContainer, emit, sent, snapshot };
++	}
++
++	test('recovers header geometry after missed dragend via multiplexerDragStart(null), pointermove(buttons=0), and Escape; populates cross-window PROJECT_HANDLE_MIME', async () => {
++		const h = createHarness();
++		// Wait for initial client.query() snapshot render
++		await new Promise(resolve => setTimeout(resolve, 10));
++
++		// Compact presentation places tile-b header at (0, 0)
++		const compactPresentation: TilePresentation = {
++			active: false,
++			viewport: { width: 500, height: 600 },
++			bounds: { x: 0, y: 0, width: 500, height: 600 }
++		};
++		h.emit('vscode:multiplexerPresentation', compactPresentation);
++		const headerBefore = h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!;
++		assert.ok(headerBefore);
++		assert.strictEqual(headerBefore.style.left, '0px');
++		assert.strictEqual(headerBefore.style.top, '0px');
++
++		// 1. Start dragging tile-b header -> verify both MIME payloads are written
++		const titleHandle = headerBefore.querySelector<HTMLButtonElement>('button')!;
++		const transfer = new DataTransfer();
++		titleHandle.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: transfer }));
++		assert.strictEqual(transfer.getData(WORKING_AREA_TILE_MIME), 'tile-b');
++		assert.deepStrictEqual(JSON.parse(transfer.getData(PROJECT_HANDLE_MIME)), {
++			windowId: 1_000_000_005,
++			processId: 'proc-main-1',
++			tileId: 'tile-b'
++		});
++
++		// Simulate tile-b expanding to active while dragend was lost (cross-window drag)
++		const activePresentation: TilePresentation = {
++			active: true,
++			viewport: { width: 1240, height: 660 },
++			bounds: { x: 740, y: 36, width: 500, height: 600 }
++		};
++		h.emit('vscode:multiplexerPresentation', activePresentation);
++		assert.strictEqual(h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!.style.left, '0px');
++
++		// Recovery path 1: host blur clears drag session via vscode:multiplexerDragStart(null)
++		h.emit('vscode:multiplexerDragStart', null);
++		const headerAfterBlur = h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!;
++		assert.strictEqual(headerAfterBlur.style.left, '740px');
++		assert.strictEqual(headerAfterBlur.style.top, '36px');
++
++		// Recovery path 2: missed dragend AND no blur -> pointermove with buttons === 0 unsticks header
++		const handle2 = headerAfterBlur.querySelector<HTMLButtonElement>('button')!;
++		handle2.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
++		h.emit('vscode:multiplexerPresentation', { active: true, viewport: { width: 1240, height: 660 }, bounds: { x: 500, y: 120, width: 500, height: 480 } });
++		assert.strictEqual(h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!.style.left, '740px');
++		mainWindow.document.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0 }));
++		const headerAfterMove = h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!;
++		assert.strictEqual(headerAfterMove.style.left, '500px');
++		assert.strictEqual(headerAfterMove.style.top, '120px');
++
++		// Recovery path 3: Escape key unsticks header
++		const handle3 = headerAfterMove.querySelector<HTMLButtonElement>('button')!;
++		handle3.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() }));
++		h.emit('vscode:multiplexerPresentation', { active: true, viewport: { width: 1240, height: 660 }, bounds: { x: 320, y: 80, width: 500, height: 480 } });
++		mainWindow.document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
++		const headerAfterEsc = h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!;
++		assert.strictEqual(headerAfterEsc.style.left, '320px');
++		assert.strictEqual(headerAfterEsc.style.top, '80px');
++	});
++});
+diff --git a/src/vs/platform/multiplexer/test/electron-main/projectWindowTransfer.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectWindowTransfer.test.ts
+new file mode 100644
+index 0000000..fa1e60f
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/electron-main/projectWindowTransfer.test.ts
+@@ -0,0 +1,192 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { URI } from '../../../../base/common/uri.js';
++import { ExtUri } from '../../../../base/common/resources.js';
++import { createLayout, type MultiplexerLayout } from '../../common/multiplexerLayout.js';
++import type { TileDescriptor } from '../../common/multiplexer.js';
++import type { ProjectCombinationPhase } from '../../common/multiplexerCommands.js';
++import { MultiplexerMainService } from '../../electron-main/multiplexerMainService.js';
++
++suite('MultiplexerMainService cross-window Working Area project transfer', () => {
++	function makeTileRuntime(id: number, hostId: number, tileId: string, workspaceUri: URI, remoteAuthority?: string) {
++		const descriptor: TileDescriptor = {
++			id: tileId,
++			runtimeTarget: { id: `rt-${tileId}`, label: workspaceUri.path.split('/').at(-1) ?? 'project', workspace: workspaceUri, remoteAuthority },
++			profileId: '__default__profile__',
++			content: { kind: 'project' }
++		};
++		const webContents = { isDestroyed: () => false, isCrashed: () => false };
++		const runtime = {
++			id,
++			descriptor,
++			isReady: true,
++			win: { id: hostId, isDestroyed: () => false },
++			openedWorkspace: { id: `multiplexer-${tileId}`, uri: workspaceUri },
++			remoteAuthority,
++			profile: { id: '__default__profile__', name: 'Default' },
++			getWebContents: () => webContents
++		};
++		return { descriptor, runtime };
++	}
++
++	function createSession(hostId: number, initialTile: ReturnType<typeof makeTileRuntime>) {
++		const tilesMap = new Map<string, ReturnType<typeof makeTileRuntime>['runtime']>([[initialTile.descriptor.id, initialTile.runtime]]);
++		let layout: MultiplexerLayout = createLayout(initialTile.descriptor);
++		const activated: string[] = [];
++		let focused = 0;
++		const shell = {
++			host: { id: hostId, win: { id: hostId, isDestroyed: () => false }, focus: () => { focused++; }, send: () => undefined },
++			isUnloading: false,
++			get layoutState() { return layout; },
++			setLayout: (next: MultiplexerLayout) => { layout = next; },
++			get runtimeTiles() { return tilesMap.values(); },
++			getTile: (tileId: string) => tilesMap.get(tileId),
++			contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
++			activate: (tileId: string) => { activated.push(tileId); }
++		};
++		return {
++			shell,
++			tilesMap,
++			activated,
++			get focused() { return focused; },
++			operations: new Map<string, { result: Promise<void> }>(),
++			states: new Map(),
++			starts: new Map(),
++			reloadGeneration: 0
++		};
++	}
++
++	function createServiceHarness() {
++		const uriA = URI.parse('vscode-remote://ssh-remote%2Bhomeserver/mnt/storage/hub_notifier');
++		const uriB = URI.parse('vscode-remote://ssh-remote%2Bhomeserver/mnt/storage/agent_tracker');
++		const tileA = makeTileRuntime(1_000_000_001, 1, 'tile-a', uriA, 'ssh-remote+homeserver');
++		const tileB = makeTileRuntime(1_000_000_002, 2, 'tile-b', uriB, 'ssh-remote+homeserver');
++
++		const session1 = createSession(1, tileA);
++		const session2 = createSession(2, tileB);
++
++		const windowsById = new Map<number, unknown>([
++			[1, session1.shell.host],
++			[2, session2.shell.host],
++			[tileA.runtime.id, tileA.runtime],
++			[tileB.runtime.id, tileB.runtime]
++		]);
++		const phases: { windowId: number; phase: ProjectCombinationPhase }[] = [];
++		const persistedPhases: string[] = [];
++		const addedToSession: { hostId: number; descriptor: TileDescriptor; dropTarget: unknown }[] = [];
++
++		const raw = Object.create(MultiplexerMainService.prototype) as Record<string, unknown>;
++		raw.sessions = new Map([[1, session1], [2, session2]]);
++		raw.preparedProjects = new Map();
++		raw.projectOperations = new Map();
++		raw.combiningProject = false;
++		raw.lastFocusedHostId = 1;
++		raw.launchUriIdentity = new ExtUri(() => false);
++		raw.profilesService = {
++			defaultProfile: { id: '__default__profile__', name: 'Default' },
++			profiles: [{ id: '__default__profile__', name: 'Default' }]
++		};
++		raw.configurationService = { getValue: () => undefined };
++		raw.windowsService = {
++			getWindowById: (id: number) => windowsById.get(id),
++			getWindows: () => [session1.shell.host, session2.shell.host]
++		};
++		raw.combinations = {
++			processId: 'proc-test-1',
++			request: async (window: { id: number }, phase: ProjectCombinationPhase, state?: string) => {
++				phases.push({ windowId: window.id, phase });
++				return state ?? JSON.stringify({ groups: [], terminals: [], projectAreaEnabled: true });
++			}
++		};
++		raw.projectJournal = {
++			persist: async (backup: { phase: string }) => { persistedPhases.push(backup.phase); },
++			read: async () => []
++		};
++		raw.lifecycleService = {
++			closeForTransfer: async (_source: unknown, _opId: string, verify?: () => Promise<void>) => {
++				if (verify) { await verify(); }
++				return { state: 'closed' };
++			}
++		};
++		raw.add = (session: typeof session2, descriptor: TileDescriptor, _dir: unknown, _preserveActive: unknown, options?: { dropTarget?: unknown }) => {
++			addedToSession.push({ hostId: session.shell.host.id, descriptor, dropTarget: options?.dropTarget });
++			const created = makeTileRuntime(1_000_000_003, session.shell.host.id, descriptor.id, descriptor.runtimeTarget.workspace, descriptor.runtimeTarget.remoteAuthority);
++			session.tilesMap.set(descriptor.id, created.runtime);
++			windowsById.set(created.runtime.id, created.runtime);
++			session.operations.set(descriptor.id, { result: Promise.resolve() });
++		};
++
++		const service = raw as unknown as MultiplexerMainService;
++		return { service, session1, session2, tileA, tileB, phases, persistedPhases, addedToSession, uriA };
++	}
++
++	test('prepareProject rejects same-window tile move and allows cross-window Working Area tile move', async () => {
++		const h = createServiceHarness();
++
++		// Same Working Area window (caller is tileA in session1, source is tileA in session1) -> rejected
++		await assert.rejects(
++			() => h.service.execute(h.tileA.runtime.id, {
++				type: 'prepareProject',
++				sourceWindowId: h.tileA.runtime.id,
++				processId: 'proc-test-1',
++				detach: false
++			}),
++			/already in this working area/i
++		);
++
++		// Different Working Area window (caller is tileB in session2, source is tileA in session1) -> prepared!
++		const dropTarget = { kind: 'pane-edge' as const, paneId: 'tile-b', direction: 'right' as const };
++		const prepared = await h.service.execute(h.tileB.runtime.id, {
++			type: 'prepareProject',
++			sourceWindowId: h.tileA.runtime.id,
++			processId: 'proc-test-1',
++			detach: false,
++			dropTarget
++		});
++		assert.strictEqual(prepared.projectTransfer?.status, 'prepared');
++		assert.strictEqual(prepared.processId, 'proc-test-1');
++
++		// Commit executes full transfer lifecycle into session2 and activates the moved tile
++		const committed = await h.service.execute(h.tileB.runtime.id, {
++			type: 'commitProject',
++			operationId: prepared.projectTransfer!.operationId,
++			confirmed: true,
++			dropTarget
++		});
++		assert.strictEqual(committed.projectTransfer?.status, 'closed');
++		assert.strictEqual(h.addedToSession.length, 1);
++		assert.strictEqual(h.addedToSession[0].hostId, 2);
++		assert.deepStrictEqual(h.addedToSession[0].dropTarget, dropTarget);
++		assert.deepStrictEqual(h.session2.activated, [h.addedToSession[0].descriptor.id]);
++		assert.strictEqual(h.session2.focused, 1);
++		assert.deepStrictEqual(
++			h.phases.map(p => p.phase),
++			['capture', 'prepareTerminals', 'detachTerminals', 'restore', 'validateDestination', 'registerClose', 'validateDestination', 'settleDestination']
++		);
++		assert.deepStrictEqual(h.persistedPhases, ['captured', 'captured', 'leased', 'leased', 'restored', 'closing', 'closed']);
++	});
++
++	test('prepareProject still rejects cross-window move when destination already has the same workspace attached', async () => {
++		const h = createServiceHarness();
++		// Attach a duplicate tile of uriA inside session2
++		const dup = makeTileRuntime(1_000_000_009, 2, 'tile-dup', h.uriA, 'ssh-remote+homeserver');
++		h.session2.shell.setLayout({
++			...h.session2.shell.layoutState,
++			tiles: [...h.session2.shell.layoutState.tiles, dup.descriptor]
++		});
++
++		await assert.rejects(
++			() => h.service.execute(h.tileB.runtime.id, {
++				type: 'prepareProject',
++				sourceWindowId: h.tileA.runtime.id,
++				processId: 'proc-test-1',
++				detach: false
++			}),
++			/already attached/i
++		);
 +	});
 +});
