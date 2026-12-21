@@ -5,7 +5,7 @@
 - **Symptom:** When a project window (Working Area tile) or terminal window (Working Area terminal surface or Project Area nested Terminal split pane) is closed, surviving windows do not take space evenly — some windows take significantly more space than others.
 - **Affected targets:** Local VSCodium desktop build (`vscode/src/vs/platform/multiplexer/common/splitTreeLayout.ts`, shared by Working Area and Project Area `Terminal` tab).
 - **Invasiveness agreed:** reversible source and patch fix (VS Code `Sizing.Auto` policy).
-- **Changes made on live systems:** none (fix implemented in `vscode/` and synced to `patches/90-project-multiplexer.patch`; desktop bundle rebuild/publish pending).
+- **Changes made on live systems:** Published `vscodium-1.143.17966-win32-x64.zip` (`sha256:19448d1e8ee57a46731ec2f28225955e12f410dc88a096438d783f49ca99cdaa`, VS Code commit `e646868227c3e3a9e3f24277c8c7220be42c0be7`, repo HEAD `6fdd06d`) to Project Hub Release Store (prior `1.143.17965` retained; undo: install `1.143.17965` or revert `1f1d2f9`, rebuild `VSCode-win32-x64`, and publish next patch).
 
 ## TL;DR
 
@@ -72,7 +72,7 @@ By contrast, upstream VS Code's `SplitView.removeView()` (`vscode/src/vs/base/br
 | Target | Affected | Fix deployed | Verified | Date |
 |---|---|---|---|---|
 | `vscode/` source + `patches/90-project-multiplexer.patch` | yes | yes | yes (unit + renderer + patch-layering tests) | 2026-12-21 |
-| Local `VSCode-win32-x64` / Project Hub desktop release | yes | no | no | — |
+| Local `VSCode-win32-x64` / Project Hub desktop release | yes | yes (`v1.143.17966`) | Pending live desktop verification | 2026-12-21 |
 
 ## How to reproduce / check
 
@@ -86,4 +86,4 @@ Expected fixed output: `[ 'P1:600', 'P2:600' ]` (previously `[ 'P1:800', 'P2:400
 
 ## Open questions / follow-ups
 
-- Rebuild `VSCode-win32-x64` and publish to Project Hub (`python scripts/publish_hub_release.py --package-win32-zip --auto-bump-patch`) when ready to deploy and verify in the live desktop app, then promote this doc to `[RESOLVED]_`.
+- Verify in the auto-updated live desktop app (`v1.143.17966`), then promote this doc to `[RESOLVED]_`.
