@@ -23794,7 +23794,7 @@ index f7ce1da..3508d68 100644
  			type: Severity.Warning,
  			message: localize('confirmDirtyTerminal.message', "Do you want to terminate running processes?"),
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts b/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts
-index b0544972b48..e6c83f0f75c 100644
+index b0544972b48..3af89f126c9 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts
 @@ -5,6 +5,7 @@
@@ -23805,36 +23805,69 @@ index b0544972b48..e6c83f0f75c 100644
  import { IEditorSerializer } from '../../../common/editor.js';
  import { EditorInput } from '../../../common/editor/editorInput.js';
  import { ISerializedTerminalEditorInput, ITerminalEditorService, ITerminalInstance, type IDeserializedTerminalEditorInput } from './terminal.js';
-@@ -35,19 +36,28 @@ export class TerminalInputSerializer implements IEditorSerializer {
+@@ -23,7 +24,8 @@ export class TerminalInputSerializer implements IEditorSerializer {
+ 		if (!this.canSerialize(editorInput)) {
+ 			return;
+ 		}
+-		return JSON.stringify(this._toJson(editorInput.terminalInstance));
++		const serialized = serializeTerminalInstance(editorInput.terminalInstance);
++		return serialized ? JSON.stringify(serialized) : undefined;
  	}
  
- 	private _toJson(instance: ITerminalInstance): ISerializedTerminalEditorInput {
-+		const detectedCwd = instance.capabilities?.get(TerminalCapability.CwdDetection)?.getCwd();
-+		const fallbackCwd = detectedCwd
-+			|| instance.initialCwd
-+			|| (typeof instance.shellLaunchConfig.cwd === 'string'
-+				? instance.shellLaunchConfig.cwd
-+				: instance.shellLaunchConfig.cwd?.fsPath)
-+			|| '';
- 		return {
- 			id: instance.persistentProcessId!,
- 			pid: instance.processId || 0,
- 			title: instance.title,
- 			titleSource: instance.titleSource,
--			cwd: '',
-+			cwd: fallbackCwd,
- 			icon: instance.icon,
- 			color: instance.color,
- 			hasChildProcesses: instance.hasChildProcesses,
- 			isFeatureTerminal: instance.shellLaunchConfig.isFeatureTerminal,
- 			hideFromUser: instance.shellLaunchConfig.hideFromUser,
- 			reconnectionProperties: instance.shellLaunchConfig.reconnectionProperties,
--			shellIntegrationNonce: instance.shellIntegrationNonce
-+			shellIntegrationNonce: instance.shellIntegrationNonce,
-+			...(instance.vscodiumTerminalId ? { vscodiumTerminalId: instance.vscodiumTerminalId } : {}),
-+			...(instance.agentSessionBinding ? { agentSessionBinding: instance.agentSessionBinding } : {})
- 		};
+ 	public deserialize(instantiationService: IInstantiationService, serializedEditorInput: string): EditorInput | undefined {
+@@ -33,25 +35,37 @@ export class TerminalInputSerializer implements IEditorSerializer {
+ 		}
+ 		return this._terminalEditorService.reviveInput(editorInput);
  	}
++}
+ 
+-	private _toJson(instance: ITerminalInstance): ISerializedTerminalEditorInput {
+-		return {
+-			id: instance.persistentProcessId!,
+-			pid: instance.processId || 0,
+-			title: instance.title,
+-			titleSource: instance.titleSource,
+-			cwd: '',
+-			icon: instance.icon,
+-			color: instance.color,
+-			hasChildProcesses: instance.hasChildProcesses,
+-			isFeatureTerminal: instance.shellLaunchConfig.isFeatureTerminal,
+-			hideFromUser: instance.shellLaunchConfig.hideFromUser,
+-			reconnectionProperties: instance.shellLaunchConfig.reconnectionProperties,
+-			shellIntegrationNonce: instance.shellIntegrationNonce
+-		};
++export function serializeTerminalInstance(instance: ITerminalInstance): ISerializedTerminalEditorInput | undefined {
++	if (!isNumber(instance.persistentProcessId) || !instance.shouldPersist) {
++		return undefined;
+ 	}
++	const detectedCwd = instance.capabilities?.get(TerminalCapability.CwdDetection)?.getCwd();
++	const fallbackCwd = detectedCwd
++		|| instance.initialCwd
++		|| (typeof instance.shellLaunchConfig.cwd === 'string'
++			? instance.shellLaunchConfig.cwd
++			: instance.shellLaunchConfig.cwd?.fsPath)
++		|| '';
++	return {
++		id: instance.persistentProcessId,
++		pid: instance.processId || 0,
++		title: instance.title,
++		titleSource: instance.titleSource,
++		cwd: fallbackCwd,
++		icon: instance.icon,
++		color: instance.color,
++		hasChildProcesses: instance.hasChildProcesses,
++		isFeatureTerminal: instance.shellLaunchConfig.isFeatureTerminal,
++		hideFromUser: instance.shellLaunchConfig.hideFromUser,
++		reconnectionProperties: instance.shellLaunchConfig.reconnectionProperties,
++		shellIntegrationNonce: instance.shellIntegrationNonce,
++		...(instance.vscodiumTerminalId ? { vscodiumTerminalId: instance.vscodiumTerminalId } : {}),
++		...(instance.agentSessionBinding ? { agentSessionBinding: instance.agentSessionBinding } : {})
++	};
+ }
+ 
+-function isDeserializedTerminalEditorInput(obj: unknown): obj is IDeserializedTerminalEditorInput {
++export function isDeserializedTerminalEditorInput(obj: unknown): obj is IDeserializedTerminalEditorInput {
+ 	return isObject(obj) && 'id' in obj && 'pid' in obj;
  }
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts b/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts
 index 3bf35662d68..17b10c8ea43 100644
@@ -29893,10 +29926,10 @@ index 0000000..dbc4cfc
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
 new file mode 100644
-index 00000000000..9c4266eb9f3
+index 00000000000..ffa973fd9f7
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
-@@ -0,0 +1,380 @@
+@@ -0,0 +1,478 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -29911,7 +29944,7 @@ index 00000000000..9c4266eb9f3
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { BrowserEditorInput } from '../../../contrib/browserView/common/browserEditorInput.js';
 +import { isAtlasBootstrapUrl } from '../../../contrib/browserView/electron-browser/features/browserTabManagementFeatures.js';
-+import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, resolveSurfaceReopenCommand, sanitizePersistedBrowserUrl, WorkingAreaSurfaces } from '../workingAreaSurfaces.js';
++import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, resolveSurfaceReopenCommand, sanitizePersistedBrowserUrl, SURFACE_TERMINALS_STORAGE_KEY, WorkingAreaSurfaces } from '../workingAreaSurfaces.js';
 +import { ICommandService } from '../../../../platform/commands/common/commands.js';
 +import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 +import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
@@ -30275,6 +30308,104 @@ index 00000000000..9c4266eb9f3
 +		assert.deepStrictEqual(executed, ['projectHub.showStartPage']);
 +		assert.deepStrictEqual(targetEditors, [panelInput]);
 +		assert.deepStrictEqual(mainEditors, []);
++	});
++
++	test('persistSurfaceTerminals & tryReviveTerminalSurface preserve and revive standalone terminal surfaces', async () => {
++		const storageMap = new Map<string, string>();
++		storageMap.set(SURFACE_TERMINALS_STORAGE_KEY, JSON.stringify({
++			'stale-closed-tile': [{ id: 1, pid: 100, title: 'stale' }],
++			'unmounted-still-in-layout': [{ id: 2, pid: 200, title: 'keep-me' }]
++		}));
++		const storage = {
++			get: (key: string) => storageMap.get(key),
++			store: (key: string, value: string) => { storageMap.set(key, value); },
++			remove: (key: string) => { storageMap.delete(key); }
++		};
++
++		const terminalInstance = {
++			persistentProcessId: 42,
++			shouldPersist: true,
++			processId: 9001,
++			title: 'agy-session',
++			titleSource: 0,
++			initialCwd: 'R:/Dev/Workspace/Editors/vscodium',
++			capabilities: { get: () => ({ getCwd: () => 'R:/Dev/Workspace/Editors/vscodium/scripts' }) },
++			shellLaunchConfig: { cwd: 'R:/Dev/Workspace/Editors/vscodium' },
++			hasChildProcesses: false,
++			shellIntegrationNonce: 'nonce-1',
++			vscodiumTerminalId: 'term-uuid-42',
++			agentSessionBinding: { sessionId: 'sess-abc', agent: 'agy', writable: true }
++		};
++		const termEditorInput = Object.assign(
++			store.add(new FakeEditorInput('workbench.editors.terminal', URI.from({ scheme: 'vscode-terminal', path: '/42' }), 'agy-session')),
++			{ terminalInstance }
++		);
++
++		const mountedEntries = new Map<string, unknown>([
++			['tile-term-1', {
++				content: { kind: 'terminal' },
++				part: { groups: [{ editors: [termEditorInput] }] }
++			}]
++		]);
++
++		const revivedPayloads: unknown[] = [];
++		const openedEditors: EditorInput[] = [];
++		const revivedInput = store.add(new FakeEditorInput('workbench.editors.terminal', URI.from({ scheme: 'vscode-terminal', path: '/42-revived' }), 'agy-session'));
++
++		const fakeSurfaces = {
++			storage,
++			entries: mountedEntries,
++			client: {
++				snapshot: {
++					layout: {
++						tiles: [
++							{ id: 'tile-term-1' },
++							{ id: 'unmounted-still-in-layout' }
++						]
++					}
++				}
++			},
++			terminalEditors: {
++				reviveInput: (payload: unknown) => {
++					revivedPayloads.push(payload);
++					return revivedInput;
++				}
++			},
++			readPersistedSurfaceTerminals: (WorkingAreaSurfaces.prototype as unknown as { readPersistedSurfaceTerminals(): Record<string, unknown[]> }).readPersistedSurfaceTerminals,
++			writePersistedSurfaceTerminals: (WorkingAreaSurfaces.prototype as unknown as { writePersistedSurfaceTerminals(map: Record<string, unknown[]>): void }).writePersistedSurfaceTerminals
++		};
++
++		(WorkingAreaSurfaces.prototype as unknown as { persistSurfaceTerminals(): void }).persistSurfaceTerminals.call(fakeSurfaces);
++
++		const saved = JSON.parse(storageMap.get(SURFACE_TERMINALS_STORAGE_KEY)!) as Record<string, Array<Record<string, unknown>>>;
++		assert.strictEqual('stale-closed-tile' in saved, false, 'stale closed tile must be pruned');
++		assert.ok('unmounted-still-in-layout' in saved, 'unmounted tile still in layout must be preserved');
++		assert.strictEqual(saved['tile-term-1'].length, 1);
++		assert.strictEqual(saved['tile-term-1'][0].id, 42);
++		assert.strictEqual(saved['tile-term-1'][0].pid, 9001);
++		assert.strictEqual(saved['tile-term-1'][0].cwd, 'R:/Dev/Workspace/Editors/vscodium/scripts');
++		assert.strictEqual(saved['tile-term-1'][0].vscodiumTerminalId, 'term-uuid-42');
++		assert.deepStrictEqual(saved['tile-term-1'][0].agentSessionBinding, { sessionId: 'sess-abc', agent: 'agy', writable: true });
++
++		const revivedPart = {
++			activeGroup: {
++				openEditor: async (input: EditorInput) => { openedEditors.push(input); }
++			}
++		};
++		const ok = await (WorkingAreaSurfaces.prototype as unknown as {
++			tryReviveTerminalSurface(tileId: string, part: unknown): Promise<boolean>;
++		}).tryReviveTerminalSurface.call(fakeSurfaces, 'tile-term-1', revivedPart);
++
++		assert.strictEqual(ok, true);
++		assert.strictEqual(revivedPayloads.length, 1);
++		assert.strictEqual((revivedPayloads[0] as Record<string, unknown>).cwd, 'R:/Dev/Workspace/Editors/vscodium/scripts');
++		assert.strictEqual((revivedPayloads[0] as Record<string, unknown>).vscodiumTerminalId, 'term-uuid-42');
++		assert.deepStrictEqual(openedEditors, [revivedInput]);
++
++		const missingOk = await (WorkingAreaSurfaces.prototype as unknown as {
++			tryReviveTerminalSurface(tileId: string, part: unknown): Promise<boolean>;
++		}).tryReviveTerminalSurface.call(fakeSurfaces, 'nonexistent-tile', revivedPart);
++		assert.strictEqual(missingOk, false);
 +	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts b/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts
@@ -31597,10 +31728,10 @@ index 0000000..d54604f
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 00000000000..eaff3b94a43
+index 00000000000..cc4e7dec63e
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,888 @@
+@@ -0,0 +1,987 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -31616,6 +31747,7 @@ index 00000000000..eaff3b94a43
 +import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 +import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { INotificationService } from '../../../platform/notification/common/notification.js';
++import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
 +import { registerSingleton, InstantiationType } from '../../../platform/instantiation/common/extensions.js';
 +import { TerminalLocation } from '../../../platform/terminal/common/terminal.js';
 +import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
@@ -31639,7 +31771,9 @@ index 00000000000..eaff3b94a43
 +import { BrowserEditorInput } from '../../contrib/browserView/common/browserEditorInput.js';
 +import { ProjectAreaEditorInput } from '../../contrib/projectArea/common/projectAreaEditorInput.js';
 +import { ProjectAreaEditor } from '../../contrib/projectArea/browser/projectAreaEditor.js';
-+import { ITerminalService, ITerminalInstance, ITerminalEditorService } from '../../contrib/terminal/browser/terminal.js';
++import { ITerminalService, ITerminalInstance, ITerminalEditorService, type ISerializedTerminalEditorInput } from '../../contrib/terminal/browser/terminal.js';
++import { TerminalEditorInput } from '../../contrib/terminal/browser/terminalEditorInput.js';
++import { isDeserializedTerminalEditorInput, serializeTerminalInstance } from '../../contrib/terminal/browser/terminalEditorSerializer.js';
 +import { editorGroupToColumn } from '../../services/editor/common/editorGroupColumn.js';
 +import { MultiplexerClient } from './multiplexerClient.js';
 +import {
@@ -31660,6 +31794,7 @@ index 00000000000..eaff3b94a43
 +interface PendingInput { readonly input: EditorInput; readonly source: IEditorGroup }
 +export const IWorkingAreaSurfaces = createDecorator<WorkingAreaSurfaces>('workingAreaSurfaces');
 +export const WorkingAreaProjectContext = new RawContextKey<boolean>('workingAreaProject', false);
++export const SURFACE_TERMINALS_STORAGE_KEY = 'multiplexer.surfaceTerminals.v1';
 +
 +/**
 + * Removes URL fragments (such as short-lived one-use Atlas bootstrap tickets) before
@@ -31930,9 +32065,11 @@ index 00000000000..eaff3b94a43
 +		@IDialogService private readonly dialogs: IDialogService,
 +		@INotificationService private readonly notifications: INotificationService,
 +		@IConfigurationService private readonly configuration: IConfigurationService,
-+		@ICommandService private readonly commands: ICommandService
++		@ICommandService private readonly commands: ICommandService,
++		@IStorageService private readonly storage: IStorageService
 +	) {
 +		super();
++		this._register(this.storage.onWillSaveState(() => this.persistSurfaceTerminals()));
 +		const projectContext = WorkingAreaProjectContext.bindTo(this.contextKeys);
 +		this._register(this.client.onDidChangeSnapshot(snapshot => {
 +			projectContext.set(!!snapshot.tileId);
@@ -32282,7 +32419,13 @@ index 00000000000..eaff3b94a43
 +						await this.editors.openEditor({ resource: BrowserViewUri.forId(generateUuid()), options: { pinned: true, viewState: liveUrl ? { url: liveUrl } : undefined } }, part.activeGroup);
 +						break;
 +					}
-+					case 'terminal': await this.terminals.createTerminal({ location: { viewColumn: editorGroupToColumn(this.groups, part.activeGroup) } }); break;
++					case 'terminal': {
++						const revived = await this.tryReviveTerminalSurface(tile.id, part);
++						if (!revived) {
++							await this.terminals.createTerminal({ location: { viewColumn: editorGroupToColumn(this.groups, part.activeGroup) } });
++						}
++						break;
++					}
 +					case 'utility': {
 +						const input = this.instantiation.createInstance(ProjectAreaEditorInput);
 +						input.setStandaloneUtility(tile.content.utility);
@@ -32304,6 +32447,91 @@ index 00000000000..eaff3b94a43
 +			part.close();
 +			throw error;
 +		}
++	}
++
++	private readPersistedSurfaceTerminals(): Record<string, unknown[]> {
++		const raw = this.storage.get(SURFACE_TERMINALS_STORAGE_KEY, StorageScope.WORKSPACE);
++		if (!raw) { return {}; }
++		try {
++			const parsed = JSON.parse(raw) as unknown;
++			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) { return {}; }
++			const out: Record<string, unknown[]> = {};
++			for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
++				if (Array.isArray(value)) { out[key] = value; }
++			}
++			return out;
++		} catch {
++			return {};
++		}
++	}
++
++	private writePersistedSurfaceTerminals(map: Record<string, unknown[]>): void {
++		if (Object.keys(map).length > 0) {
++			this.storage.store(SURFACE_TERMINALS_STORAGE_KEY, JSON.stringify(map), StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		} else {
++			this.storage.remove(SURFACE_TERMINALS_STORAGE_KEY, StorageScope.WORKSPACE);
++		}
++	}
++
++	private clearPersistedSurfaceTerminals(tileId: string): void {
++		const map = this.readPersistedSurfaceTerminals();
++		if (tileId in map) {
++			delete map[tileId];
++			this.writePersistedSurfaceTerminals(map);
++		}
++	}
++
++	private persistSurfaceTerminals(): void {
++		const map = this.readPersistedSurfaceTerminals();
++		const layoutTiles = this.client.snapshot?.layout?.tiles;
++		if (layoutTiles) {
++			const liveIds = new Set(layoutTiles.map(tile => tile.id));
++			for (const key of Object.keys(map)) {
++				if (!liveIds.has(key)) { delete map[key]; }
++			}
++		}
++		for (const [tileId, entry] of this.entries) {
++			if (entry.content.kind !== 'terminal') {
++				delete map[tileId];
++				continue;
++			}
++			const serialized: ISerializedTerminalEditorInput[] = [];
++			for (const group of entry.part.groups) {
++				for (const editor of group.editors) {
++					const instance = editor instanceof TerminalEditorInput
++						? editor.terminalInstance
++						: (editor as { readonly terminalInstance?: ITerminalInstance }).terminalInstance;
++					if (editor.typeId === 'workbench.editors.terminal' && instance) {
++						const item = serializeTerminalInstance(instance);
++						if (item) { serialized.push(item); }
++					}
++				}
++			}
++			if (serialized.length > 0) {
++				map[tileId] = serialized;
++			} else {
++				delete map[tileId];
++			}
++		}
++		this.writePersistedSurfaceTerminals(map);
++	}
++
++	private async tryReviveTerminalSurface(tileId: string, part: IAuxiliaryEditorPart): Promise<boolean> {
++		const map = this.readPersistedSurfaceTerminals();
++		const saved = map[tileId];
++		if (!Array.isArray(saved) || saved.length === 0) { return false; }
++		let revivedCount = 0;
++		for (const item of saved) {
++			if (!isDeserializedTerminalEditorInput(item)) { continue; }
++			try {
++				const input = this.terminalEditors.reviveInput(item);
++				await part.activeGroup.openEditor(input, { pinned: true });
++				revivedCount++;
++			} catch {
++				// Fall back to fresh terminal if all persisted entries fail to revive.
++			}
++		}
++		return revivedCount > 0;
 +	}
 +
 +	private async tryReopenEditorsSurface(content: Extract<TileContent, { readonly kind: 'editors' }>, part: IAuxiliaryEditorPart): Promise<boolean> {
@@ -32461,6 +32689,7 @@ index 00000000000..eaff3b94a43
 +		if (!entry.part.close()) { return; }
 +		this.entries.delete(id);
 +		entry.lifetime.dispose();
++		this.clearPersistedSurfaceTerminals(id);
 +	}
 +
 +	async close(id: string): Promise<void> {
@@ -32483,6 +32712,7 @@ index 00000000000..eaff3b94a43
 +		if (!entry.part.close()) { return; }
 +		this.entries.delete(id);
 +		entry.lifetime.dispose();
++		this.clearPersistedSurfaceTerminals(id);
 +	}
 +
 +	override dispose(): void { this.disposed = true; super.dispose(); }
