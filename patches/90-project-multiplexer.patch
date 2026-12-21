@@ -1148,7 +1148,7 @@ index 0000000..c1d08c4
 +
 +export type TransferCloseRendererState = 'pending' | 'vetoed' | 'willEntered' | 'willCompleted' | 'failed';
 diff --git a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
-index f039180..0dd3c30 100644
+index f039180c9d1..55d8d34774f 100644
 --- a/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 +++ b/src/vs/platform/lifecycle/electron-main/lifecycleMainService.ts
 @@ -5,9 +5,9 @@
@@ -1343,7 +1343,7 @@ index f039180..0dd3c30 100644
  
  		// Ensure there is only 1 unload running at the same time
  		const pendingUnloadPromise = this.mapWindowIdToPendingUnload.get(window.id);
-@@ -533,24 +684,30 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
+@@ -533,24 +684,36 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  
  	private async doUnload(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */> {
  
@@ -1356,12 +1356,19 @@ index f039180..0dd3c30 100644
  		this.trace(`Lifecycle#unload() - window ID ${window.id}`);
 -
 -		// first ask the window itself if it vetos the unload
- 		const windowUnloadReason = this._quitRequested ? UnloadReason.QUIT : reason;
+-		const windowUnloadReason = this._quitRequested ? UnloadReason.QUIT : reason;
 -		const veto = await this.onBeforeUnloadWindowInRenderer(window, windowUnloadReason);
 -		if (veto) {
 -			this.trace(`Lifecycle#unload() - veto in renderer (window ID ${window.id})`);
 -
 -			return this.handleWindowUnloadVeto(veto);
++		const initialChildren = window.getUnloadParticipants();
++		// Closing a Working Area host window closes all its tiles together and saves the
++		// layout to restore them on next launch. Pass UnloadReason.QUIT so TerminalService
++		// persists each tile's terminal state even when another top-level window is still open.
++		const windowUnloadReason = this._quitRequested || (reason === UnloadReason.CLOSE && initialChildren.length > 0)
++			? UnloadReason.QUIT
++			: reason;
 +		const vetoed = await unloadWindowRuntimes(
 +			() => { children = window.getUnloadParticipants(); return [...children, window]; }, windowUnloadReason,
 +			(runtime, reason) => this.onBeforeUnloadWindowInRenderer(runtime, reason),
@@ -1389,7 +1396,7 @@ index f039180..0dd3c30 100644
  
  		return false;
  	}
-@@ -578,41 +735,47 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
+@@ -578,41 +741,47 @@ export class LifecycleMainService extends Disposable implements ILifecycleMainSe
  	}
  
  	private onBeforeUnloadWindowInRenderer(window: ICodeWindow, reason: UnloadReason): Promise<boolean /* veto */> {
@@ -2564,10 +2571,10 @@ index 0000000..2458098
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexer.ts b/src/vs/platform/multiplexer/common/multiplexer.ts
 new file mode 100644
-index 0000000..a77eb74
+index 00000000000..f0afa912ec7
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexer.ts
-@@ -0,0 +1,59 @@
+@@ -0,0 +1,70 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -2578,6 +2585,17 @@ index 0000000..a77eb74
 +import type { ProjectRestoreFailureCategory } from './projectRestore.js';
 +
 +export const TILE_HEADER_HEIGHT = 32;
++export const TILE_HEADER_NARROW_BREAKPOINT = 440;
++export const TILE_HEADER_NARROW_HEIGHT = 44;
++
++export function isNarrowTileHeader(tileWidthCssPx: number): boolean {
++	return Number.isFinite(tileWidthCssPx) && tileWidthCssPx > 0 && tileWidthCssPx < TILE_HEADER_NARROW_BREAKPOINT;
++}
++
++export function computeTileHeaderHeight(tileWidthCssPx: number, tileHeightCssPx?: number): number {
++	const raw = isNarrowTileHeader(tileWidthCssPx) ? TILE_HEADER_NARROW_HEIGHT : TILE_HEADER_HEIGHT;
++	return tileHeightCssPx !== undefined && Number.isFinite(tileHeightCssPx) ? Math.min(raw, Math.max(0, tileHeightCssPx)) : raw;
++}
 +
 +export interface RuntimeTarget {
 +	readonly id: string;
@@ -2588,7 +2606,7 @@ index 0000000..a77eb74
 +
 +export type TileContent =
 +	| { readonly kind: 'project' }
-+	| { readonly kind: 'editors'; readonly title?: string }
++	| { readonly kind: 'editors'; readonly title?: string; readonly reopenCommand?: string }
 +	| { readonly kind: 'file'; readonly resource: URI }
 +	| { readonly kind: 'browser'; readonly url?: string; readonly title?: string }
 +	| { readonly kind: 'view'; readonly viewId: string; readonly originalContainerId?: string }
@@ -2654,10 +2672,10 @@ index 0000000..6c1315e
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexerCommands.ts b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
 new file mode 100644
-index 0000000..15103a6
+index 00000000000..68525bc4d02
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
-@@ -0,0 +1,135 @@
+@@ -0,0 +1,136 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -2680,6 +2698,7 @@ index 0000000..15103a6
 +	readonly operationId: string;
 +	readonly source: TerminalTransferParticipant;
 +	readonly destination: TerminalTransferParticipant;
++	readonly recreateTerminals?: boolean;
 +}
 +
 +export interface MultiplexerDragPreview {
@@ -2698,7 +2717,7 @@ index 0000000..15103a6
 +export type MultiplexerCommand =
 +	| { readonly type: 'projectWindows' }
 +	| { readonly type: 'prepareProject'; readonly sourceWindowId: number; readonly processId: string; readonly detach?: boolean; readonly dropTarget?: DropTarget }
-+	| { readonly type: 'commitProject'; readonly operationId: string; readonly confirmed: true; readonly dropTarget?: DropTarget }
++	| { readonly type: 'commitProject'; readonly operationId: string; readonly confirmed: true; readonly dropTarget?: DropTarget; readonly recreateTerminals?: boolean }
 +	| { readonly type: 'cancelProject'; readonly operationId: string }
 +	| { readonly type: 'recoverProject'; readonly operationId: string }
 +	| { readonly type: 'projectRecoveries' }
@@ -2743,7 +2762,7 @@ index 0000000..15103a6
 +	readonly schemaVersion: 1;
 +	readonly processId?: string;
 +	readonly projectWindows?: readonly { readonly windowId: number; readonly label: string; readonly processId: string; readonly tileId?: string }[];
-+	readonly projectTransfer?: { readonly operationId: string; readonly status: 'prepared' | 'cancelled' | 'closed' | 'pending' | 'recoveryRequired'; readonly message?: string };
++	readonly projectTransfer?: { readonly operationId: string; readonly status: 'prepared' | 'cancelled' | 'closed' | 'pending' | 'recoveryRequired' | 'unsupportedRemoteTerminals'; readonly message?: string; readonly remoteAuthority?: string };
 +	readonly projectRecoveries?: readonly { readonly operationId: string; readonly state: string; readonly message?: string }[];
 +	readonly launchResult?: WorkingAreaLaunchResult;
 +	readonly transferResult?: CrossRuntimeFileResult;
@@ -2795,10 +2814,10 @@ index 0000000..15103a6
 +}
 diff --git a/src/vs/platform/multiplexer/common/multiplexerLayout.ts b/src/vs/platform/multiplexer/common/multiplexerLayout.ts
 new file mode 100644
-index 0000000..75b6e24
+index 00000000000..b022ee3bb20
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/multiplexerLayout.ts
-@@ -0,0 +1,713 @@
+@@ -0,0 +1,715 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -3176,10 +3195,12 @@ index 0000000..75b6e24
 +				return false;
 +			}
 +		};
++		const isValidOptionalReopenCommand = (cmd: unknown): boolean =>
++			cmd === undefined || (typeof cmd === 'string' && /^[a-zA-Z0-9._-]{1,128}$/.test(cmd));
 +		if (
 +			!content
 +			|| !['project', 'editors', 'file', 'browser', 'view', 'terminal', 'utility'].includes(content.kind)
-+			|| (content.kind === 'editors' && !isValidOptionalTitle(content.title))
++			|| (content.kind === 'editors' && (!isValidOptionalTitle(content.title) || !isValidOptionalReopenCommand(content.reopenCommand)))
 +			|| (content.kind === 'file' && !URI.isUri(content.resource))
 +			|| (content.kind === 'browser' && (!isValidOptionalBrowserUrl(content.url) || !isValidOptionalTitle(content.title)))
 +			|| (content.kind === 'view' && (typeof content.viewId !== 'string' || !content.viewId || (content.originalContainerId !== undefined && (typeof content.originalContainerId !== 'string' || !content.originalContainerId))))
@@ -3187,7 +3208,7 @@ index 0000000..75b6e24
 +		) {
 +			errors.push(`Invalid content: ${t.id}`);
 +		}
-+		if (content && Object.keys(content).some(key => !['kind', ...(content.kind === 'file' ? ['resource'] : content.kind === 'browser' ? ['url', 'title'] : content.kind === 'editors' ? ['title'] : content.kind === 'view' ? ['viewId', 'originalContainerId'] : content.kind === 'utility' ? ['utility'] : [])].includes(key))) {
++		if (content && Object.keys(content).some(key => !['kind', ...(content.kind === 'file' ? ['resource'] : content.kind === 'browser' ? ['url', 'title'] : content.kind === 'editors' ? ['title', 'reopenCommand'] : content.kind === 'view' ? ['viewId', 'originalContainerId'] : content.kind === 'utility' ? ['utility'] : [])].includes(key))) {
 +			errors.push(`Invalid content fields: ${t.id}`);
 +		}
 +	}
@@ -6761,9 +6782,10 @@ index 0000000..0f1da85
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
 new file mode 100644
+index 00000000000..c4ff2d8e6cc
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
-@@ -0,0 +1,1499 @@
+@@ -0,0 +1,1536 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -7716,14 +7738,17 @@ new file mode 100644
 +				destination = tile;
 +			}
 +			operation.destination = destination;
-+			const context: ProjectCombinationContext = { operationId: command.operationId, source: { id: generateUuid(), workspaceId: source.openedWorkspace!.id }, destination: { id: generateUuid(), workspaceId: destination.openedWorkspace!.id } };
++			const recreateTerminals = command.recreateTerminals === true;
++			const context: ProjectCombinationContext = { operationId: command.operationId, source: { id: generateUuid(), workspaceId: source.openedWorkspace!.id }, destination: { id: generateUuid(), workspaceId: destination.openedWorkspace!.id }, ...(recreateTerminals ? { recreateTerminals: true } : {}) };
 +			operation.backup.context = context;
 +			await this.projectJournal.persist(operation.backup);
-+			operation.backup.state = await this.combinations.request(source, 'prepareTerminals', operation.backup.state, context);
-+			operation.backup.phase = 'leased';
-+			await this.projectJournal.persist(operation.backup);
-+			operation.backup.state = await this.combinations.request(source, 'detachTerminals', operation.backup.state, context);
-+			await this.projectJournal.persist(operation.backup);
++			if (!recreateTerminals) {
++				operation.backup.state = await this.combinations.request(source, 'prepareTerminals', operation.backup.state, context);
++				operation.backup.phase = 'leased';
++				await this.projectJournal.persist(operation.backup);
++				operation.backup.state = await this.combinations.request(source, 'detachTerminals', operation.backup.state, context);
++				await this.projectJournal.persist(operation.backup);
++			}
 +			operation.backup.state = await this.combinations.request(destination, 'restore', operation.backup.state, context);
 +			operation.backup.phase = 'restored';
 +			await this.projectJournal.persist(operation.backup);
@@ -7752,22 +7777,56 @@ new file mode 100644
 +					destinationSession.shell.host.focus();
 +					this.lastFocusedHostId = destinationSession.shell.host.id;
 +				}
-+				return { ...snapshot(), projectTransfer: { operationId: command.operationId, status: 'closed', message: 'Source close observed; destination owns the verified terminal processes. Protected editor backup retained.' } };
++				return { ...snapshot(), projectTransfer: { operationId: command.operationId, status: 'closed', message: recreateTerminals ? 'Project moved with recreated terminals. Protected editor backup retained.' : 'Source close observed; destination owns the verified terminal processes. Protected editor backup retained.' } };
 +			}
 +			if (close.state === 'vetoed') { return { ...snapshot(), projectTransfer: await this.recoverProject(command.operationId) }; }
 +			return { ...snapshot(), projectTransfer: { operationId: command.operationId, status: 'pending', message: 'Native close has not settled. Both editor backups and terminal holds remain available; use project recovery.' } };
 +		} catch (error) {
-+			if (!operation.backup.state) {
-+				// Capture may have succeeded even if its reply was lost. Explicitly
-+				// release the renderer's guard before retiring the native operation.
++			const errorText = error instanceof Error ? `${error.message} ${String(error)}` : String(error);
++			const unsupportedRemoteTerminals = operation.backup.phase === 'captured' && /\$beginTerminalTransfer.*not found|IPC Command \$beginTerminalTransfer not found/i.test(errorText);
++			if (!operation.backup.state || operation.backup.phase === 'captured') {
++				// No native terminal leases were acquired. Cleanly release the source renderer's
++				// shutdown veto and discard the unused destination so neither window stays locked
++				// or duplicated.
++				let sourceRolledBack = false;
 +				try {
 +					await this.combinations.request(prepared.source, 'cancel');
-+					this.projectOperations.delete(command.operationId);
++					sourceRolledBack = true;
 +				} catch {
-+					operation.backup.phase = 'recoveryRequired';
-+					await this.projectJournal.persist(operation.backup);
++					// Fall through to recoveryRequired below if source could not be reached.
 +				}
-+				throw error;
++				if (destination && !destination.getWebContents()?.isDestroyed()) {
++					try {
++						if (!detach && destinationSession && !destinationSession.shell.isUnloading) {
++							destinationSession.operations.get(descriptor.id)?.cancel();
++							destinationSession.shell.getTile(descriptor.id)?.dispose();
++							destinationSession.shell.removeTile(descriptor.id);
++						} else {
++							destination.win?.destroy();
++						}
++					} catch { /* best-effort cleanup of empty unused destination */ }
++				}
++				if (sourceRolledBack) {
++					this.projectOperations.delete(command.operationId);
++					if (unsupportedRemoteTerminals) {
++						const retryOpId = generateUuid();
++						const freshDescriptor: TileDescriptor = { ...descriptor, id: generateUuid() };
++						this.preparedProjects.set(retryOpId, { callerId: caller.id, source, detach, descriptor: freshDescriptor, dropTarget: prepared.dropTarget });
++						return {
++							...snapshot(),
++							projectTransfer: {
++								operationId: retryOpId,
++								status: 'unsupportedRemoteTerminals',
++								remoteAuthority: source.remoteAuthority,
++								message: `Remote server on ${source.remoteAuthority ?? 'remote host'} does not support live terminal transfer ($beginTerminalTransfer).`
++							}
++						};
++					}
++					throw error;
++				}
++				operation.backup.phase = 'recoveryRequired';
++				await this.projectJournal.persist(operation.backup);
++				if (!operation.backup.state) { throw error; }
 +			}
 +			operation.destination = destination;
 +			operation.backup.phase = 'recoveryRequired';
@@ -8265,10 +8324,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
 new file mode 100644
-index 00000000000..c0cdab0a9ee
+index 00000000000..067594fea9a
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,1142 @@
+@@ -0,0 +1,1149 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8966,7 +9025,7 @@ index 00000000000..c0cdab0a9ee
 +		view.setBounds(bounds);
 +	}
 +
-+	private setViewVisible(view: { setVisible(visible: boolean): void; readonly children?: readonly { getVisible?(): boolean; setVisible?(visible: boolean): void }[] }, visible: boolean): void {
++	private setViewVisible(view: { setVisible(visible: boolean): void; readonly webContents?: { isDestroyed(): boolean; send(channel: string, ...args: unknown[]): void }; readonly children?: readonly { getVisible?(): boolean; setVisible?(visible: boolean): void }[] }, visible: boolean): void {
 +		if (this.lastVisible.get(view) === visible) {
 +			return;
 +		}
@@ -8982,6 +9041,13 @@ index 00000000000..c0cdab0a9ee
 +					child.setVisible(false);
 +					child.setVisible(true);
 +				}
++			}
++		}
++		if (visible && view.webContents && !view.webContents.isDestroyed()) {
++			const surface = getHostedSurface(view.webContents as WebContents);
++			if (surface) {
++				const owner = surface.descriptor.ownerTileId ? this.tiles.get(surface.descriptor.ownerTileId) : undefined;
++				owner?.send('vscode:workingAreaSurfaceShown', { tileId: surface.descriptor.id });
 +			}
 +		}
 +	}
@@ -10574,10 +10640,10 @@ index 0000000..9286174
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts
 new file mode 100644
-index 0000000..cb041bd
+index 00000000000..54629fe5f70
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts
-@@ -0,0 +1,198 @@
+@@ -0,0 +1,210 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -10604,7 +10670,7 @@ index 0000000..cb041bd
 +	swapTiles,
 +	validateLayout
 +} from '../../common/multiplexerLayout.js';
-+import type { TileDescriptor } from '../../common/multiplexer.js';
++import { computeTileHeaderHeight, isNarrowTileHeader, type TileDescriptor } from '../../common/multiplexer.js';
 +
 +suite('Multiplexer layout v2', () => {
 +	const tile = (id: string, kind: 'project' | 'terminal' = 'project'): TileDescriptor => ({
@@ -10757,7 +10823,7 @@ index 0000000..cb041bd
 +			ownerTileId: owner.id,
 +			runtimeTarget: owner.runtimeTarget,
 +			profileId: owner.profileId,
-+			content: { kind: 'editors', title: 'Project Hub' }
++			content: { kind: 'editors', title: 'Project Hub', reopenCommand: 'projectHub.showStartPage' }
 +		};
 +		let layout = splitActiveTile(createLayout(owner), browserSurface, 'right');
 +		layout = splitActiveTile(layout, panelSurface, 'down');
@@ -10769,11 +10835,23 @@ index 0000000..cb041bd
 +			{ kind: 'browser' as const, url: 'javascript:alert(1)' },
 +			{ kind: 'browser' as const, url: 'not-a-url' },
 +			{ kind: 'browser' as const, title: '' },
-+			{ kind: 'editors' as const, title: '' }
++			{ kind: 'editors' as const, title: '' },
++			{ kind: 'editors' as const, title: 'Bad', reopenCommand: 'evil; rm -rf /' }
 +		]) {
 +			const invalid: TileDescriptor = { ...browserSurface, id: 'bad', content: badContent };
 +			assert.throws(() => splitActiveTile(createLayout(owner), invalid, 'right'), /Invalid content/);
 +		}
++	});
++
++	test('computeTileHeaderHeight switches cleanly at the 440px narrow breakpoint', () => {
++		assert.strictEqual(isNarrowTileHeader(270), true);
++		assert.strictEqual(isNarrowTileHeader(340), true);
++		assert.strictEqual(isNarrowTileHeader(439), true);
++		assert.strictEqual(isNarrowTileHeader(440), false);
++		assert.strictEqual(isNarrowTileHeader(840), false);
++		assert.strictEqual(computeTileHeaderHeight(340), 44);
++		assert.strictEqual(computeTileHeaderHeight(440), 32);
++		assert.strictEqual(computeTileHeaderHeight(340, 20), 20);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerLayoutReflow.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerLayoutReflow.test.ts
@@ -12168,6 +12246,401 @@ index 0000000..fc23917
 +		}
 +	});
 +});
+diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts
+@@ -0,0 +1,390 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { Emitter } from '../../../../base/common/event.js';
++import { ExtUri } from '../../../../base/common/resources.js';
++import { URI } from '../../../../base/common/uri.js';
++import { generateUuid } from '../../../../base/common/uuid.js';
++import type { ICodeWindow } from '../../../window/electron-main/window.js';
++import type { TileDescriptor } from '../../common/multiplexer.js';
++import { createLayout, type MultiplexerLayout } from '../../common/multiplexerLayout.js';
++import { MultiplexerMainService } from '../../electron-main/multiplexerMainService.js';
++
++interface FakeWindowController {
++	readonly window: ICodeWindow;
++	readonly sent: { channel: string; payload: unknown }[];
++	signalReady(): void;
++	closeBeforeReady(): void;
++	destroyBeforeReady(): void;
++	disposeLikeBaseWindow(): void;
++}
++
++function createFakeCodeWindow(id: number, options?: { readonly workspace?: URI; readonly alreadyReady?: boolean; readonly destroyed?: boolean }): FakeWindowController {
++	const closeEmitter = new Emitter<void>();
++	const destroyEmitter = new Emitter<void>();
++	const readyEmitter = new Emitter<void>();
++	const loadEmitter = new Emitter<unknown>();
++	const sent: { channel: string; payload: unknown }[] = [];
++	// Mirror upstream CodeWindow.ready(): callbacks are only resolved on setReady() and never on close/destroy.
++	const whenReadyCallbacks: ((win: ICodeWindow) => void)[] = [];
++	let readyState = !!options?.alreadyReady;
++	let destroyed = !!options?.destroyed;
++	let disposed = false;
++
++	const webContents = {
++		isDestroyed: () => destroyed,
++		isCrashed: () => false
++	};
++
++	const nativeWin = {
++		id,
++		isDestroyed: () => destroyed,
++		on: () => undefined,
++		removeListener: () => undefined
++	};
++
++	const window = {
++		id,
++		get isReady() { return readyState; },
++		get win() { return disposed ? null : nativeWin; },
++		openedWorkspace: options?.workspace ? { id: `ws-${id}`, uri: options.workspace } : undefined,
++		remoteAuthority: options?.workspace?.scheme === 'vscode-remote' ? options.workspace.authority : undefined,
++		profile: { id: '__default__profile__', name: 'Default' },
++		backupPath: undefined,
++		onDidClose: closeEmitter.event,
++		onDidDestroy: destroyEmitter.event,
++		onDidSignalReady: readyEmitter.event,
++		onWillLoad: loadEmitter.event,
++		focus: () => undefined,
++		getWebContents: () => disposed ? undefined : webContents,
++		send: (channel: string, payload: unknown) => { sent.push({ channel, payload }); },
++		ready: () => new Promise<ICodeWindow>(resolve => {
++			if (readyState) {
++				resolve(window);
++				return;
++			}
++			whenReadyCallbacks.push(resolve);
++		})
++	} as unknown as ICodeWindow;
++
++	return {
++		window,
++		sent,
++		signalReady: () => {
++			readyState = true;
++			while (whenReadyCallbacks.length) {
++				whenReadyCallbacks.pop()!(window);
++			}
++			readyEmitter.fire();
++		},
++		closeBeforeReady: () => {
++			destroyed = true;
++			closeEmitter.fire();
++		},
++		destroyBeforeReady: () => {
++			destroyed = true;
++			destroyEmitter.fire();
++		},
++		disposeLikeBaseWindow: () => {
++			destroyed = true;
++			disposed = true;
++			closeEmitter.fire();
++			closeEmitter.dispose();
++			destroyEmitter.dispose();
++			readyEmitter.dispose();
++			loadEmitter.dispose();
++		}
++	};
++}
++
++function createLaunchHarness(options?: { readonly windowReadyTimeoutMs?: number }) {
++	const windowsById = new Map<number, ICodeWindow>();
++	const existingUri = URI.file('R:/Dev/Workspace/Editors/vscodium');
++	const hostController = createFakeCodeWindow(1, { alreadyReady: true });
++	windowsById.set(1, hostController.window);
++
++	const initialTile: TileDescriptor = {
++		id: 'tile-existing',
++		runtimeTarget: { id: 'rt-existing', label: 'vscodium', workspace: existingUri },
++		profileId: '__default__profile__',
++		content: { kind: 'project' }
++	};
++	let layout: MultiplexerLayout = createLayout(initialTile);
++	const addedTiles: TileDescriptor[] = [];
++	const openQueue: ICodeWindow[] = [];
++	const openEmptyQueue: ICodeWindow[] = [];
++	const createdMultiplexerHosts: number[] = [];
++
++	const session1 = {
++		shell: {
++			host: hostController.window,
++			isUnloading: false,
++			get layoutState() { return layout; },
++			setLayout: (next: MultiplexerLayout) => { layout = next; },
++			get runtimeTiles() { return [].values(); },
++			getTile: () => undefined,
++			contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
++			activate: () => undefined
++		},
++		operations: new Map(),
++		states: new Map(),
++		starts: new Map(),
++		reloadGeneration: 0
++	};
++
++	const raw = Object.create(MultiplexerMainService.prototype) as Record<string, unknown>;
++	raw.sessions = new Map([[1, session1]]);
++	raw.openingByHost = new Map();
++	raw.openingNew = undefined;
++	raw.lastFocusedHostId = 1;
++	raw.launchQueue = Promise.resolve();
++	raw.windowReadyTimeoutMs = options?.windowReadyTimeoutMs ?? 500;
++	raw.launchUriIdentity = new ExtUri(() => false);
++	raw.projectOperations = new Map();
++	raw.pendingResourceLaunches = new Map();
++	raw.profilesService = {
++		defaultProfile: { id: '__default__profile__', name: 'Default' },
++		profiles: [{ id: '__default__profile__', name: 'Default' }]
++	};
++	raw.windowsService = {
++		getWindows: () => [...windowsById.values()],
++		getWindowById: (id: number) => windowsById.get(id),
++		open: async () => {
++			const next = openQueue.shift();
++			if (!next) { return []; }
++			windowsById.set(next.id, next);
++			return [next];
++		},
++		openEmptyWindow: async () => {
++			const next = openEmptyQueue.shift();
++			if (!next) { return []; }
++			windowsById.set(next.id, next);
++			return [next];
++		},
++		createMultiplexerWindow: (hostId: number) => {
++			createdMultiplexerHosts.push(hostId);
++			let hostLayout: MultiplexerLayout | undefined;
++			const hostWin = windowsById.get(hostId)!;
++			return {
++				host: hostWin,
++				isUnloading: false,
++				get layoutState() { return hostLayout; },
++				setLayout: (next: MultiplexerLayout) => { hostLayout = next; },
++				get runtimeTiles() { return [].values(); },
++				getTile: () => undefined,
++				contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
++				activate: () => undefined,
++				registerUnloadGuard: () => ({ dispose: () => undefined }),
++				onDidChangeLayout: () => ({ dispose: () => undefined })
++			};
++		}
++	};
++	raw._register = <T>(d: T) => d;
++	raw.hostIdentity = { resolve: () => '' };
++	raw.journal = { persist: async () => undefined };
++	raw.store = { writeForHost: () => undefined, clearForHost: () => undefined };
++	raw.broadcast = () => undefined;
++	raw.add = (session: { shell: { setLayout: (next: MultiplexerLayout) => void; layoutState?: MultiplexerLayout } }, tile: TileDescriptor) => {
++		addedTiles.push(tile);
++		const prev = session.shell.layoutState;
++		session.shell.setLayout(prev ? { ...prev, tiles: [...prev.tiles, tile], activeTileId: tile.id } : createLayout(tile));
++	};
++
++	return {
++		service: raw as unknown as MultiplexerMainService,
++		raw,
++		windowsById,
++		openQueue,
++		openEmptyQueue,
++		addedTiles,
++		createdMultiplexerHosts
++	};
++}
++
++function makeLaunchRequest(workspaceUri: string, destination: 'workingArea' | 'newWindow' | 'newInstance' = 'workingArea', extra?: { readonly resourceUri?: string }) {
++	return {
++		version: 1,
++		requestId: generateUuid(),
++		targets: [{ workspaceUri, ...(extra?.resourceUri ? { resourceUri: extra.resourceUri } : {}) }],
++		destination,
++		focus: 'activate'
++	};
++}
++
++suite('MultiplexerMainService launchQueue readiness resilience', () => {
++	test('closing a newWindow before setReady() rejects cleanly and does not poison subsequent launches', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const closingWin = createFakeCodeWindow(2, { workspace: targetA });
++		h.openQueue.push(closingWin.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
++		// Simulate window2 closing mid-load before vscode:ready fires, and windowsMainService removing it.
++		setTimeout(() => {
++			h.windowsById.delete(2);
++			closingWin.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++
++		// Subsequent Working Area launch (e.g. clicking AI-Agents from Launchpad) must succeed immediately.
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++		assert.strictEqual(h.addedTiles.length, 1);
++		assert.strictEqual(h.addedTiles[0].runtimeTarget.workspace.toString(), targetB.toString());
++	});
++
++	test('destroying a newWindow before setReady() rejects cleanly without wedging launchQueue', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const crashedWin = createFakeCodeWindow(3, { workspace: targetA });
++		h.openQueue.push(crashedWin.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
++		setTimeout(() => {
++			h.windowsById.delete(3);
++			crashedWin.destroyBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('closing an adopted empty host before setReady() clears openingByHost and allows later launches', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const emptyHost = createFakeCodeWindow(4, { alreadyReady: false });
++		h.windowsById.set(4, emptyHost.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea'), 4);
++		setTimeout(() => {
++			h.windowsById.delete(4);
++			emptyHost.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++		assert.strictEqual((h.raw.openingByHost as Map<number, unknown>).size, 0);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('hung window that never signals ready times out cleanly and does not poison launchQueue', async () => {
++		const h = createLaunchHarness({ windowReadyTimeoutMs: 40 });
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const hungWin = createFakeCodeWindow(5, { workspace: targetA });
++		h.openQueue.push(hungWin.window);
++
++		await assert.rejects(
++			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
++			/did not become ready in time/i
++		);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('closing an existing standalone window before ready during content delivery rejects cleanly', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const standalone = createFakeCodeWindow(6, { workspace: targetA, alreadyReady: false });
++		h.windowsById.set(6, standalone.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea', {
++			resourceUri: URI.file('R:/Dev/Workspace/Agents/AI-Agents/README.md').toString()
++		}));
++		setTimeout(() => {
++			h.windowsById.delete(6);
++			standalone.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(secondResult.status, 'accepted');
++	});
++
++	test('newWindow launch still succeeds when window signals ready normally', async () => {
++		const h = createLaunchHarness();
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const liveWin = createFakeCodeWindow(7, { workspace: targetA, alreadyReady: false });
++		h.openQueue.push(liveWin.window);
++
++		const launchPromise = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
++		setTimeout(() => liveWin.signalReady(), 10);
++
++		const result = await launchPromise;
++		assert.strictEqual(result.status, 'accepted');
++		assert.strictEqual(liveWin.sent.length, 1);
++		assert.strictEqual(liveWin.sent[0].channel, 'vscode:workingAreaLaunchContent');
++	});
++
++	test('pre-disposed CodeWindow (win === null, emitters disposed) fails fast for both unready and previously-ready windows', async () => {
++		const h = createLaunchHarness({ windowReadyTimeoutMs: 5000 });
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++
++		// Case 1: unready window already closed and disposed (this._win = null) before waitForWindowReady runs
++		const unreadyDisposed = createFakeCodeWindow(8, { workspace: targetA, alreadyReady: false });
++		unreadyDisposed.disposeLikeBaseWindow();
++		h.openQueue.push(unreadyDisposed.window);
++
++		const t0 = Date.now();
++		await assert.rejects(
++			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
++			/closed before becoming ready/i
++		);
++		assert.ok(Date.now() - t0 < 1000, 'pre-disposed unready window must fail fast instead of waiting for timeout');
++
++		// Case 2: previously-ready window already closed and disposed (this._win = null) before waitForWindowReady runs
++		const readyDisposed = createFakeCodeWindow(9, { workspace: targetA, alreadyReady: true });
++		readyDisposed.disposeLikeBaseWindow();
++		h.openQueue.push(readyDisposed.window);
++
++		const t1 = Date.now();
++		await assert.rejects(
++			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
++			/closed before becoming ready/i
++		);
++		assert.ok(Date.now() - t1 < 1000, 'pre-disposed ready window must reject instead of returning silently');
++
++		// Next launch succeeds normally
++		const nextResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
++		assert.strictEqual(nextResult.status, 'accepted');
++	});
++
++	test('closing a newly opened empty host before setReady() clears openingNew and allows subsequent launch', async () => {
++		const h = createLaunchHarness();
++		(h.raw.sessions as Map<number, unknown>).clear();
++		h.raw.lastFocusedHostId = undefined;
++
++		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
++		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
++		const deadHost = createFakeCodeWindow(10, { alreadyReady: false });
++		const liveHost = createFakeCodeWindow(11, { alreadyReady: true });
++		h.openEmptyQueue.push(deadHost.window, liveHost.window);
++
++		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea'));
++		setTimeout(() => {
++			h.windowsById.delete(10);
++			deadHost.closeBeforeReady();
++		}, 10);
++
++		await assert.rejects(firstLaunch, /closed before becoming ready/i);
++		assert.strictEqual(h.raw.openingNew, undefined);
++
++		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'));
++		assert.strictEqual(secondResult.status, 'accepted');
++		assert.deepStrictEqual(h.createdMultiplexerHosts, [11]);
++	});
++});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerLayoutStore.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerLayoutStore.test.ts
 new file mode 100644
 index 0000000..8fd54f7
@@ -13263,401 +13736,6 @@ index 0000000..9d7d029
 +		const scheduler = store.add(new ProjectRestoreScheduler({ resolveHostKey: () => { throw new ProjectRestoreError('configuration', original); } }));
 +		const operation = store.add(scheduler.submit(tile('a', 'ssh-remote+alias'), async () => { assert.fail('invalid identity started'); }));
 +		assert.deepStrictEqual(await operation.result, { status: 'failed', attempt: 0, failure: { category: 'configuration', error: original } });
-+	});
-+});
-diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts
-new file mode 100644
---- /dev/null
-+++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerLaunchQueue.test.ts
-@@ -0,0 +1,390 @@
-+/*---------------------------------------------------------------------------------------------
-+ *  Copyright (c) VSCodium. All rights reserved.
-+ *  Licensed under the MIT License. See License.txt in the project root for license information.
-+ *--------------------------------------------------------------------------------------------*/
-+
-+import assert from 'assert';
-+import { Emitter } from '../../../../base/common/event.js';
-+import { ExtUri } from '../../../../base/common/resources.js';
-+import { URI } from '../../../../base/common/uri.js';
-+import { generateUuid } from '../../../../base/common/uuid.js';
-+import type { ICodeWindow } from '../../../window/electron-main/window.js';
-+import type { TileDescriptor } from '../../common/multiplexer.js';
-+import { createLayout, type MultiplexerLayout } from '../../common/multiplexerLayout.js';
-+import { MultiplexerMainService } from '../../electron-main/multiplexerMainService.js';
-+
-+interface FakeWindowController {
-+	readonly window: ICodeWindow;
-+	readonly sent: { channel: string; payload: unknown }[];
-+	signalReady(): void;
-+	closeBeforeReady(): void;
-+	destroyBeforeReady(): void;
-+	disposeLikeBaseWindow(): void;
-+}
-+
-+function createFakeCodeWindow(id: number, options?: { readonly workspace?: URI; readonly alreadyReady?: boolean; readonly destroyed?: boolean }): FakeWindowController {
-+	const closeEmitter = new Emitter<void>();
-+	const destroyEmitter = new Emitter<void>();
-+	const readyEmitter = new Emitter<void>();
-+	const loadEmitter = new Emitter<unknown>();
-+	const sent: { channel: string; payload: unknown }[] = [];
-+	// Mirror upstream CodeWindow.ready(): callbacks are only resolved on setReady() and never on close/destroy.
-+	const whenReadyCallbacks: ((win: ICodeWindow) => void)[] = [];
-+	let readyState = !!options?.alreadyReady;
-+	let destroyed = !!options?.destroyed;
-+	let disposed = false;
-+
-+	const webContents = {
-+		isDestroyed: () => destroyed,
-+		isCrashed: () => false
-+	};
-+
-+	const nativeWin = {
-+		id,
-+		isDestroyed: () => destroyed,
-+		on: () => undefined,
-+		removeListener: () => undefined
-+	};
-+
-+	const window = {
-+		id,
-+		get isReady() { return readyState; },
-+		get win() { return disposed ? null : nativeWin; },
-+		openedWorkspace: options?.workspace ? { id: `ws-${id}`, uri: options.workspace } : undefined,
-+		remoteAuthority: options?.workspace?.scheme === 'vscode-remote' ? options.workspace.authority : undefined,
-+		profile: { id: '__default__profile__', name: 'Default' },
-+		backupPath: undefined,
-+		onDidClose: closeEmitter.event,
-+		onDidDestroy: destroyEmitter.event,
-+		onDidSignalReady: readyEmitter.event,
-+		onWillLoad: loadEmitter.event,
-+		focus: () => undefined,
-+		getWebContents: () => disposed ? undefined : webContents,
-+		send: (channel: string, payload: unknown) => { sent.push({ channel, payload }); },
-+		ready: () => new Promise<ICodeWindow>(resolve => {
-+			if (readyState) {
-+				resolve(window);
-+				return;
-+			}
-+			whenReadyCallbacks.push(resolve);
-+		})
-+	} as unknown as ICodeWindow;
-+
-+	return {
-+		window,
-+		sent,
-+		signalReady: () => {
-+			readyState = true;
-+			while (whenReadyCallbacks.length) {
-+				whenReadyCallbacks.pop()!(window);
-+			}
-+			readyEmitter.fire();
-+		},
-+		closeBeforeReady: () => {
-+			destroyed = true;
-+			closeEmitter.fire();
-+		},
-+		destroyBeforeReady: () => {
-+			destroyed = true;
-+			destroyEmitter.fire();
-+		},
-+		disposeLikeBaseWindow: () => {
-+			destroyed = true;
-+			disposed = true;
-+			closeEmitter.fire();
-+			closeEmitter.dispose();
-+			destroyEmitter.dispose();
-+			readyEmitter.dispose();
-+			loadEmitter.dispose();
-+		}
-+	};
-+}
-+
-+function createLaunchHarness(options?: { readonly windowReadyTimeoutMs?: number }) {
-+	const windowsById = new Map<number, ICodeWindow>();
-+	const existingUri = URI.file('R:/Dev/Workspace/Editors/vscodium');
-+	const hostController = createFakeCodeWindow(1, { alreadyReady: true });
-+	windowsById.set(1, hostController.window);
-+
-+	const initialTile: TileDescriptor = {
-+		id: 'tile-existing',
-+		runtimeTarget: { id: 'rt-existing', label: 'vscodium', workspace: existingUri },
-+		profileId: '__default__profile__',
-+		content: { kind: 'project' }
-+	};
-+	let layout: MultiplexerLayout = createLayout(initialTile);
-+	const addedTiles: TileDescriptor[] = [];
-+	const openQueue: ICodeWindow[] = [];
-+	const openEmptyQueue: ICodeWindow[] = [];
-+	const createdMultiplexerHosts: number[] = [];
-+
-+	const session1 = {
-+		shell: {
-+			host: hostController.window,
-+			isUnloading: false,
-+			get layoutState() { return layout; },
-+			setLayout: (next: MultiplexerLayout) => { layout = next; },
-+			get runtimeTiles() { return [].values(); },
-+			getTile: () => undefined,
-+			contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
-+			activate: () => undefined
-+		},
-+		operations: new Map(),
-+		states: new Map(),
-+		starts: new Map(),
-+		reloadGeneration: 0
-+	};
-+
-+	const raw = Object.create(MultiplexerMainService.prototype) as Record<string, unknown>;
-+	raw.sessions = new Map([[1, session1]]);
-+	raw.openingByHost = new Map();
-+	raw.openingNew = undefined;
-+	raw.lastFocusedHostId = 1;
-+	raw.launchQueue = Promise.resolve();
-+	raw.windowReadyTimeoutMs = options?.windowReadyTimeoutMs ?? 500;
-+	raw.launchUriIdentity = new ExtUri(() => false);
-+	raw.projectOperations = new Map();
-+	raw.pendingResourceLaunches = new Map();
-+	raw.profilesService = {
-+		defaultProfile: { id: '__default__profile__', name: 'Default' },
-+		profiles: [{ id: '__default__profile__', name: 'Default' }]
-+	};
-+	raw.windowsService = {
-+		getWindows: () => [...windowsById.values()],
-+		getWindowById: (id: number) => windowsById.get(id),
-+		open: async () => {
-+			const next = openQueue.shift();
-+			if (!next) { return []; }
-+			windowsById.set(next.id, next);
-+			return [next];
-+		},
-+		openEmptyWindow: async () => {
-+			const next = openEmptyQueue.shift();
-+			if (!next) { return []; }
-+			windowsById.set(next.id, next);
-+			return [next];
-+		},
-+		createMultiplexerWindow: (hostId: number) => {
-+			createdMultiplexerHosts.push(hostId);
-+			let hostLayout: MultiplexerLayout | undefined;
-+			const hostWin = windowsById.get(hostId)!;
-+			return {
-+				host: hostWin,
-+				isUnloading: false,
-+				get layoutState() { return hostLayout; },
-+				setLayout: (next: MultiplexerLayout) => { hostLayout = next; },
-+				get runtimeTiles() { return [].values(); },
-+				getTile: () => undefined,
-+				contentBounds: { x: 0, y: 0, width: 1200, height: 800 },
-+				activate: () => undefined,
-+				registerUnloadGuard: () => ({ dispose: () => undefined }),
-+				onDidChangeLayout: () => ({ dispose: () => undefined })
-+			};
-+		}
-+	};
-+	raw._register = <T>(d: T) => d;
-+	raw.hostIdentity = { resolve: () => '' };
-+	raw.journal = { persist: async () => undefined };
-+	raw.store = { writeForHost: () => undefined, clearForHost: () => undefined };
-+	raw.broadcast = () => undefined;
-+	raw.add = (session: { shell: { setLayout: (next: MultiplexerLayout) => void; layoutState?: MultiplexerLayout } }, tile: TileDescriptor) => {
-+		addedTiles.push(tile);
-+		const prev = session.shell.layoutState;
-+		session.shell.setLayout(prev ? { ...prev, tiles: [...prev.tiles, tile], activeTileId: tile.id } : createLayout(tile));
-+	};
-+
-+	return {
-+		service: raw as unknown as MultiplexerMainService,
-+		raw,
-+		windowsById,
-+		openQueue,
-+		openEmptyQueue,
-+		addedTiles,
-+		createdMultiplexerHosts
-+	};
-+}
-+
-+function makeLaunchRequest(workspaceUri: string, destination: 'workingArea' | 'newWindow' | 'newInstance' = 'workingArea', extra?: { readonly resourceUri?: string }) {
-+	return {
-+		version: 1,
-+		requestId: generateUuid(),
-+		targets: [{ workspaceUri, ...(extra?.resourceUri ? { resourceUri: extra.resourceUri } : {}) }],
-+		destination,
-+		focus: 'activate'
-+	};
-+}
-+
-+suite('MultiplexerMainService launchQueue readiness resilience', () => {
-+	test('closing a newWindow before setReady() rejects cleanly and does not poison subsequent launches', async () => {
-+		const h = createLaunchHarness();
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
-+		const closingWin = createFakeCodeWindow(2, { workspace: targetA });
-+		h.openQueue.push(closingWin.window);
-+
-+		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
-+		// Simulate window2 closing mid-load before vscode:ready fires, and windowsMainService removing it.
-+		setTimeout(() => {
-+			h.windowsById.delete(2);
-+			closingWin.closeBeforeReady();
-+		}, 10);
-+
-+		await assert.rejects(firstLaunch, /closed before becoming ready/i);
-+
-+		// Subsequent Working Area launch (e.g. clicking AI-Agents from Launchpad) must succeed immediately.
-+		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
-+		assert.strictEqual(secondResult.status, 'accepted');
-+		assert.strictEqual(h.addedTiles.length, 1);
-+		assert.strictEqual(h.addedTiles[0].runtimeTarget.workspace.toString(), targetB.toString());
-+	});
-+
-+	test('destroying a newWindow before setReady() rejects cleanly without wedging launchQueue', async () => {
-+		const h = createLaunchHarness();
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
-+		const crashedWin = createFakeCodeWindow(3, { workspace: targetA });
-+		h.openQueue.push(crashedWin.window);
-+
-+		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
-+		setTimeout(() => {
-+			h.windowsById.delete(3);
-+			crashedWin.destroyBeforeReady();
-+		}, 10);
-+
-+		await assert.rejects(firstLaunch, /closed before becoming ready/i);
-+
-+		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
-+		assert.strictEqual(secondResult.status, 'accepted');
-+	});
-+
-+	test('closing an adopted empty host before setReady() clears openingByHost and allows later launches', async () => {
-+		const h = createLaunchHarness();
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
-+		const emptyHost = createFakeCodeWindow(4, { alreadyReady: false });
-+		h.windowsById.set(4, emptyHost.window);
-+
-+		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea'), 4);
-+		setTimeout(() => {
-+			h.windowsById.delete(4);
-+			emptyHost.closeBeforeReady();
-+		}, 10);
-+
-+		await assert.rejects(firstLaunch, /closed before becoming ready/i);
-+		assert.strictEqual((h.raw.openingByHost as Map<number, unknown>).size, 0);
-+
-+		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
-+		assert.strictEqual(secondResult.status, 'accepted');
-+	});
-+
-+	test('hung window that never signals ready times out cleanly and does not poison launchQueue', async () => {
-+		const h = createLaunchHarness({ windowReadyTimeoutMs: 40 });
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
-+		const hungWin = createFakeCodeWindow(5, { workspace: targetA });
-+		h.openQueue.push(hungWin.window);
-+
-+		await assert.rejects(
-+			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
-+			/did not become ready in time/i
-+		);
-+
-+		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
-+		assert.strictEqual(secondResult.status, 'accepted');
-+	});
-+
-+	test('closing an existing standalone window before ready during content delivery rejects cleanly', async () => {
-+		const h = createLaunchHarness();
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
-+		const standalone = createFakeCodeWindow(6, { workspace: targetA, alreadyReady: false });
-+		h.windowsById.set(6, standalone.window);
-+
-+		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea', {
-+			resourceUri: URI.file('R:/Dev/Workspace/Agents/AI-Agents/README.md').toString()
-+		}));
-+		setTimeout(() => {
-+			h.windowsById.delete(6);
-+			standalone.closeBeforeReady();
-+		}, 10);
-+
-+		await assert.rejects(firstLaunch, /closed before becoming ready/i);
-+
-+		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
-+		assert.strictEqual(secondResult.status, 'accepted');
-+	});
-+
-+	test('newWindow launch still succeeds when window signals ready normally', async () => {
-+		const h = createLaunchHarness();
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const liveWin = createFakeCodeWindow(7, { workspace: targetA, alreadyReady: false });
-+		h.openQueue.push(liveWin.window);
-+
-+		const launchPromise = h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow'));
-+		setTimeout(() => liveWin.signalReady(), 10);
-+
-+		const result = await launchPromise;
-+		assert.strictEqual(result.status, 'accepted');
-+		assert.strictEqual(liveWin.sent.length, 1);
-+		assert.strictEqual(liveWin.sent[0].channel, 'vscode:workingAreaLaunchContent');
-+	});
-+
-+	test('pre-disposed CodeWindow (win === null, emitters disposed) fails fast for both unready and previously-ready windows', async () => {
-+		const h = createLaunchHarness({ windowReadyTimeoutMs: 5000 });
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
-+
-+		// Case 1: unready window already closed and disposed (this._win = null) before waitForWindowReady runs
-+		const unreadyDisposed = createFakeCodeWindow(8, { workspace: targetA, alreadyReady: false });
-+		unreadyDisposed.disposeLikeBaseWindow();
-+		h.openQueue.push(unreadyDisposed.window);
-+
-+		const t0 = Date.now();
-+		await assert.rejects(
-+			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
-+			/closed before becoming ready/i
-+		);
-+		assert.ok(Date.now() - t0 < 1000, 'pre-disposed unready window must fail fast instead of waiting for timeout');
-+
-+		// Case 2: previously-ready window already closed and disposed (this._win = null) before waitForWindowReady runs
-+		const readyDisposed = createFakeCodeWindow(9, { workspace: targetA, alreadyReady: true });
-+		readyDisposed.disposeLikeBaseWindow();
-+		h.openQueue.push(readyDisposed.window);
-+
-+		const t1 = Date.now();
-+		await assert.rejects(
-+			() => h.service.launch(makeLaunchRequest(targetA.toString(), 'newWindow')),
-+			/closed before becoming ready/i
-+		);
-+		assert.ok(Date.now() - t1 < 1000, 'pre-disposed ready window must reject instead of returning silently');
-+
-+		// Next launch succeeds normally
-+		const nextResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'), 1);
-+		assert.strictEqual(nextResult.status, 'accepted');
-+	});
-+
-+	test('closing a newly opened empty host before setReady() clears openingNew and allows subsequent launch', async () => {
-+		const h = createLaunchHarness();
-+		(h.raw.sessions as Map<number, unknown>).clear();
-+		h.raw.lastFocusedHostId = undefined;
-+
-+		const targetA = URI.file('R:/Dev/Workspace/Agents/AI-Agents');
-+		const targetB = URI.file('R:/Dev/Workspace/Infrastructure/project_hub');
-+		const deadHost = createFakeCodeWindow(10, { alreadyReady: false });
-+		const liveHost = createFakeCodeWindow(11, { alreadyReady: true });
-+		h.openEmptyQueue.push(deadHost.window, liveHost.window);
-+
-+		const firstLaunch = h.service.launch(makeLaunchRequest(targetA.toString(), 'workingArea'));
-+		setTimeout(() => {
-+			h.windowsById.delete(10);
-+			deadHost.closeBeforeReady();
-+		}, 10);
-+
-+		await assert.rejects(firstLaunch, /closed before becoming ready/i);
-+		assert.strictEqual(h.raw.openingNew, undefined);
-+
-+		const secondResult = await h.service.launch(makeLaunchRequest(targetB.toString(), 'workingArea'));
-+		assert.strictEqual(secondResult.status, 'accepted');
-+		assert.deepStrictEqual(h.createdMultiplexerHosts, [11]);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectWindowTransfer.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectWindowTransfer.test.ts
@@ -17234,7 +17312,7 @@ index 75f9238..f41fffb 100644
  
  			// Emit as event
 diff --git a/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts b/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts
-index 9e5aa38..4fad1de 100644
+index 9e5aa3865bd..2105d2f0e53 100644
 --- a/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts
 +++ b/src/vs/workbench/browser/parts/editor/auxiliaryEditorPart.ts
 @@ -34,6 +34,7 @@ import { Codicon } from '../../../../base/common/codicons.js';
@@ -17254,7 +17332,21 @@ index 9e5aa38..4fad1de 100644
  
  			if (statusbarVisible) {
  				editorPartHeightOffset += statusbarPart.height;
-@@ -208,7 +209,7 @@ export class AuxiliaryEditorPart {
+@@ -194,6 +195,13 @@ export class AuxiliaryEditorPart {
+ 		// Editor Part
+ 		const editorPartContainer = $('.part.editor', { role: 'main' });
+ 		editorPartContainer.style.position = 'relative';
++		if (options?.workingAreaSurfaceId) {
++			// Working Area hosted surfaces omit the custom titlebar and mount a fixed
++			// TILE_HEADER_HEIGHT chrome bar at the top of auxiliaryWindow.container.
++			// Offset the editor part container below it so toolbars (e.g. Integrated Browser)
++			// and webview anchors never collide with the surface header.
++			editorPartContainer.style.marginTop = `${TILE_HEADER_HEIGHT}px`;
++		}
+ 		auxiliaryWindow.container.appendChild(editorPartContainer);
+ 
+ 		const editorPart = disposables.add(this.instantiationService.createInstance(AuxiliaryEditorPartImpl, auxiliaryWindow.window.vscodeWindowId, this.editorPartsView, options?.state, label));
+@@ -208,7 +216,7 @@ export class AuxiliaryEditorPart {
  		// Titlebar
  		let titlebarPart: IAuxiliaryTitlebarPart | undefined = undefined;
  		let titlebarVisible = false;
@@ -17263,7 +17355,7 @@ index 9e5aa38..4fad1de 100644
  		if (useCustomTitle) {
  			titlebarPart = disposables.add(this.titleService.createAuxiliaryTitlebarPart(auxiliaryWindow.container, editorPart, scopedEditorPartInstantiationService));
  			titlebarPart.updateOptions({ compact });
-@@ -286,8 +287,8 @@ export class AuxiliaryEditorPart {
+@@ -286,8 +294,8 @@ export class AuxiliaryEditorPart {
  			const titlebarPartHeight = titlebarPart?.height ?? 0;
  			titlebarPart?.layout(dimension.width, titlebarPartHeight, 0, 0);
  
@@ -17640,6 +17732,36 @@ index aab0b35..9dfbc5f 100644
  			container: new Dimension(width, height),
  			available: new Dimension(width, height - this.editorPane.minimumHeight)
  		}, contentWidth);
+diff --git a/src/vs/workbench/browser/parts/notifications/notificationsToasts.ts b/src/vs/workbench/browser/parts/notifications/notificationsToasts.ts
+index 0b62b5801da..866c31d5323 100644
+--- a/src/vs/workbench/browser/parts/notifications/notificationsToasts.ts
++++ b/src/vs/workbench/browser/parts/notifications/notificationsToasts.ts
+@@ -172,7 +172,7 @@ export class NotificationsToasts extends Themable implements INotificationsToast
+ 		}
+ 
+ 		const position = getNotificationsPosition(this.configurationService);
+-		if (position === NotificationsPosition.TOP_RIGHT) {
++		if (position === NotificationsPosition.TOP_RIGHT && !this.container.ownerDocument.body.classList.contains('multiplexer-tile-anchored-toasts')) {
+ 			let topOffset = 3;
+ 			if (this.layoutService.isVisible(Parts.TITLEBAR_PART, mainWindow)) {
+ 				topOffset += DEFAULT_CUSTOM_TITLEBAR_HEIGHT;
+@@ -652,6 +652,16 @@ export class NotificationsToasts extends Themable implements INotificationsToast
+ 			availableHeight -= (2 * 12); // adjust for paddings top and bottom
+ 		}
+ 
++		const docStyle = this.container.ownerDocument.documentElement.style;
++		const tileMaxWidth = parseFloat(docStyle.getPropertyValue('--multiplexer-toast-max-width'));
++		if (Number.isFinite(tileMaxWidth) && tileMaxWidth > 0) {
++			availableWidth = Math.min(availableWidth, tileMaxWidth);
++		}
++		const tileMaxHeight = parseFloat(docStyle.getPropertyValue('--multiplexer-toast-max-height'));
++		if (Number.isFinite(tileMaxHeight) && tileMaxHeight > 0) {
++			availableHeight = availableHeight !== undefined ? Math.min(availableHeight, tileMaxHeight) : tileMaxHeight;
++		}
++
+ 		return new Dimension(Math.min(maxWidth, availableWidth), availableHeight ?? 0);
+ 	}
+ 
 diff --git a/src/vs/workbench/browser/parts/views/viewPane.ts b/src/vs/workbench/browser/parts/views/viewPane.ts
 index 73d35bd..be56932 100644
 --- a/src/vs/workbench/browser/parts/views/viewPane.ts
@@ -17652,6 +17774,67 @@ index 73d35bd..be56932 100644
  
  		this.twistiesContainer = append(container, $(`.twisty-container${ThemeIcon.asCSSSelector(this.getTwistyIcon(this.isExpanded()))}`));
  
+diff --git a/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts b/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
+index d2c1b6186f0..aed42f3906a 100644
+--- a/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
++++ b/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
+@@ -23,7 +23,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
+ import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
+ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
+ import { getZoomFactor, onDidChangeZoomLevel } from '../../../../base/browser/browser.js';
+-import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
++import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+ import { Emitter, Event } from '../../../../base/common/event.js';
+ import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
+ import { IAction } from '../../../../base/common/actions.js';
+@@ -441,6 +441,7 @@ export class BrowserEditor extends EditorPane {
+ 
+ 	private readonly _inputDisposables = this._register(new DisposableStore());
+ 	private _currentPadding: { top: number; right: number; bottom: number; left: number } = { top: 0, right: 0, bottom: 0, left: 0 };
++	private _needsResizeRelayout = false;
+ 
+ 	override get input(): BrowserEditorInput | undefined { return super.input as BrowserEditorInput | undefined; }
+ 
+@@ -510,6 +511,20 @@ export class BrowserEditor extends EditorPane {
+ 		this._browserContainerWrapper = $('.browser-container-wrapper');
+ 		this._browserContainerWrapper.style.setProperty('--zoom-factor', String(getZoomFactor(this.window)));
+ 		root.appendChild(this._browserContainerWrapper);
++		if (typeof this.window.ResizeObserver === 'function') {
++			const observer = new this.window.ResizeObserver(entries => {
++				if (!this._needsResizeRelayout || !this._model) {
++					return;
++				}
++				const rect = entries[0]?.contentRect;
++				if (rect && rect.width > 0 && rect.height > 0) {
++					this._needsResizeRelayout = false;
++					this.layoutBrowserContainer();
++				}
++			});
++			observer.observe(this._browserContainerWrapper);
++			this._register(toDisposable(() => observer.disconnect()));
++		}
+ 
+ 		// Create browser container (stub element for positioning)
+ 		this._browserContainer = $('.browser-container');
+@@ -693,11 +708,15 @@ export class BrowserEditor extends EditorPane {
+ 		this._currentPadding = padding;
+ 
+ 		const wrapperRect = this._browserContainerWrapper.getBoundingClientRect();
+-		if ((wrapperRect.width === 0 || wrapperRect.height === 0) && retries > 0) {
+-			// Wrapper not measured yet; retry on the next frame.
+-			this.window.requestAnimationFrame(() => this.layoutBrowserContainer(retries - 1));
++		if (wrapperRect.width === 0 || wrapperRect.height === 0) {
++			this._needsResizeRelayout = true;
++			if (retries > 0) {
++				// Wrapper not measured yet; retry on the next frame.
++				this.window.requestAnimationFrame(() => this.layoutBrowserContainer(retries - 1));
++			}
+ 			return;
+ 		}
++		this._needsResizeRelayout = false;
+ 
+ 		// Chain compute callbacks in priority order over the area available
+ 		// after padding. layout.top/left are local to the available area; pane
 diff --git a/src/vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures.ts b/src/vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures.ts
 index 6f22079..da336cb 100644
 --- a/src/vs/workbench/contrib/browserView/electron-browser/features/browserTabManagementFeatures.ts
@@ -22670,7 +22853,7 @@ index b03a5f2..f000370 100644
  		return this._remoteTerminalChannel.listProcesses();
  	}
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminal.ts b/src/vs/workbench/contrib/terminal/browser/terminal.ts
-index 5b8c9c4..8038710 100644
+index 5b8c9c463b8..635536666e8 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminal.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminal.ts
 @@ -11,10 +11,12 @@ import { DisposableStore, IDisposable, type IReference } from '../../../../base/
@@ -22706,7 +22889,16 @@ index 5b8c9c4..8038710 100644
  	moveToTerminalView(source: ITerminalInstance | URI): Promise<void>;
  	getPrimaryBackend(): ITerminalBackend | undefined;
  	setNextCommandId(id: number, commandLine: string, commandId: string): Promise<void>;
-@@ -901,12 +905,26 @@ export interface ISearchOptions {
+@@ -735,6 +739,8 @@ interface ITerminalEditorInputObject {
+ 	readonly hideFromUser?: boolean;
+ 	readonly reconnectionProperties?: IReconnectionProperties;
+ 	readonly shellIntegrationNonce: string;
++	readonly vscodiumTerminalId?: string;
++	readonly agentSessionBinding?: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean };
+ }
+ 
+ export interface ISerializedTerminalEditorInput extends ITerminalEditorInputObject {
+@@ -901,12 +907,26 @@ export interface ISearchOptions {
  	incremental?: boolean;
  }
  
@@ -22733,7 +22925,7 @@ index 5b8c9c4..8038710 100644
  	/**
  	 * A unique URI for this terminal instance with the following encoding:
  	 * path: /<workspace ID>/<instance ID>
-@@ -1113,6 +1131,10 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
+@@ -1113,6 +1133,10 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
  
  	/** A promise that resolves when the terminal's pty/process have been created. */
  	readonly processReady: Promise<void>;
@@ -22744,7 +22936,7 @@ index 5b8c9c4..8038710 100644
  
  	/** Whether the terminal's process has child processes (ie. is dirty/busy). */
  	readonly hasChildProcesses: boolean;
-@@ -1206,6 +1228,12 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
+@@ -1206,6 +1230,12 @@ export interface ITerminalInstance extends IBaseTerminalInstance {
  	 */
  	detachProcessAndDispose(reason: TerminalExitReason): Promise<void>;
  
@@ -22757,6 +22949,213 @@ index 5b8c9c4..8038710 100644
  	/**
  	 * When the panel is hidden or a terminal in the editor area becomes inactive, reset the focus context key
  	 * to avoid issues like #147180.
+diff --git a/src/vs/workbench/contrib/terminal/browser/terminalAgentResume.ts b/src/vs/workbench/contrib/terminal/browser/terminalAgentResume.ts
+new file mode 100644
+index 00000000000..ff84aa694ad
+--- /dev/null
++++ b/src/vs/workbench/contrib/terminal/browser/terminalAgentResume.ts
+@@ -0,0 +1,201 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import type { Event } from '../../../../base/common/event.js';
++import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
++import type { AgentProvider } from '../../../../platform/multiplexer/common/terminalAttention.js';
++import type { INotificationService } from '../../../../platform/notification/common/notification.js';
++import { Severity } from '../../../../platform/notification/common/notification.js';
++import type { ITerminalInstance } from './terminal.js';
++
++export type AgentResumeMode = 'auto' | 'prompt' | 'off';
++
++export const AGENT_RESUME_SETTING_KEY = 'multiplexer.terminalPersistence.resumeAgents';
++
++export interface PersistedAgentSessionBinding {
++	readonly sessionId: string;
++	readonly agent: AgentProvider;
++	readonly writable: boolean;
++}
++
++const VALID_RESUME_SESSION_ID_RE = /^[a-zA-Z0-9_-]{8,128}$/;
++
++export function normalizeAgentResumeMode(raw: unknown): AgentResumeMode {
++	if (raw === 'auto' || raw === 'prompt' || raw === 'off') {
++		return raw;
++	}
++	return 'auto';
++}
++
++export function isValidResumeSessionId(sessionId: unknown): sessionId is string {
++	return typeof sessionId === 'string' && VALID_RESUME_SESSION_ID_RE.test(sessionId);
++}
++
++/**
++ * Builds a shell-safe resume command for a tracked `agy` or `omp` session.
++ * Strict allow-list validation on `sessionId` prevents shell injection across
++ * PowerShell, bash, zsh, and cmd.exe.
++ */
++export function buildAgentResumeCommand(agent: AgentProvider, sessionId: string): string | undefined {
++	if (!isValidResumeSessionId(sessionId)) {
++		return undefined;
++	}
++	switch (agent) {
++		case 'agy':
++			return `agy --resume ${sessionId}`;
++		case 'omp':
++			return `omp --resume=${sessionId}`;
++		default:
++			return undefined;
++	}
++}
++
++export interface IAgentResumeOptions {
++	readonly settleDelayMs?: number;
++	readonly staggerStepMs?: number;
++	readonly previousPid?: number;
++	readonly notificationService?: INotificationService;
++}
++
++/**
++ * Coordinates one-shot, deduplicated, staggered resume of tracked `agy` / `omp`
++ * sessions inside revived terminal editors after VSCodium restarts.
++ */
++export class TerminalAgentResumeCoordinator extends Disposable {
++	private readonly resumedSessionIds = new Set<string>();
++	private staggerIndex = 0;
++
++	scheduleResume(
++		instance: Pick<ITerminalInstance, 'isDisposed' | 'processReady' | 'sendText' | 'onDidInputData' | 'agentSessionBinding'> & {
++			readonly processId?: number;
++			readonly hasChildProcesses?: boolean;
++			readonly restoreAgentSessionBinding?: (binding: PersistedAgentSessionBinding) => void;
++			readonly onDisposed?: Event<unknown>;
++		},
++		binding: PersistedAgentSessionBinding | undefined,
++		mode: AgentResumeMode,
++		options?: IAgentResumeOptions
++	): boolean {
++		if (mode === 'off' || !binding || !binding.writable) {
++			return false;
++		}
++		const command = buildAgentResumeCommand(binding.agent, binding.sessionId);
++		if (!command) {
++			return false;
++		}
++		const dedupeKey = binding.sessionId.toLowerCase();
++		if (this.resumedSessionIds.has(dedupeKey)) {
++			return false;
++		}
++		this.resumedSessionIds.add(dedupeKey);
++
++		const settleDelayMs = options?.settleDelayMs ?? 450;
++		const staggerStepMs = options?.staggerStepMs ?? 600;
++		const slot = this.staggerIndex++;
++
++		const taskDisposables = this._register(new DisposableStore());
++		let cancelled = false;
++		let userTyped = false;
++		let timer: ReturnType<typeof setTimeout> | undefined;
++
++		const cancel = () => {
++			cancelled = true;
++			if (timer !== undefined) {
++				clearTimeout(timer);
++				timer = undefined;
++			}
++			taskDisposables.dispose();
++		};
++
++		taskDisposables.add(toDisposable(() => {
++			cancelled = true;
++			if (timer !== undefined) {
++				clearTimeout(timer);
++				timer = undefined;
++			}
++		}));
++		if (typeof instance.onDidInputData === 'function') {
++			taskDisposables.add(instance.onDidInputData(() => {
++				userTyped = true;
++				cancel();
++			}));
++		}
++		if (typeof instance.onDisposed === 'function') {
++			taskDisposables.add(instance.onDisposed(() => cancel()));
++		}
++
++		const previousPid = options?.previousPid;
++		const isLiveReattach = (): boolean =>
++			typeof previousPid === 'number' && previousPid > 0 && instance.processId === previousPid;
++
++		const shouldSkipForLiveProcess = (): boolean => {
++			if (isLiveReattach()) {
++				// Reattached to the exact same still-running process (e.g. Remote-SSH or Reload Window):
++				// restore Hub Notifier correlation without injecting stdin into the live prompt.
++				instance.restoreAgentSessionBinding?.(binding);
++				return true;
++			}
++			if (instance.hasChildProcesses) {
++				return true;
++			}
++			return false;
++		};
++
++		const runSend = () => {
++			if (cancelled || userTyped || instance.isDisposed || instance.agentSessionBinding || shouldSkipForLiveProcess()) {
++				cancel();
++				return;
++			}
++			cancel();
++			void Promise.resolve(instance.sendText(command, true)).catch(() => undefined);
++		};
++
++		if (mode === 'prompt') {
++			const shortId = binding.sessionId.slice(0, 8);
++			const notifications = options?.notificationService;
++			if (!notifications) {
++				cancel();
++				return false;
++			}
++			void Promise.resolve(instance.processReady).then(() => {
++				if (cancelled || userTyped || instance.isDisposed || instance.agentSessionBinding || shouldSkipForLiveProcess()) {
++					cancel();
++					return;
++				}
++				const handle = notifications.prompt(
++					Severity.Info,
++					`Revived terminal previously ran ${binding.agent} session ${shortId}.`,
++					[{
++						label: `Resume ${binding.agent}`,
++						run: () => runSend()
++					}],
++					{ sticky: false }
++				);
++				taskDisposables.add(toDisposable(() => handle.close()));
++			}, () => cancel());
++			return true;
++		}
++
++		// 'auto' mode: wait for shell process readiness, then stagger launch so
++		// multi-tile restarts do not spike CPU or rate limits simultaneously.
++		const delay = Math.max(0, settleDelayMs + slot * staggerStepMs);
++		void Promise.resolve(instance.processReady).then(() => {
++			if (cancelled || userTyped || instance.isDisposed || instance.agentSessionBinding || shouldSkipForLiveProcess()) {
++				cancel();
++				return;
++			}
++			if (delay === 0) {
++				runSend();
++				return;
++			}
++			timer = setTimeout(() => {
++				timer = undefined;
++				runSend();
++			}, delay);
++		}, () => cancel());
++
++		return true;
++	}
++}
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
 new file mode 100644
 index 0000000..fdb16b0
@@ -23394,11 +23793,75 @@ index f7ce1da..3508d68 100644
  		const { confirmed } = await this._dialogService.confirm({
  			type: Severity.Warning,
  			message: localize('confirmDirtyTerminal.message', "Do you want to terminate running processes?"),
+diff --git a/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts b/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts
+index b0544972b48..e6c83f0f75c 100644
+--- a/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts
++++ b/src/vs/workbench/contrib/terminal/browser/terminalEditorSerializer.ts
+@@ -5,6 +5,7 @@
+ 
+ import { isNumber, isObject } from '../../../../base/common/types.js';
+ import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
++import { TerminalCapability } from '../../../../platform/terminal/common/capabilities/capabilities.js';
+ import { IEditorSerializer } from '../../../common/editor.js';
+ import { EditorInput } from '../../../common/editor/editorInput.js';
+ import { ISerializedTerminalEditorInput, ITerminalEditorService, ITerminalInstance, type IDeserializedTerminalEditorInput } from './terminal.js';
+@@ -35,19 +36,28 @@ export class TerminalInputSerializer implements IEditorSerializer {
+ 	}
+ 
+ 	private _toJson(instance: ITerminalInstance): ISerializedTerminalEditorInput {
++		const detectedCwd = instance.capabilities?.get(TerminalCapability.CwdDetection)?.getCwd();
++		const fallbackCwd = detectedCwd
++			|| instance.initialCwd
++			|| (typeof instance.shellLaunchConfig.cwd === 'string'
++				? instance.shellLaunchConfig.cwd
++				: instance.shellLaunchConfig.cwd?.fsPath)
++			|| '';
+ 		return {
+ 			id: instance.persistentProcessId!,
+ 			pid: instance.processId || 0,
+ 			title: instance.title,
+ 			titleSource: instance.titleSource,
+-			cwd: '',
++			cwd: fallbackCwd,
+ 			icon: instance.icon,
+ 			color: instance.color,
+ 			hasChildProcesses: instance.hasChildProcesses,
+ 			isFeatureTerminal: instance.shellLaunchConfig.isFeatureTerminal,
+ 			hideFromUser: instance.shellLaunchConfig.hideFromUser,
+ 			reconnectionProperties: instance.shellLaunchConfig.reconnectionProperties,
+-			shellIntegrationNonce: instance.shellIntegrationNonce
++			shellIntegrationNonce: instance.shellIntegrationNonce,
++			...(instance.vscodiumTerminalId ? { vscodiumTerminalId: instance.vscodiumTerminalId } : {}),
++			...(instance.agentSessionBinding ? { agentSessionBinding: instance.agentSessionBinding } : {})
+ 		};
+ 	}
+ }
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts b/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts
-index 3bf3566..67c2014 100644
+index 3bf35662d68..17b10c8ea43 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalEditorService.ts
-@@ -95,7 +95,7 @@ export class TerminalEditorService extends Disposable implements ITerminalEditor
+@@ -16,9 +16,12 @@ import { IDeserializedTerminalEditorInput, ITerminalEditorService, ITerminalInst
+ import { TerminalEditorInput } from './terminalEditorInput.js';
+ import { getInstanceFromResource } from './terminalUri.js';
+ import { TerminalContextKeys } from '../common/terminalContextKey.js';
++import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
++import { INotificationService } from '../../../../platform/notification/common/notification.js';
+ import { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
+ import { IEditorService, ACTIVE_GROUP, SIDE_GROUP } from '../../../services/editor/common/editorService.js';
+ import { ILifecycleService } from '../../../services/lifecycle/common/lifecycle.js';
++import { AGENT_RESUME_SETTING_KEY, normalizeAgentResumeMode, TerminalAgentResumeCoordinator } from './terminalAgentResume.js';
+ 
+ export class TerminalEditorService extends Disposable implements ITerminalEditorService {
+ 	declare _serviceBrand: undefined;
+@@ -32,6 +35,7 @@ export class TerminalEditorService extends Disposable implements ITerminalEditor
+ 
+ 	private _editorInputs: Map</*resource*/string, TerminalEditorInput> = new Map();
+ 	private _instanceDisposables: Map</*resource*/string, IDisposable[]> = new Map();
++	private readonly _agentResume = this._register(new TerminalAgentResumeCoordinator());
+ 
+ 	private readonly _onDidDisposeInstance = this._register(new Emitter<ITerminalInstance>());
+ 	readonly onDidDisposeInstance = this._onDidDisposeInstance.event;
+@@ -95,7 +99,7 @@ export class TerminalEditorService extends Disposable implements ITerminalEditor
  		// dragging and dropping to another editor or closing the editor via cmd/ctrl+w.
  		this._register(this._editorService.onDidCloseEditor(e => {
  			const instance = e.editor instanceof TerminalEditorInput ? e.editor.terminalInstance : undefined;
@@ -23407,6 +23870,36 @@ index 3bf3566..67c2014 100644
  				const instanceIndex = this.instances.findIndex(e => e === instance);
  				if (instanceIndex !== -1) {
  					const wasActiveInstance = this.instances[instanceIndex] === this.activeInstance;
+@@ -237,9 +241,28 @@ export class TerminalEditorService extends Disposable implements ITerminalEditor
+ 
+ 	reviveInput(deserializedInput: IDeserializedTerminalEditorInput): EditorInput {
+ 		const newDeserializedInput = { ...deserializedInput, findRevivedId: true };
+-		const instance = this._terminalInstanceService.createInstance({ attachPersistentProcess: newDeserializedInput }, TerminalLocation.Editor);
++		const launchConfig: IShellLaunchConfig = {
++			attachPersistentProcess: newDeserializedInput,
++			...(deserializedInput.cwd ? { cwd: deserializedInput.cwd } : {}),
++			...(deserializedInput.vscodiumTerminalId ? { env: { VSCODIUM_TERMINAL_ID: deserializedInput.vscodiumTerminalId } } : {})
++		};
++		const instance = this._terminalInstanceService.createInstance(launchConfig, TerminalLocation.Editor);
+ 		const input = this._instantiationService.createInstance(TerminalEditorInput, instance.resource, instance);
+ 		this._registerInstance(instance.resource.path, input, instance);
++		if (deserializedInput.agentSessionBinding) {
++			try {
++				const { mode, notifications } = this._instantiationService.invokeFunction(accessor => ({
++					mode: normalizeAgentResumeMode(accessor.get(IConfigurationService).getValue<unknown>(AGENT_RESUME_SETTING_KEY)),
++					notifications: accessor.get(INotificationService)
++				}));
++				this._agentResume.scheduleResume(instance, deserializedInput.agentSessionBinding, mode, {
++					previousPid: deserializedInput.pid,
++					notificationService: notifications
++				});
++			} catch {
++				// Configuration or notification service may be omitted in minimal unit-test containers.
++			}
++		}
+ 		return input;
+ 	}
+ 
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts b/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts
 index 4c79ff0..e8398ea 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalInstance.ts
@@ -24358,6 +24851,151 @@ index 5f1d3e2..a45501b 100644
  	async listProcesses(): Promise<IProcessDetails[]> {
  		await this._connectToDirectProxy();
  		return this._proxy.listProcesses();
+diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalAgentResume.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalAgentResume.test.ts
+new file mode 100644
+index 00000000000..21577e45c8b
+--- /dev/null
++++ b/src/vs/workbench/contrib/terminal/test/browser/terminalAgentResume.test.ts
+@@ -0,0 +1,139 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { Emitter } from '../../../../../base/common/event.js';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
++import type { INotificationHandle, INotificationService } from '../../../../../platform/notification/common/notification.js';
++import {
++	buildAgentResumeCommand,
++	isValidResumeSessionId,
++	normalizeAgentResumeMode,
++	TerminalAgentResumeCoordinator
++} from '../../browser/terminalAgentResume.js';
++
++suite('TerminalAgentResumeCoordinator & command builder', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++
++	test('strictly validates session IDs and builds shell-safe resume commands', () => {
++		assert.strictEqual(isValidResumeSessionId('59139d1d-78ac-4a24-a89b-ce77b1d0ac40'), true);
++		assert.strictEqual(buildAgentResumeCommand('agy', '59139d1d-78ac-4a24-a89b-ce77b1d0ac40'), 'agy --resume 59139d1d-78ac-4a24-a89b-ce77b1d0ac40');
++		assert.strictEqual(buildAgentResumeCommand('omp', '6bb39f02-fdc8-4883-af94-3194c0b2fb1e'), 'omp --resume=6bb39f02-fdc8-4883-af94-3194c0b2fb1e');
++
++		for (const bad of ['', 'short', 'abc; rm -rf /', 'id && calc', 'id$(whoami)', 'id with space', 'id\necho hi', 'id"quoted']) {
++			assert.strictEqual(isValidResumeSessionId(bad), false, `should reject ${JSON.stringify(bad)}`);
++			assert.strictEqual(buildAgentResumeCommand('agy', bad), undefined);
++			assert.strictEqual(buildAgentResumeCommand('omp', bad), undefined);
++		}
++		assert.strictEqual(normalizeAgentResumeMode('auto'), 'auto');
++		assert.strictEqual(normalizeAgentResumeMode('prompt'), 'prompt');
++		assert.strictEqual(normalizeAgentResumeMode('off'), 'off');
++		assert.strictEqual(normalizeAgentResumeMode('unknown'), 'auto');
++	});
++
++	test('auto mode resumes once per sessionId, skips non-writable, and cancels if user types first', async () => {
++		const coordinator = store.add(new TerminalAgentResumeCoordinator());
++		const sent: string[] = [];
++
++		const makeInstance = () => {
++			const inputEmitter = store.add(new Emitter<string>());
++			const disposeEmitter = store.add(new Emitter<void>());
++			return {
++				isDisposed: false,
++				processReady: Promise.resolve(),
++				agentSessionBinding: undefined,
++				onDidInputData: inputEmitter.event,
++				onDisposed: disposeEmitter.event,
++				sendText: async (text: string) => { sent.push(text); },
++				fireInput: (s: string) => inputEmitter.fire(s)
++			};
++		};
++
++		const inst1 = makeInstance();
++		const binding1 = { sessionId: '59139d1d-78ac-4a24-a89b-ce77b1d0ac40', agent: 'agy' as const, writable: true };
++		assert.strictEqual(coordinator.scheduleResume(inst1, binding1, 'auto', { settleDelayMs: 0, staggerStepMs: 0 }), true);
++		// Duplicate sessionId is deduplicated
++		assert.strictEqual(coordinator.scheduleResume(inst1, binding1, 'auto', { settleDelayMs: 0, staggerStepMs: 0 }), false);
++		// Non-writable binding is skipped
++		assert.strictEqual(coordinator.scheduleResume(inst1, { ...binding1, sessionId: '11111111-2222-3333-4444-555555555555', writable: false }, 'auto'), false);
++		// 'off' mode is skipped
++		assert.strictEqual(coordinator.scheduleResume(inst1, { ...binding1, sessionId: '22222222-2222-3333-4444-555555555555' }, 'off'), false);
++
++		// User typing before delayed auto-resume cancels it cleanly
++		const inst2 = makeInstance();
++		const binding2 = { sessionId: '6bb39f02-fdc8-4883-af94-3194c0b2fb1e', agent: 'omp' as const, writable: true };
++		assert.strictEqual(coordinator.scheduleResume(inst2, binding2, 'auto', { settleDelayMs: 40, staggerStepMs: 0 }), true);
++		inst2.fireInput('ls');
++
++		await new Promise(r => setTimeout(r, 80));
++		assert.deepStrictEqual(sent, ['agy --resume 59139d1d-78ac-4a24-a89b-ce77b1d0ac40']);
++	});
++
++	test('prompt mode notifies and runs command only when user clicks Resume', async () => {
++		const coordinator = store.add(new TerminalAgentResumeCoordinator());
++		const sent: string[] = [];
++		let promptAction: (() => void) | undefined;
++		const notifications = {
++			prompt: (_sev: unknown, _msg: string, choices: { label: string; run: () => void }[]) => {
++				promptAction = choices[0].run;
++				return { close: () => undefined } as unknown as INotificationHandle;
++			}
++		} as unknown as INotificationService;
++
++		const inst = {
++			isDisposed: false,
++			processReady: Promise.resolve(),
++			agentSessionBinding: undefined,
++			onDidInputData: store.add(new Emitter<string>()).event,
++			onDisposed: store.add(new Emitter<void>()).event,
++			sendText: async (text: string) => { sent.push(text); }
++		};
++		const binding = { sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', agent: 'omp' as const, writable: true };
++		assert.strictEqual(coordinator.scheduleResume(inst, binding, 'prompt', { notificationService: notifications }), true);
++		await Promise.resolve();
++		assert.ok(promptAction, 'prompt action should be registered');
++		assert.deepStrictEqual(sent, []);
++		promptAction!();
++		assert.deepStrictEqual(sent, ['omp --resume=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee']);
++	});
++
++	test('skips sendText and restores agent binding when reattaching to a live process with matching PID', async () => {
++		const coordinator = store.add(new TerminalAgentResumeCoordinator());
++		const sent: string[] = [];
++		const restored: unknown[] = [];
++
++		const liveInstance = {
++			isDisposed: false,
++			processId: 4242,
++			hasChildProcesses: false,
++			processReady: Promise.resolve(),
++			agentSessionBinding: undefined,
++			restoreAgentSessionBinding: (b: unknown) => restored.push(b),
++			onDidInputData: store.add(new Emitter<string>()).event,
++			onDisposed: store.add(new Emitter<void>()).event,
++			sendText: async (text: string) => { sent.push(text); }
++		};
++		const liveBinding = { sessionId: '99999999-8888-7777-6666-555555555555', agent: 'agy' as const, writable: true };
++		assert.strictEqual(coordinator.scheduleResume(liveInstance, liveBinding, 'auto', { previousPid: 4242, settleDelayMs: 0, staggerStepMs: 0 }), true);
++
++		const revivedInstance = {
++			isDisposed: false,
++			processId: 9999,
++			hasChildProcesses: false,
++			processReady: Promise.resolve(),
++			agentSessionBinding: undefined,
++			restoreAgentSessionBinding: (b: unknown) => restored.push(b),
++			onDidInputData: store.add(new Emitter<string>()).event,
++			onDisposed: store.add(new Emitter<void>()).event,
++			sendText: async (text: string) => { sent.push(text); }
++		};
++		const revivedBinding = { sessionId: '12345678-1234-1234-1234-1234567890ab', agent: 'omp' as const, writable: true };
++		assert.strictEqual(coordinator.scheduleResume(revivedInstance, revivedBinding, 'auto', { previousPid: 4242, settleDelayMs: 0, staggerStepMs: 0 }), true);
++
++		await new Promise(r => setTimeout(r, 30));
++		assert.deepStrictEqual(restored, [liveBinding], 'live reattach must restore Hub Notifier binding');
++		assert.deepStrictEqual(sent, ['omp --resume=12345678-1234-1234-1234-1234567890ab'], 'only freshly revived process should receive --resume');
++	});
++});
 diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts
 new file mode 100644
 index 0000000..69b82c3
@@ -24791,6 +25429,20 @@ index 7ffe649..4027efd 100644
  		// Treat the pty host as connected so requests go to the local pty service stub
  		const connected = new DeferredPromise<void>();
  		await connected.complete();
+diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
+index 60454c9c20e..69cabf23bfe 100644
+--- a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
++++ b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
+@@ -181,6 +181,9 @@ export class WebviewEditor extends EditorPane {
+ 	}
+ 
+ 	private claimWebview(input: WebviewInput): void {
++		if (input.isDisposed()) {
++			return;
++		}
+ 		input.claim(this, this.window, this.scopedContextKeyService);
+ 
+ 		if (this._element) {
 diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts
 index d5fb7a6..1def969 100644
 --- a/src/vs/workbench/contrib/webviewPanel/browser/webviewWorkbenchService.ts
@@ -25180,10 +25832,10 @@ index 0000000..abc9829
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
 new file mode 100644
-index 0000000..f646ac3
+index 00000000000..b0d23884a6d
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,316 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -25293,6 +25945,30 @@ index 0000000..f646ac3
 +export interface BuiltTileHeaderTitle {
 +	readonly tooltip: string;
 +	readonly tagsContainer?: HTMLElement;
++}
++
++/** Populate the compact top micro-row shown on narrow (<440px) two-tier tile headers. */
++export function populateTileHeaderMicroRow(
++	doc: Document,
++	microRow: HTMLElement,
++	tile: LayoutTile,
++	visual: TileVisualMetadata | undefined,
++	showTags: boolean
++): void {
++	const machineLabel = visual?.machineLabel ?? (tile.runtimeTarget.remoteAuthority ?? 'local');
++	const tags: readonly TileTagChip[] = showTags && visual?.tags?.length ? visual.tags : [];
++	microRow.textContent = '';
++	microRow.appendChild(createMachineIconNode(doc, visual?.machineIcon, visual?.machineOs));
++	const machineSpan = doc.createElement('span');
++	machineSpan.className = 'multiplexer-micro-machine';
++	machineSpan.textContent = machineLabel;
++	microRow.appendChild(machineSpan);
++	if (tags.length) {
++		const tagsSpan = doc.createElement('span');
++		tagsSpan.className = 'multiplexer-micro-tags';
++		tagsSpan.textContent = `· ${tags.map(t => `#${t.name}`).join(' ')}`;
++		microRow.appendChild(tagsSpan);
++	}
 +}
 +
 +/** Populate the draggable tile title handle with a segmented [machine | project] capsule and icon-first tags. */
@@ -25478,10 +26154,10 @@ index 0000000..f646ac3
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
 new file mode 100644
-index 0000000..63f70c8
+index 00000000000..815107412d9
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
-@@ -0,0 +1,768 @@
+@@ -0,0 +1,876 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -25505,7 +26181,10 @@ index 0000000..63f70c8
 +import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
 +import { IFileDialogService, IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { IInstantiationService, ServicesAccessor } from '../../../platform/instantiation/common/instantiation.js';
-+import { RuntimeTarget, TILE_HEADER_HEIGHT, TileContent, TilePresentation } from '../../../platform/multiplexer/common/multiplexer.js';
++import { Action, Separator } from '../../../base/common/actions.js';
++import { AnchorAlignment } from '../../../base/browser/ui/contextview/contextview.js';
++import { IContextMenuService } from '../../../platform/contextview/browser/contextView.js';
++import { RuntimeTarget, TILE_HEADER_HEIGHT, TileContent, TilePresentation, computeTileHeaderHeight, isNarrowTileHeader } from '../../../platform/multiplexer/common/multiplexer.js';
 +import { MultiplexerCommand, MultiplexerSnapshot } from '../../../platform/multiplexer/common/multiplexerCommands.js';
 +import { getTileBounds, LayoutTile } from '../../../platform/multiplexer/common/multiplexerLayout.js';
 +import { INotificationService } from '../../../platform/notification/common/notification.js';
@@ -25555,7 +26234,7 @@ index 0000000..63f70c8
 +	type TileAttentionSummary
 +} from '../../../platform/multiplexer/common/terminalAttention.js';
 +import { ITerminalAttentionService } from '../../contrib/terminal/browser/terminalAttentionService.js';
-+import { observeHeaderTagOverflow, populateTileHeaderHandle } from './machineCapsule.js';
++import { observeHeaderTagOverflow, populateTileHeaderHandle, populateTileHeaderMicroRow } from './machineCapsule.js';
 +
 +registerAction2(class extends Action2 {
 +	constructor() { super({ id: 'workbench.action.workingArea.newTerminalTile', title: localize2('newTerminalTile', "New Terminal Tile in Working Area"), f1: true, precondition: WorkingAreaProjectContext, menu: { id: MenuId.TerminalTabEmptyAreaContext, group: 'navigation', order: 20 } }); }
@@ -25624,6 +26303,18 @@ index 0000000..63f70c8
 +			default: true,
 +			scope: ConfigurationScope.APPLICATION,
 +			markdownDescription: localize('multiplexer.terminalAttention.enabled', "Show live Hub Notifier agent terminal status and attention highlights on terminal tabs, split panes, Working Area tile headers, and standalone windows.")
++		},
++		'multiplexer.terminalPersistence.resumeAgents': {
++			type: 'string',
++			enum: ['auto', 'prompt', 'off'],
++			enumDescriptions: [
++				localize('multiplexer.terminalPersistence.resumeAgents.auto', "Automatically run `agy --resume <id>` or `omp --resume=<id>` in revived terminals that had an active agent session when VSCodium closed (staggered and deduplicated)."),
++				localize('multiplexer.terminalPersistence.resumeAgents.prompt', "Show a one-click Resume notification instead of automatically running `agy` or `omp` in revived terminals."),
++				localize('multiplexer.terminalPersistence.resumeAgents.off', "Revive terminal tabs, split panes, working directories, and scrollback without resuming agent sessions.")
++			],
++			default: 'auto',
++			scope: ConfigurationScope.APPLICATION,
++			markdownDescription: localize('multiplexer.terminalPersistence.resumeAgents', "Controls how tracked `agy` and `omp` agent sessions resume inside revived Working Area terminals after VSCodium restarts.")
 +		}
 +	}
 +});
@@ -25664,11 +26355,13 @@ index 0000000..63f70c8
 +	constructor() { super({ id: 'workbench.action.workingArea.promoteView', title: localize2('promoteWorkingView', "Move View to Working Area"), f1: true, precondition: WorkingAreaProjectContext }); }
 +	async run(accessor: ServicesAccessor, viewId?: string): Promise<void> {
 +		const descriptors = accessor.get(IViewDescriptorService);
++		const quickInput = accessor.get(IQuickInputService);
++		const surfaces = accessor.get(IWorkingAreaSurfaces);
 +		if (!viewId) {
 +			const choices = descriptors.viewContainers.flatMap(container => descriptors.getViewContainerModel(container).allViewDescriptors.map(view => ({ label: view.name.value, description: view.id, id: view.id })));
-+			viewId = (await accessor.get(IQuickInputService).pick(choices, { title: 'Move native or extension view to working area' }))?.id;
++			viewId = (await quickInput.pick(choices, { title: 'Move native or extension view to working area' }))?.id;
 +		}
-+		if (viewId) { await accessor.get(IWorkingAreaSurfaces).create({ kind: 'view', viewId }); }
++		if (viewId) { await surfaces.create({ kind: 'view', viewId }); }
 +	}
 +});
 +
@@ -25779,13 +26472,15 @@ index 0000000..63f70c8
 +registerAction2(class extends Action2 {
 +	constructor() { super({ id: 'workbench.action.workingArea.addProjects', title: localize2('addWorkingAreaProjects', "Add Projects to Working Area"), f1: true }); }
 +	async run(accessor: ServicesAccessor): Promise<void> {
-+		const recent = await accessor.get(IWorkspacesService).getRecentlyOpened();
++		const workspaces = accessor.get(IWorkspacesService);
++		const quickInput = accessor.get(IQuickInputService);
++		const dialogs = accessor.get(IFileDialogService);
++		const recent = await workspaces.getRecentlyOpened();
 +		const choices = recent.workspaces.flatMap(entry => 'folderUri' in entry ? [{ label: entry.label ?? basename(entry.folderUri), description: entry.folderUri.toString(), uri: entry.folderUri }] : []);
-+		const picked = await accessor.get(IQuickInputService).pick([{ label: 'Browse for project folders…', description: 'Select one or more folders', uri: undefined }, ...choices], { title: 'Add projects — select recent folders or Browse', canPickMany: true });
++		const picked = await quickInput.pick([{ label: 'Browse for project folders…', description: 'Select one or more folders', uri: undefined }, ...choices], { title: 'Add projects — select recent folders or Browse', canPickMany: true });
 +		if (!picked?.length) { return; }
 +		const targets = picked.flatMap(item => item.uri ? [{ workspaceUri: item.uri.toString() }] : []);
 +		if (picked.some(item => !item.uri)) {
-+			const dialogs = accessor.get(IFileDialogService);
 +			const folders = await dialogs.showOpenDialog({ title: 'Add Project Folders', canSelectFolders: true, canSelectFiles: false, canSelectMany: true, defaultUri: await dialogs.defaultFolderPath() });
 +			targets.push(...(folders ?? []).map(uri => ({ workspaceUri: uri.toString() })));
 +		}
@@ -25931,13 +26626,17 @@ index 0000000..63f70c8
 +		void this.client.query().catch(error => this.notifications.error(error));
 +		const launchContent = (_event: unknown, payload: unknown) => {
 +			void this.instantiation.invokeFunction(async accessor => {
++				const fileService = accessor.get(IFileService);
++				const terminals = accessor.get(ITerminalService);
++				const config = accessor.get(ITerminalConfigurationService);
++				const workspaceContext = accessor.get(IWorkspaceContextService);
 +				const value = payload as { requestId: string; profileId?: string; resourceUri?: string; agent?: WorkingAreaLaunchRequest['agent']; focus?: 'activate' | 'preserve'; destination?: WorkingAreaLaunchRequest['destination'] };
 +				if (!value || typeof value !== 'object' || typeof value.requestId !== 'string') { throw new Error('Invalid working-area content launch'); }
 +				if (value.resourceUri) {
 +					const resource = URI.parse(value.resourceUri);
 +					let completed = false;
 +					try {
-+						const stat = await accessor.get(IFileService).stat(resource);
++						const stat = await fileService.stat(resource);
 +						if (stat.isDirectory) {
 +							await sendMultiplexerCommand({ type: 'launch', request: { version: 1, requestId: generateUuid(), targets: [{ workspaceUri: resource.toString(), ...(value.profileId ? { profileId: value.profileId } : {}) }], destination: value.destination ?? 'workingArea', focus: value.focus ?? 'activate', ...(value.agent ? { agent: value.agent } : {}) } });
 +							await sendMultiplexerCommand({ type: 'completeResourceLaunch', requestId: value.requestId, retain: false });
@@ -25956,9 +26655,7 @@ index 0000000..63f70c8
 +				if (value.agent) {
 +					if (!['omp', 'agy'].includes(value.agent.provider) || !['default', 'project'].includes(value.agent.location)) { throw new Error('Unsupported working-area agent launch'); }
 +					if (value.agent.location === 'project') { await this.instantiation.invokeFunction(enableProjectArea, this.groups.mainPart.activeGroup, value.focus === 'preserve'); }
-+					const terminals = accessor.get(ITerminalService);
-+					const config = accessor.get(ITerminalConfigurationService);
-+					const workspace = accessor.get(IWorkspaceContextService).getWorkspace().folders[0]?.uri;
++					const workspace = workspaceContext.getWorkspace().folders[0]?.uri;
 +					const location = value.agent.location === 'project' ? TerminalLocation.Editor : config.defaultLocation;
 +					const group = value.agent.location === 'project' ? this.groups.mainPart.activeGroup : this.groups.activeGroup;
 +					const instance = await terminals.createTerminal({ config: { name: value.agent.provider === 'omp' ? 'OMP' : 'Antigravity', cwd: workspace }, location: location === TerminalLocation.Editor ? { viewColumn: editorGroupToColumn(this.groups, group), preserveFocus: value.focus === 'preserve' } : location });
@@ -25999,7 +26696,8 @@ index 0000000..63f70c8
 +					if (this.disposed) { return; }
 +					const bounds = this.ownBounds();
 +					if (!bounds) { throw new Error('Native view tile geometry is unavailable'); }
-+					await asTileLayoutService(this.layoutService).setViewTileBounds(content.viewId, { ...bounds, y: bounds.y + TILE_HEADER_HEIGHT, height: Math.max(0, bounds.height - TILE_HEADER_HEIGHT) });
++					const viewHeader = computeTileHeaderHeight(bounds.width, bounds.height);
++					await asTileLayoutService(this.layoutService).setViewTileBounds(content.viewId, { ...bounds, y: bounds.y + viewHeader, height: Math.max(0, bounds.height - viewHeader) });
 +					if (!await this.views.openView(content.viewId, true)) { throw new Error(`View unavailable in this runtime: ${content.viewId}`); }
 +					break;
 +				}
@@ -26104,8 +26802,9 @@ index 0000000..63f70c8
 +			const tile = layout.tiles.find(tile => tile.id === bounds.id)!;
 +			const cssBounds = { x: bounds.x / zoom, y: bounds.y / zoom, width: bounds.width / zoom, height: bounds.height / zoom };
 +			this.header(tile, cssBounds, snapshot, false);
++			const pendingHeaderHeight = computeTileHeaderHeight(cssBounds.width, cssBounds.height);
 +			const card = mainWindow.document.createElement('section'); card.className = 'multiplexer-pending';
-+			Object.assign(card.style, { left: `${cssBounds.x}px`, top: `${cssBounds.y + TILE_HEADER_HEIGHT}px`, width: `${cssBounds.width}px`, height: `${Math.max(0, cssBounds.height - TILE_HEADER_HEIGHT)}px` });
++			Object.assign(card.style, { left: `${cssBounds.x}px`, top: `${cssBounds.y + pendingHeaderHeight}px`, width: `${cssBounds.width}px`, height: `${Math.max(0, cssBounds.height - pendingHeaderHeight)}px` });
 +			const status = mainWindow.document.createElement('p'); status.setAttribute('role', 'status'); status.textContent = `${tile.runtimeTarget.label}: ${state?.status ?? 'waiting'}${state?.message ? ` — ${state.message}` : ''}`; card.appendChild(status);
 +			if (state?.status === 'failed' && !tile.ownerTileId) {
 +				this.button(card, 'Retry tile', () => { void this.send({ type: 'retry', tileId: tile.id }); });
@@ -26116,13 +26815,75 @@ index 0000000..63f70c8
 +		}
 +	}
 +
-+	private attentionPillLabel(summary: TileAttentionSummary): { readonly level: 'input' | 'fail' | 'done' | 'stall' | 'work'; readonly text: string } | undefined {
-+		if (summary.counts.input > 0) { return { level: 'input', text: `? ${summary.counts.input} input` }; }
-+		if (summary.counts.fail > 0) { return { level: 'fail', text: `! ${summary.counts.fail} fail` }; }
-+		if (summary.counts.done > 0) { return { level: 'done', text: `✓ ${summary.counts.done} done` }; }
++	private attentionPillLabel(summary: TileAttentionSummary, compactLabel = false): { readonly level: 'input' | 'fail' | 'done' | 'stall' | 'work'; readonly text: string } | undefined {
++		if (summary.counts.input > 0) { return { level: 'input', text: compactLabel ? `? ${summary.counts.input}` : `? ${summary.counts.input} input` }; }
++		if (summary.counts.fail > 0) { return { level: 'fail', text: compactLabel ? `! ${summary.counts.fail}` : `! ${summary.counts.fail} fail` }; }
++		if (summary.counts.done > 0) { return { level: 'done', text: compactLabel ? `✓ ${summary.counts.done}` : `✓ ${summary.counts.done} done` }; }
 +		if (summary.counts.stall > 0) { return { level: 'stall', text: `⏳ ${summary.counts.stall}` }; }
 +		if (summary.counts.work > 0) { return { level: 'work', text: `↻ ${summary.counts.work}` }; }
 +		return undefined;
++	}
++
++	private openKebabMenu(anchor: HTMLElement, tile: LayoutTile): void {
++		const actions: (Action | Separator)[] = [
++			new Action('workingArea.kebab.addProjects', 'Add Projects…', undefined, true, async () => {
++				await this.commands.executeCommand('workbench.action.workingArea.addProjects');
++			}),
++			new Action('workingArea.kebab.layout', 'Layout…', undefined, true, async () => {
++				await openWorkingAreaLayoutMenu(tile, this.client.snapshot, this.client, this.quickInput, this.notifications);
++			}),
++			new Action('workingArea.kebab.transfer', 'Transfer Files…', undefined, true, async () => {
++				const choice = await this.pickValue(['Copy', 'Move', 'Recoveries'] as const, 'Explicit file transfer');
++				if (choice === 'Copy' || choice === 'Move') { await this.instantiation.invokeFunction(runCrossRuntimeFileAction, choice); }
++				if (choice === 'Recoveries') { await this.instantiation.invokeFunction(showCrossRuntimeFileRecoveries); }
++			}),
++		];
++		if (tile.id === this.client.snapshot?.tileId && !tile.ownerTileId && tile.content.kind === 'project') {
++			actions.push(new Separator());
++			actions.push(new Action('workingArea.kebab.detach', 'Detach to Separate Window', undefined, true, async () => {
++				await this.send({ type: 'activate', tileId: tile.id });
++				await this.commands.executeCommand('workbench.action.workingArea.detachProject');
++			}));
++		}
++		const isTileActive = this.presentation
++			? this.presentation.active
++			: this.client.snapshot?.tileId === this.client.snapshot?.layout?.activeTileId;
++		let contextMenu: IContextMenuService | undefined;
++		if (isTileActive) {
++			try {
++				contextMenu = this.instantiation.invokeFunction(accessor => accessor.get(IContextMenuService));
++			} catch {
++				contextMenu = undefined;
++			}
++		} else {
++			void this.send({ type: 'activate', tileId: tile.id });
++		}
++		if (contextMenu) {
++			const rect = anchor.getBoundingClientRect();
++			contextMenu.showContextMenu({
++				getAnchor: () => ({ x: rect.right, y: rect.bottom }),
++				anchorAlignment: AnchorAlignment.RIGHT,
++				getActions: () => actions,
++				onHide: () => {
++					for (const action of actions) {
++						if (action instanceof Action) { action.dispose(); }
++					}
++				}
++			});
++			return;
++		}
++		void this.quickInput.pick(
++			actions.filter((a): a is Action => a instanceof Action).map(a => ({ label: a.label, action: a })),
++			{ title: 'Tile actions' }
++		).then(async picked => {
++			try {
++				if (picked) { await picked.action.run(); }
++			} finally {
++				for (const action of actions) {
++					if (action instanceof Action) { action.dispose(); }
++				}
++			}
++		}).catch(error => this.notifications.error(error));
 +	}
 +
 +	private header(tile: LayoutTile, bounds: { x: number; y: number; width: number; height: number }, snapshot: MultiplexerSnapshot, compact: boolean): void {
@@ -26131,8 +26892,11 @@ index 0000000..63f70c8
 +		const visual = tint?.tiles[tile.id];
 +		const tileAttn = snapshot.terminalAttention?.connected ? snapshot.terminalAttention.tiles[tile.id] : undefined;
 +		const attnState = tileAttn && tileAttn.highest !== 'idle' ? tileAttn.highest : undefined;
++		const stacked = isNarrowTileHeader(bounds.width);
++		const headerHeight = computeTileHeaderHeight(bounds.width, bounds.height);
 +		const header = mainWindow.document.createElement('div'); header.className = 'multiplexer-tile-header';
 +		header.classList.toggle('active', isActive);
++		header.classList.toggle('multiplexer-header-stacked', stacked);
 +		if (attnState) {
 +			header.dataset.attentionState = attnState;
 +		}
@@ -26146,35 +26910,9 @@ index 0000000..63f70c8
 +		if (visual?.projectColor) {
 +			header.style.setProperty('--multiplexer-project-color', visual.projectColor);
 +		}
-+		Object.assign(header.style, { left: `${bounds.x}px`, top: `${bounds.y}px`, width: `${bounds.width}px` });
-+		const controls = mainWindow.document.createElement('div'); controls.className = 'multiplexer-header-controls'; header.appendChild(controls);
-+		const titleHandle = this.button(controls, '', () => { void this.send({ type: 'activate', tileId: tile.id }); }, true);
-+		const builtTitle = populateTileHeaderHandle(mainWindow.document, titleHandle, tile, visual, tint?.showTags ?? true);
-+		if (tileAttn) {
-+			const pill = this.attentionPillLabel(tileAttn);
-+			if (pill) {
-+				const attnBtn = this.button(controls, pill.text, () => {
-+					void this.send({
-+						type: 'focusAttentionTerminal',
-+						tileId: tile.id,
-+						sessionId: tileAttn.targetSessionId,
-+						terminalId: tileAttn.targetTerminalId,
-+					});
-+				});
-+				attnBtn.className = `multiplexer-attn-pill ${pill.level}`;
-+				attnBtn.title = `Focus agent terminal (${pill.text})`;
-+			}
-+		}
-+		this.button(controls, 'Add', () => { void this.addTile().catch(error => this.notifications.error(error)); });
-+		this.button(controls, '+ Project', () => { void this.commands.executeCommand('workbench.action.workingArea.addProjects').catch(error => this.notifications.error(error)); });
-+		this.button(controls, 'Layout', () => { void openWorkingAreaLayoutMenu(tile, this.client.snapshot, this.client, this.quickInput, this.notifications); });
-+		this.button(controls, 'Transfer', () => {
-+			void this.pickValue(['Copy', 'Move', 'Recoveries'] as const, 'Explicit file transfer').then(async choice => {
-+				if (choice === 'Copy' || choice === 'Move') { await this.instantiation.invokeFunction(runCrossRuntimeFileAction, choice); }
-+				if (choice === 'Recoveries') { await this.instantiation.invokeFunction(showCrossRuntimeFileRecoveries); }
-+			}).catch(error => this.notifications.error(error));
-+		});
-+		this.button(controls, 'Close', () => { void this.send({ type: 'close', tileId: tile.id }); });
++		header.style.setProperty('--tile-header-height', `${headerHeight}px`);
++		Object.assign(header.style, { left: `${bounds.x}px`, top: `${bounds.y}px`, width: `${bounds.width}px`, height: `${headerHeight}px` });
++
 +		const onDragStart = (event: DragEvent) => {
 +			this.tileDragging = true;
 +			event.dataTransfer?.setData(TILE_MIME, tile.id);
@@ -26189,6 +26927,52 @@ index 0000000..63f70c8
 +			notifyWorkingAreaDragStart({ sessionId: generateUuid(), sourceTileId: tile.id, kind: 'tile' });
 +		};
 +		const onDragEnd = () => this.endTileDrag(true);
++
++		if (stacked) {
++			const microRow = mainWindow.document.createElement('div');
++			microRow.className = 'multiplexer-micro-row';
++			microRow.draggable = true;
++			populateTileHeaderMicroRow(mainWindow.document, microRow, tile, visual, tint?.showTags ?? true);
++			this.rendered.add(addDisposableListener(microRow, 'click', () => { void this.send({ type: 'activate', tileId: tile.id }); }));
++			this.rendered.add(addDisposableListener(microRow, 'dragstart', onDragStart));
++			this.rendered.add(addDisposableListener(microRow, 'dragend', onDragEnd));
++			header.appendChild(microRow);
++		}
++
++		const controls = mainWindow.document.createElement('div'); controls.className = 'multiplexer-header-controls'; header.appendChild(controls);
++		const titleHandle = this.button(controls, '', () => { void this.send({ type: 'activate', tileId: tile.id }); }, true);
++		const builtTitle = populateTileHeaderHandle(mainWindow.document, titleHandle, tile, visual, tint?.showTags ?? true);
++		if (tileAttn) {
++			const pill = this.attentionPillLabel(tileAttn, stacked);
++			if (pill) {
++				const attnBtn = this.button(controls, pill.text, () => {
++					void this.send({
++						type: 'focusAttentionTerminal',
++						tileId: tile.id,
++						sessionId: tileAttn.targetSessionId,
++						terminalId: tileAttn.targetTerminalId,
++					});
++				});
++				attnBtn.className = `multiplexer-attn-pill ${pill.level}`;
++				attnBtn.title = `Focus agent terminal (${pill.text})`;
++			}
++		}
++		const addBtn = this.button(controls, stacked ? '+' : '+ Add', () => { void this.addTile().catch(error => this.notifications.error(error)); });
++		addBtn.className = 'multiplexer-add-btn';
++		addBtn.title = 'Add tile';
++		addBtn.setAttribute('aria-label', 'Add tile');
++
++		const kebabBtn = this.button(controls, '⋮', () => { this.openKebabMenu(kebabBtn, tile); });
++		kebabBtn.className = 'multiplexer-kebab-btn';
++		kebabBtn.title = 'More tile actions (Add Projects, Layout, Transfer, Detach)';
++		kebabBtn.setAttribute('aria-label', 'More tile actions');
++		kebabBtn.setAttribute('aria-haspopup', 'menu');
++
++		const closeBtn = this.button(controls, '×', () => { void this.send({ type: 'close', tileId: tile.id }); });
++		closeBtn.className = 'multiplexer-close-btn';
++		closeBtn.title = 'Close tile';
++		closeBtn.setAttribute('aria-label', 'Close tile');
++
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragstart', onDragStart));
 +		this.rendered.add(addDisposableListener(titleHandle, 'dragend', onDragEnd));
 +		this.root.appendChild(header);
@@ -26203,7 +26987,7 @@ index 0000000..63f70c8
 +			});
 +			this.root.appendChild(frame);
 +		}
-+		if (builtTitle.tagsContainer) {
++		if (!stacked && builtTitle.tagsContainer) {
 +			this.rendered.add(observeHeaderTagOverflow(mainWindow, header, builtTitle.tagsContainer, () => this.dragging));
 +		}
 +		this.rendered.add(installWorkingAreaSashes(mainWindow, this.root, tile, snapshot, compact, this.client, this.notifications, dragging => {
@@ -26252,13 +27036,31 @@ index 0000000..63f70c8
 +registerWorkbenchContribution2('workbench.contrib.nativeMultiplexer', MultiplexerContribution, WorkbenchPhase.BlockRestore);
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
 new file mode 100644
-index 0000000..01bf682
+index 00000000000..08093971466
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,175 @@
 +/* Native tile chrome stays above editor content without replacing shared workbench parts. */
 +.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
 +.multiplexer-overlay .native-multiplexer, .multiplexer-overlay .native-multiplexer * { pointer-events: none !important; }
++body.multiplexer-tile-anchored-toasts .monaco-workbench > .notifications-toasts {
++	right: var(--multiplexer-toast-right, 3px);
++	bottom: var(--multiplexer-toast-bottom, 25px);
++	left: auto;
++	top: auto;
++	max-width: var(--multiplexer-toast-max-width, 450px);
++}
++body.multiplexer-tile-anchored-toasts .monaco-workbench > .notifications-toasts.bottom-left {
++	left: var(--multiplexer-toast-left, 3px);
++	right: auto;
++}
++body.multiplexer-tile-anchored-toasts .monaco-workbench > .notifications-toasts.top-right {
++	top: var(--multiplexer-toast-top, 3px);
++	bottom: auto;
++}
++.multiplexer-compact .monaco-workbench > .notifications-toasts {
++	max-width: var(--multiplexer-toast-max-width, 450px);
++}
 +html.multiplexer-transparent-gap,
 +body.multiplexer-transparent-gap,
 +body.multiplexer-transparent-gap .monaco-workbench,
@@ -26272,15 +27074,33 @@ index 0000000..01bf682
 +.native-multiplexer .multiplexer-tile-header.active { border-top: 2px solid var(--vscode-focusBorder); }
 +.monaco-workbench.hc-black .native-multiplexer .multiplexer-tile-header.tinted,
 +.monaco-workbench.hc-light .native-multiplexer .multiplexer-tile-header.tinted { background: var(--vscode-editorGroupHeader-tabsBackground); transition: none; }
-+.native-multiplexer .multiplexer-header-controls { display: flex; align-items: center; gap: 2px; width: 100%; height: 100%; padding-right: 4px; box-sizing: border-box; overflow: hidden; }
-+.native-multiplexer button { flex-shrink: 0; font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 2px; padding: 3px 6px; cursor: pointer; white-space: nowrap; }
-+.native-multiplexer .multiplexer-header-controls > button:first-child { flex: 1 1 0; min-width: 96px; display: flex; align-items: center; gap: 5px; text-align: left; overflow: hidden; padding: 1px 4px; cursor: grab; }
++.native-multiplexer .multiplexer-header-controls { display: flex; align-items: center; gap: 2px; width: 100%; height: 100%; padding-right: 2px; box-sizing: border-box; overflow: hidden; }
++.native-multiplexer button { flex-shrink: 0; font: inherit; color: inherit; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 2px 5px; cursor: pointer; white-space: nowrap; }
++.native-multiplexer .multiplexer-header-controls > button:first-child { flex: 1 1 0; min-width: 0; display: flex; align-items: center; gap: 5px; text-align: left; overflow: hidden; padding: 1px 2px; cursor: grab; }
 +.native-multiplexer .multiplexer-header-controls > button:first-child:active { cursor: grabbing; }
 +.native-multiplexer button:hover { background: var(--vscode-toolbar-hoverBackground); }
++.native-multiplexer button.multiplexer-close-btn:hover { background: rgba(248, 81, 73, 0.22); color: #fecaca; }
++.native-multiplexer button.multiplexer-kebab-btn,
++.native-multiplexer button.multiplexer-close-btn { min-width: 22px; padding: 2px 4px; text-align: center; }
 +.native-multiplexer button:focus-visible, .native-multiplexer .multiplexer-sash:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: -1px; }
 +
++/* Two-tier narrow/portrait header (< 440px, 44px height) */
++.native-multiplexer .multiplexer-tile-header.multiplexer-header-stacked { display: flex; flex-direction: column; justify-content: center; gap: 1px; padding: 2px 4px 2px 6px; }
++.native-multiplexer .multiplexer-tile-header.multiplexer-header-stacked.active { padding-top: 1px; }
++.native-multiplexer .multiplexer-micro-row { display: flex; align-items: center; gap: 4px; height: 14px; font-size: 9.5px; font-weight: 600; color: color-mix(in srgb, var(--multiplexer-machine-tint, var(--vscode-descriptionForeground)) 72%, var(--vscode-tab-activeForeground)); letter-spacing: 0.01em; overflow: hidden; white-space: nowrap; cursor: grab; flex-shrink: 0; }
++.native-multiplexer .multiplexer-micro-row:active { cursor: grabbing; }
++.native-multiplexer .multiplexer-micro-row .multiplexer-machine-ico { width: 10px; height: 10px; }
++.native-multiplexer .multiplexer-micro-machine { flex-shrink: 0; }
++.native-multiplexer .multiplexer-micro-tags { color: var(--vscode-descriptionForeground); font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
++.native-multiplexer .multiplexer-header-stacked .multiplexer-header-controls { height: 24px; }
++.native-multiplexer .multiplexer-header-stacked .multiplexer-seg-machine { display: none; }
++.native-multiplexer .multiplexer-header-stacked .multiplexer-seg-project { border-left: 0; padding: 0 7px 0 4px; }
++.native-multiplexer .multiplexer-header-stacked .multiplexer-hdr-tags { display: none; }
++.native-multiplexer .multiplexer-header-stacked .multiplexer-seg-capsule { max-width: 100%; height: 20px; }
++.native-multiplexer .multiplexer-header-stacked button.multiplexer-add-btn { min-width: 22px; padding: 1px 4px; }
++
 +/* Segmented [machine-icon machine | project-icon/abbr project] capsule */
-+.native-multiplexer .multiplexer-seg-capsule { display: inline-flex; align-items: stretch; border-radius: 5px; overflow: hidden; border: 1px solid var(--vscode-editorGroup-border); flex-shrink: 0; height: 21px; max-width: 72%; }
++.native-multiplexer .multiplexer-seg-capsule { display: inline-flex; align-items: stretch; border-radius: 5px; overflow: hidden; border: 1px solid var(--vscode-editorGroup-border); flex: 0 1 auto; min-width: 0; height: 21px; max-width: 100%; }
 +.native-multiplexer .multiplexer-tile-header.tinted .multiplexer-seg-capsule { border-color: color-mix(in srgb, var(--multiplexer-machine-tint) 55%, var(--vscode-editorGroup-border)); }
 +.native-multiplexer .multiplexer-seg-machine { display: inline-flex; align-items: center; gap: 4px; padding: 0 7px; font-size: 10.5px; font-weight: 600; flex-shrink: 0; background: var(--vscode-toolbar-hoverBackground); color: var(--vscode-tab-inactiveForeground); }
 +.native-multiplexer .multiplexer-tile-header.tinted .multiplexer-seg-machine { background: color-mix(in srgb, var(--multiplexer-machine-tint) 32%, var(--vscode-editorGroupHeader-tabsBackground)); color: var(--vscode-tab-activeForeground); }
@@ -26474,10 +27294,10 @@ index 0000000..0363d47
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
 new file mode 100644
-index 0000000..76873df
+index 00000000000..dfafa19be66
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/projectCombination.contribution.ts
-@@ -0,0 +1,496 @@
+@@ -0,0 +1,533 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -26538,6 +27358,22 @@ index 0000000..76873df
 +	const approval = await dialogs.confirm({ type: 'warning', message: detach ? 'Recreate this project in a separate window?' : 'Recreate this project in the working area?', detail: 'This is not a lossless live-window move. Editor groups, text, dirty buffers and selections are copied and verified before requesting source close. Extension UI, debugging and undo history are recreated. Supported native terminals attach their existing processes; terminal displays are recreated, never shells. Custom terminals and unsupported editors abort unchanged. Native dirty-editor close prompts remain active; Cancel keeps the source window open. Private operation backups retain copied unsaved text for recovery.', primaryButton: 'Recreate Project' });
 +	if (!approval.confirmed) { await sendMultiplexerCommand({ type: 'cancelProject', operationId: prepared.operationId }); return; }
 +	const result = await sendMultiplexerCommand({ type: 'commitProject', operationId: prepared.operationId, confirmed: true, dropTarget });
++	if (result.projectTransfer?.status === 'unsupportedRemoteTerminals') {
++		const host = result.projectTransfer.remoteAuthority ?? 'remote host';
++		const fallbackApproval = await dialogs.confirm({
++			type: 'warning',
++			message: 'Remote server does not support live terminal transfer',
++			detail: `The remote VSCodium server on ${host} does not implement live terminal handoff ($beginTerminalTransfer). Update the remote server for lossless terminal moves.\n\nMove this project anyway by recreating fresh terminals in the destination? Currently running terminal processes in the source project will close; editor tabs, unsaved buffers, and terminal split layouts/CWDs will be preserved.`,
++			primaryButton: 'Move & Recreate Terminals'
++		});
++		if (!fallbackApproval.confirmed) {
++			await sendMultiplexerCommand({ type: 'cancelProject', operationId: result.projectTransfer.operationId }).catch(() => undefined);
++			return;
++		}
++		const fallbackResult = await sendMultiplexerCommand({ type: 'commitProject', operationId: result.projectTransfer.operationId, confirmed: true, dropTarget, recreateTerminals: true });
++		if (fallbackResult.projectTransfer?.message) { notifications.info(fallbackResult.projectTransfer.message); }
++		return;
++	}
 +	if (result.projectTransfer?.message) { notifications.info(result.projectTransfer.message); }
 +}
 +
@@ -26597,11 +27433,13 @@ index 0000000..76873df
 +		this._register(registerAction2(class extends Action2 {
 +			constructor() { super({ id: 'workbench.action.workingArea.recoverProjectTerminals', title: localize2('recoverProjectTerminals', 'Recover Project Handoff and Unsaved Editors'), f1: true }); }
 +			async run(accessor: ServicesAccessor): Promise<void> {
++				const quickInput = accessor.get(IQuickInputService);
++				const notificationService = accessor.get(INotificationService);
 +				const records = (await sendMultiplexerCommand({ type: 'projectRecoveries' })).projectRecoveries ?? [];
-+				const selected = await accessor.get(IQuickInputService).pick(records.map(record => ({ ...record, label: record.operationId, description: record.state, detail: record.message })), { title: 'Recover interrupted project combination' });
++				const selected = await quickInput.pick(records.map(record => ({ ...record, label: record.operationId, description: record.state, detail: record.message })), { title: 'Recover interrupted project combination' });
 +				if (selected) {
 +					const result = await sendMultiplexerCommand({ type: 'recoverProject', operationId: selected.operationId });
-+					if (result.projectTransfer?.message) { accessor.get(INotificationService).info(result.projectTransfer.message); }
++					if (result.projectTransfer?.message) { notificationService.info(result.projectTransfer.message); }
 +				}
 +			}
 +		}));
@@ -26759,7 +27597,9 @@ index 0000000..76873df
 +			const resource = 'resource' in child ? child.resource : undefined;
 +			const terminal = resource && this.state?.terminals.find(terminal => terminal.resource === resource.toString());
 +			if (!terminal) { throw new Error('Nested native terminal checkpoint is unavailable'); }
-+			const instance = await this.handoff.attach(terminal, groupId);
++			const instance = this.context?.recreateTerminals
++				? await this.handoff.recreate(terminal, groupId)
++				: await this.handoff.attach(terminal, groupId);
 +			const termInput = this.terminalEditors.getInputFromResource(instance.resource);
 +			area.setTerminalInput(termInput);
 +			const termId = area.getTerminalId(termInput);
@@ -26823,7 +27663,11 @@ index 0000000..76873df
 +				this.handoff.load(this.state.terminals, this.context, this.sourceSeal ? 'source' : 'destination');
 +			}
 +			await this.handoff.cancel();
-+			if (!this.handoff.pending) { this.inProgress = false; }
++			if (!this.handoff.pending) {
++				this.inProgress = false;
++				this.sourceSeal = undefined;
++				this.context = undefined;
++			}
 +			return this.state ? this.currentState() : '';
 +		}
 +		if (request.phase === 'capture') {
@@ -26858,7 +27702,16 @@ index 0000000..76873df
 +		const state = this.state;
 +		if (request.phase === 'prepareTerminals') {
 +			this.handoff.load(state.terminals, this.context, 'source');
-+			await this.handoff.prepare();
++			try {
++				await this.handoff.prepare();
++			} catch (error) {
++				if (!this.handoff.pending) {
++					this.inProgress = false;
++					this.sourceSeal = undefined;
++					this.context = undefined;
++				}
++				throw error;
++			}
 +		} else if (request.phase === 'detachTerminals' || request.phase === 'pauseTerminals') {
 +			await this.handoff.pause();
 +		} else if (request.phase === 'pauseOrphanedTerminals') {
@@ -26867,7 +27720,7 @@ index 0000000..76873df
 +			if (!this.sourceSeal) { throw new Error('Source revision checkpoint is unavailable'); }
 +			this._register(this.lifecycle.registerTransferClose(this.context.operationId, () => {
 +				try {
-+					this.handoff.validateSource();
++					if (!this.context?.recreateTerminals) { this.handoff.validateSource(); }
 +					return !this.cancelled && !!this.sourceSeal?.();
 +				} catch (error) {
 +					this.notifications.error(String(error));
@@ -26875,7 +27728,7 @@ index 0000000..76873df
 +				}
 +			}));
 +		} else if (request.phase === 'validateDestination') {
-+			await this.handoff.verifyOwner();
++			if (!this.context.recreateTerminals) { await this.handoff.verifyOwner(); }
 +			const snapshot = await this.currentState();
 +			// No asynchronous work may follow the final editor seal check.
 +			if (!this.destinationSeal?.()) { throw new Error('Destination editor state changed; preserve both versions and recover the terminal handoff'); }
@@ -26888,6 +27741,7 @@ index 0000000..76873df
 +			this.destinationBarrier.clear();
 +			this.terminals.completeProjectTransfer();
 +			this.inProgress = false;
++			this.sourceSeal = undefined;
 +			return stringify(state);
 +		} else if (request.phase === 'restore') {
 +			this.inProgress = true;
@@ -26904,7 +27758,9 @@ index 0000000..76873df
 +				if (input.projectArea) { return this.restoreArea(input, groupId); }
 +				const terminal = 'resource' in input && input.resource ? state.terminals.find(terminal => terminal.resource === input.resource?.toString()) : undefined;
 +				if (terminal) {
-+					const instance = await this.handoff.attach(terminal, groupId);
++					const instance = this.context?.recreateTerminals
++						? await this.handoff.recreate(terminal, groupId)
++						: await this.handoff.attach(terminal, groupId);
 +					if (this.cancelled) { throw new Error('Project restoration was cancelled'); }
 +					return this.editors.openEditor({ resource: instance.resource, options: input.options }, groupId);
 +				}
@@ -26922,7 +27778,8 @@ index 0000000..76873df
 +			await this.surfaces.restorePlacement(parts);
 +			for (const terminal of state.terminals) {
 +				if (this.cancelled) { throw new Error('Project restoration was cancelled'); }
-+				await this.handoff.attach(terminal);
++				if (this.context.recreateTerminals) { await this.handoff.recreate(terminal); }
++				else { await this.handoff.attach(terminal); }
 +			}
 +			// Opening editors and attaching terminals may expand the active group.
 +			// Reapply the source weights only after those asynchronous operations.
@@ -26969,7 +27826,7 @@ index 0000000..76873df
 +
 +	private async currentState(): Promise<string> {
 +		if (!this.state) { throw new Error('Project snapshot is unavailable'); }
-+		this.state = { ...this.state, terminals: this.handoff.pending ? await this.handoff.query() : this.state.terminals };
++		this.state = { ...this.state, terminals: this.handoff.pending && !this.context?.recreateTerminals ? await this.handoff.query() : this.state.terminals };
 +		return stringify(this.state);
 +	}
 +}
@@ -27188,10 +28045,10 @@ index 0000000..d0e5206
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/projectTerminalHandoff.ts b/src/vs/workbench/electron-browser/multiplexer/projectTerminalHandoff.ts
 new file mode 100644
-index 0000000..ef5c352
+index 00000000000..ef52937461c
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/projectTerminalHandoff.ts
-@@ -0,0 +1,279 @@
+@@ -0,0 +1,379 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -27201,10 +28058,16 @@ index 0000000..ef5c352
 +import { Disposable } from '../../../base/common/lifecycle.js';
 +import { URI } from '../../../base/common/uri.js';
 +import { IShellLaunchConfig, TerminalExitReason, TerminalLocation } from '../../../platform/terminal/common/terminal.js';
++import { TerminalCapability } from '../../../platform/terminal/common/capabilities/capabilities.js';
 +import { TerminalTransferAttachment, TerminalTransferSnapshot } from '../../../platform/terminal/common/terminalTransfer.js';
 +import { ProjectCombinationContext } from '../../../platform/multiplexer/common/multiplexerCommands.js';
 +import type { AgentProvider } from '../../../platform/multiplexer/common/terminalAttention.js';
 +import { ITerminalInstance, ITerminalService } from '../../contrib/terminal/browser/terminal.js';
++
++export function isUnsupportedTerminalTransferError(error: unknown): boolean {
++	const text = error instanceof Error ? `${error.message} ${String(error)}` : String(error);
++	return /\$beginTerminalTransfer.*not found|IPC Command \$beginTerminalTransfer not found/i.test(text);
++}
 +
 +export interface ProjectTerminalState {
 +	readonly resource: string;
@@ -27212,6 +28075,8 @@ index 0000000..ef5c352
 +	readonly pid: number;
 +	readonly target: TerminalLocation;
 +	readonly transfer?: TerminalTransferSnapshot;
++	readonly cwd?: string;
++	readonly title?: string;
 +	readonly vscodiumTerminalId?: string;
 +	readonly agentSessionBinding?: { readonly sessionId: string; readonly agent: AgentProvider; readonly writable: boolean };
 +}
@@ -27222,6 +28087,7 @@ index 0000000..ef5c352
 +	work?: Promise<ITerminalInstance>;
 +	starting: boolean;
 +	beginRequested?: boolean;
++	leaseUncertain?: boolean;
 +}
 +
 +/** Frontends are provisional; only the pty-host lease is authoritative about ownership. */
@@ -27246,11 +28112,15 @@ index 0000000..ef5c352
 +		if (this.pending) { throw new Error('Recover the pending project terminal transfer first'); }
 +		return this.terminals.instances.map(instance => {
 +			if (!instance.persistentProcessId || !instance.processId || instance.shellLaunchConfig.isFeatureTerminal || instance.shellLaunchConfig.customPtyImplementation || instance.shellLaunchConfig.isTransient) { throw new Error('This project contains an unsupported native terminal. No processes were detached.'); }
++			const detectedCwd = instance.capabilities?.get(TerminalCapability.CwdDetection)?.getCwd();
++			const rawCwd = detectedCwd || instance.initialCwd || (typeof instance.shellLaunchConfig.cwd === 'string' ? instance.shellLaunchConfig.cwd : instance.shellLaunchConfig.cwd?.fsPath);
 +			return {
 +				resource: instance.resource.toString(),
 +				persistentProcessId: instance.persistentProcessId,
 +				pid: instance.processId,
 +				target: instance.target ?? TerminalLocation.Panel,
++				...(rawCwd ? { cwd: rawCwd } : {}),
++				...(instance.title ? { title: instance.title } : {}),
 +				vscodiumTerminalId: instance.vscodiumTerminalId,
 +				agentSessionBinding: instance.agentSessionBinding
 +			};
@@ -27273,6 +28143,20 @@ index 0000000..ef5c352
 +		}
 +	}
 +
++	private resetLocalSourceState(): void {
++		for (const entry of this.participants.values()) {
++			if (entry.instance && !entry.instance.isDisposed) {
++				if (entry.instance.shellLaunchConfig) {
++					entry.instance.shellLaunchConfig.isProjectTransferSource = false;
++					entry.instance.shellLaunchConfig.isTransactionalAttach = false;
++					delete entry.instance.shellLaunchConfig.terminalTransfer;
++					entry.instance.updateTransferAttachment?.();
++				}
++				if (entry.instance.xterm) { entry.instance.xterm.raw.options.disableStdin = false; }
++			}
++		}
++	}
++
 +	async prepare(): Promise<readonly ProjectTerminalState[]> {
 +		await this.terminals.whenConnected;
 +		const backend = this.terminals.getPrimaryBackend();
@@ -27286,7 +28170,16 @@ index 0000000..ef5c352
 +				if (entry.instance.xterm) { entry.instance.xterm.raw.options.disableStdin = true; }
 +				if (!entry.state.transfer) {
 +					entry.beginRequested = true;
-+					await this.acquire(entry);
++					try {
++						await this.acquire(entry);
++					} catch (error) {
++						if (isUnsupportedTerminalTransferError(error) && ![...this.participants.values()].some(p => !!p.state.transfer || p.leaseUncertain)) {
++							this.resetLocalSourceState();
++							this.participants.clear();
++							this.cancelled = false;
++						}
++						throw error;
++					}
 +				}
 +				if (!entry.state.transfer) { throw new Error('Native terminal lease acknowledgment is unavailable'); }
 +				if (this.cancelled) { await backend.cancelTerminalTransfer(entry.state.transfer.operationId, entry.state.transfer.token); throw new Error('Project transfer preparation was cancelled'); }
@@ -27302,8 +28195,27 @@ index 0000000..ef5c352
 +		if (!backend || !this.context) { throw new Error('Native terminal lease service unavailable'); }
 +		const request = { operationId: `${this.context.operationId}:${entry.state.persistentProcessId}`, processId: entry.state.persistentProcessId, pid: entry.state.pid, source: this.context.source, destination: this.context.destination };
 +		let transfer: TerminalTransferSnapshot;
-+		try { transfer = await backend.beginTerminalTransfer(request); }
-+		catch { transfer = await backend.beginTerminalTransfer(request); } // Exact idempotent replay recovers a lost capability reply.
++		try {
++			transfer = await backend.beginTerminalTransfer(request);
++		} catch (firstError) {
++			if (isUnsupportedTerminalTransferError(firstError)) {
++				entry.beginRequested = false;
++				entry.leaseUncertain = false;
++				throw firstError;
++			}
++			try {
++				transfer = await backend.beginTerminalTransfer(request); // Exact idempotent replay recovers a lost capability reply.
++			} catch (secondError) {
++				if (isUnsupportedTerminalTransferError(secondError)) {
++					entry.beginRequested = false;
++					entry.leaseUncertain = false;
++				} else {
++					entry.leaseUncertain = true;
++				}
++				throw secondError;
++			}
++		}
++		entry.leaseUncertain = false;
 +		if (!entry.state.transfer || transfer.revision >= entry.state.transfer.revision) { entry.state = { ...entry.state, transfer }; }
 +	}
 +
@@ -27409,13 +28321,44 @@ index 0000000..ef5c352
 +		} finally { entry.starting = false; }
 +	}
 +
++	async recreate(state: ProjectTerminalState, groupId?: number): Promise<ITerminalInstance> {
++		const entry = this.participants.get(state.resource);
++		if (!entry || !this.context || this.cancelled) { throw new Error('Project terminal recreation is not admitted'); }
++		if (entry.instance && !entry.instance.isDisposed) { return entry.instance; }
++		const transferredEnv = entry.state.vscodiumTerminalId
++			? { ...entry.original?.env, VSCODIUM_TERMINAL_ID: entry.state.vscodiumTerminalId }
++			: entry.original?.env;
++		const config: IShellLaunchConfig = {
++			...(entry.state.cwd ? { cwd: entry.state.cwd } : {}),
++			...(entry.state.title ? { name: entry.state.title } : {}),
++			...(transferredEnv ? { env: transferredEnv } : {}),
++		};
++		entry.instance = await this.terminals.createTerminal({ config, location: TerminalLocation.Panel });
++		if (entry.state.agentSessionBinding) {
++			entry.instance.restoreAgentSessionBinding?.(entry.state.agentSessionBinding);
++		}
++		if (groupId !== undefined && entry.instance.target !== TerminalLocation.Editor) {
++			await this.terminals.moveToEditor(entry.instance, groupId);
++		}
++		return entry.instance;
++	}
++
 +	/** Control plane: fence native work first, then join frontend startup without blocking recovery IPC. */
 +	async cancel(): Promise<void> {
 +		this.cancelled = true;
 +		const backend = this.terminals.getPrimaryBackend();
 +		if (!backend && this.participants.size) { throw new Error('Native terminal cancellation is unavailable'); }
 +		for (const entry of this.participants.values()) {
-+			if (!entry.state.transfer && entry.beginRequested) { await this.acquire(entry); }
++			if (!entry.state.transfer && entry.beginRequested) {
++				try {
++					await this.acquire(entry);
++				} catch (error) {
++					if (isUnsupportedTerminalTransferError(error)) {
++						continue;
++					}
++					throw error;
++				}
++			}
 +			if (!entry.state.transfer) { continue; }
 +			const snapshot = await this.refresh(entry);
 +			if (snapshot.phase !== 'committed' && snapshot.phase !== 'rolledBack' && snapshot.phase !== 'failed') {
@@ -27426,6 +28369,14 @@ index 0000000..ef5c352
 +		}
 +		const settled = await raceTimeout(Promise.allSettled([...this.participants.values()].flatMap(entry => entry.work ? [entry.work] : [])).then(() => true), 15000);
 +		if (!settled || this.preparing) { throw new Error('Native transfer is fenced but frontend settlement is pending; retry coordinated recovery'); }
++		const hasActiveOrUncertainLease = [...this.participants.values()].some(entry =>
++			entry.leaseUncertain || (entry.state.transfer && entry.state.transfer.phase !== 'rolledBack' && entry.state.transfer.phase !== 'committed' && entry.state.transfer.phase !== 'failed')
++		);
++		if (!hasActiveOrUncertainLease) {
++			this.resetLocalSourceState();
++			this.participants.clear();
++			this.cancelled = false;
++		}
 +	}
 +
 +	async restore(): Promise<void> {
@@ -27445,6 +28396,12 @@ index 0000000..ef5c352
 +	}
 +
 +	async settle(owner: 'source' | 'destination'): Promise<void> {
++		if (this.context?.recreateTerminals) {
++			this.resetLocalSourceState();
++			this.participants.clear();
++			this.cancelled = false;
++			return;
++		}
 +		const backend = this.terminals.getPrimaryBackend();
 +		if (!this.context || (!backend && this.participants.size)) { throw new Error('Native terminal settlement is unavailable'); }
 +		for (const entry of this.participants.values()) {
@@ -27569,10 +28526,10 @@ index 0000000..764c9c6
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts
 new file mode 100644
-index 0000000..4f12ba4
+index 00000000000..2692dc1bbbb
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,209 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -27749,6 +28706,38 @@ index 0000000..4f12ba4
 +		assert.strictEqual(headerAfterEsc.style.left, '320px');
 +		assert.strictEqual(headerAfterEsc.style.top, '80px');
 +	});
++
++	test('renders 44px two-tier stacked header at 340px and 32px single-row header at 500px with Add / kebab / Close', async () => {
++		const h = createHarness();
++		await Promise.resolve();
++		await Promise.resolve();
++
++		// Narrow portrait tile (340px < 440px): 44px stacked with micro-row + +, ⋮, ×
++		h.emit('vscode:multiplexerPresentation', {
++			active: true,
++			viewport: { width: 700, height: 1000 },
++			bounds: { x: 0, y: 40, width: 340, height: 900 }
++		});
++		const narrowHeader = h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!;
++		assert.strictEqual(narrowHeader.classList.contains('multiplexer-header-stacked'), true);
++		assert.strictEqual(narrowHeader.style.height, '44px');
++		assert.ok(narrowHeader.querySelector('.multiplexer-micro-row'), 'narrow header must render top micro-row');
++		const narrowButtons = Array.from(narrowHeader.querySelectorAll<HTMLButtonElement>('.multiplexer-header-controls > button')).slice(1).map(b => b.textContent);
++		assert.deepStrictEqual(narrowButtons, ['+', '⋮', '×']);
++
++		// Medium/wide tile (500px >= 440px): 32px single row with + Add, ⋮, ×
++		h.emit('vscode:multiplexerPresentation', {
++			active: true,
++			viewport: { width: 1200, height: 800 },
++			bounds: { x: 0, y: 40, width: 500, height: 700 }
++		});
++		const wideHeader = h.hostContainer.querySelector<HTMLElement>('.multiplexer-tile-header')!;
++		assert.strictEqual(wideHeader.classList.contains('multiplexer-header-stacked'), false);
++		assert.strictEqual(wideHeader.style.height, '32px');
++		assert.strictEqual(wideHeader.querySelector('.multiplexer-micro-row'), null);
++		const wideButtons = Array.from(wideHeader.querySelectorAll<HTMLButtonElement>('.multiplexer-header-controls > button')).slice(1).map(b => b.textContent);
++		assert.deepStrictEqual(wideButtons, ['+ Add', '⋮', '×']);
++	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/projectEditorState.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/projectEditorState.test.ts
 new file mode 100644
@@ -27839,10 +28828,10 @@ index 0000000..1aa4246
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/projectTerminalHandoff.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/projectTerminalHandoff.test.ts
 new file mode 100644
-index 0000000..f203661
+index 00000000000..8f3101af84b
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/projectTerminalHandoff.test.ts
-@@ -0,0 +1,75 @@
+@@ -0,0 +1,192 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -27851,7 +28840,7 @@ index 0000000..f203661
 +import assert from 'assert';
 +import { URI } from '../../../../base/common/uri.js';
 +import { TerminalLocation } from '../../../../platform/terminal/common/terminal.js';
-+import { ProjectTerminalHandoff } from '../projectTerminalHandoff.js';
++import { isUnsupportedTerminalTransferError, ProjectTerminalHandoff } from '../projectTerminalHandoff.js';
 +import type { ITerminalInstance, ITerminalService } from '../../../contrib/terminal/browser/terminal.js';
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 +
@@ -27917,13 +28906,222 @@ index 0000000..f203661
 +		assert.strictEqual(prepared.length, 1);
 +		assert.strictEqual(prepared[0].transfer?.operationId, 'op-fresh-2:42');
 +	});
++
++	test('unsupported remote $beginTerminalTransfer rolls back cleanly without retry or stuck pending veto', async () => {
++		const termUri = URI.parse('vscode-terminal:/homeserver/7');
++		const xtermOptions = { disableStdin: false };
++		const fakeInstance = {
++			resource: termUri,
++			persistentProcessId: 7,
++			processId: 4411,
++			initialCwd: '/mnt/w/hub_notifier',
++			title: 'zsh',
++			isDisposed: false,
++			target: TerminalLocation.Editor,
++			shellLaunchConfig: {} as Record<string, unknown>,
++			xterm: { raw: { options: xtermOptions } },
++			updateTransferAttachment: () => undefined
++		} as unknown as ITerminalInstance;
++
++		let beginCalls = 0;
++		const backend = {
++			beginTerminalTransfer: async () => {
++				beginCalls++;
++				throw new Error('IPC Command $beginTerminalTransfer not found');
++			},
++			getTerminalTransfer: async () => { throw new Error('must not be called'); },
++			cancelTerminalTransfer: async () => { throw new Error('must not be called'); }
++		};
++
++		const terminals = {
++			whenConnected: Promise.resolve(),
++			instances: [fakeInstance],
++			getPrimaryBackend: () => backend,
++			getInstanceFromResource: (uri: URI) => uri.toString() === termUri.toString() ? fakeInstance : undefined
++		} as unknown as ITerminalService;
++
++		assert.strictEqual(isUnsupportedTerminalTransferError(new Error('IPC Command $beginTerminalTransfer not found')), true);
++		assert.strictEqual(isUnsupportedTerminalTransferError(new Error('network timeout')), false);
++
++		const handoff = store.add(new ProjectTerminalHandoff(terminals));
++		const captured = handoff.capture();
++		assert.strictEqual(captured[0].cwd, '/mnt/w/hub_notifier');
++		assert.strictEqual(captured[0].title, 'zsh');
++
++		handoff.load(captured, {
++			operationId: 'op-remote-unsupported',
++			source: { id: 'src-1', workspaceId: 'ws-1' },
++			destination: { id: 'dst-1', workspaceId: 'ws-2' }
++		}, 'source');
++
++		await assert.rejects(() => handoff.prepare(), /\$beginTerminalTransfer not found/);
++		assert.strictEqual(beginCalls, 1, 'unsupported RPC must not be blindly retried');
++		assert.strictEqual(handoff.pending, false, 'source must not remain stuck with pending veto');
++		assert.strictEqual(xtermOptions.disableStdin, false, 'source terminal stdin must be restored');
++		assert.strictEqual(fakeInstance.shellLaunchConfig.isProjectTransferSource, false);
++
++		// Calling cancel() afterwards must succeed without re-calling beginTerminalTransfer
++		await handoff.cancel();
++		assert.strictEqual(beginCalls, 1);
++		assert.strictEqual(handoff.pending, false);
++	});
++
++	test('recreate() fallback creates fresh terminal with saved cwd, VSCODIUM_TERMINAL_ID, and agent binding', async () => {
++		const termUri = URI.parse('vscode-terminal:/homeserver/8');
++		const createdConfigs: unknown[] = [];
++		const restoredBindings: unknown[] = [];
++		const movedToEditor: number[] = [];
++
++		const createdInstance = {
++			resource: URI.parse('vscode-terminal:/homeserver/new-8'),
++			isDisposed: false,
++			target: TerminalLocation.Panel,
++			restoreAgentSessionBinding: (b: unknown) => restoredBindings.push(b)
++		} as unknown as ITerminalInstance;
++
++		const terminals = {
++			whenConnected: Promise.resolve(),
++			instances: [],
++			getPrimaryBackend: () => undefined,
++			createTerminal: async (opts: { config: unknown }) => {
++				createdConfigs.push(opts.config);
++				return createdInstance;
++			},
++			moveToEditor: async (_inst: ITerminalInstance, groupId: number) => {
++				movedToEditor.push(groupId);
++			}
++		} as unknown as ITerminalService;
++
++		const handoff = store.add(new ProjectTerminalHandoff(terminals));
++		const state = {
++			resource: termUri.toString(),
++			persistentProcessId: 8,
++			pid: 5500,
++			target: TerminalLocation.Editor,
++			cwd: '/mnt/w/hub_notifier',
++			title: 'zsh',
++			vscodiumTerminalId: '11111111-2222-3333-4444-555555555555',
++			agentSessionBinding: { sessionId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee', agent: 'agy' as const, writable: true }
++		};
++		handoff.load([state], {
++			operationId: 'op-fallback',
++			source: { id: 'src-1', workspaceId: 'ws-1' },
++			destination: { id: 'dst-1', workspaceId: 'ws-2' },
++			recreateTerminals: true
++		}, 'destination');
++
++		const instance = await handoff.recreate(state, 3);
++		assert.strictEqual(instance, createdInstance);
++		assert.deepStrictEqual(createdConfigs, [{
++			cwd: '/mnt/w/hub_notifier',
++			name: 'zsh',
++			env: { VSCODIUM_TERMINAL_ID: '11111111-2222-3333-4444-555555555555' }
++		}]);
++		assert.deepStrictEqual(restoredBindings, [state.agentSessionBinding]);
++		assert.deepStrictEqual(movedToEditor, [3]);
++
++		await handoff.settle('destination');
++		assert.strictEqual(handoff.pending, false);
++	});
++});
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/tileToastAnchor.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/tileToastAnchor.test.ts
+new file mode 100644
+index 00000000000..f344621d4de
+--- /dev/null
++++ b/src/vs/workbench/electron-browser/multiplexer/test/tileToastAnchor.test.ts
+@@ -0,0 +1,86 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { computeTileToastAnchor } from '../tileWorkbenchLayout.js';
++
++suite('TileWorkbenchLayout computeTileToastAnchor', () => {
++	test('anchors toasts inside active left tile bounds so right sibling never occludes them', () => {
++		const anchor = computeTileToastAnchor(
++			{
++				active: true,
++				viewport: { width: 1400, height: 900 },
++				bounds: { x: 260, y: 40, width: 570, height: 838 }
++			},
++			32,
++			1,
++			true
++		);
++		assert.deepStrictEqual(anchor, {
++			anchored: true,
++			right: 578, // 1400 - (260 + 570) + 8
++			left: 268,  // 260 + 8
++			top: 80,    // 40 + 32 + 8
++			bottom: 30, // max(25, 900 - 878 + 8)
++			maxWidth: 450,
++			maxHeight: 790
++		});
++	});
++
++	test('clamps toast width on narrow portrait tiles and respects zoom factor', () => {
++		const anchor = computeTileToastAnchor(
++			{
++				active: true,
++				viewport: { width: 850, height: 1200 },
++				bounds: { x: 0, y: 50, width: 425, height: 1125 }
++			},
++			44,
++			1.25,
++			true
++		);
++		// CSS dims: viewport 680x960, tile 0,40 340x900
++		assert.deepStrictEqual(anchor, {
++			anchored: true,
++			right: 348,
++			left: 8,
++			top: 92,
++			bottom: 28,
++			maxWidth: 324, // 340 - 16
++			maxHeight: 840 // 900 - 44 - 16
++		});
++	});
++
++	test('inactive compact tiles clamp maxWidth/maxHeight without full-window offset anchoring', () => {
++		const anchor = computeTileToastAnchor(
++			{
++				active: false,
++				viewport: { width: 340, height: 800 },
++				bounds: { x: 0, y: 0, width: 340, height: 800 }
++			},
++			44,
++			1,
++			true
++		);
++		assert.deepStrictEqual(anchor, {
++			anchored: false,
++			maxWidth: 324,
++			maxHeight: 740
++		});
++	});
++
++	test('single-tile layout leaves default VS Code toast placement untouched', () => {
++		const anchor = computeTileToastAnchor(
++			{
++				active: true,
++				viewport: { width: 1200, height: 800 },
++				bounds: { x: 240, y: 40, width: 960, height: 738 }
++			},
++			32,
++			1,
++			false
++		);
++		assert.deepStrictEqual(anchor, { anchored: false });
++	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
 new file mode 100644
-index 0000000..e0fb7cb
+index 00000000000..edd83a01d91
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
-@@ -0,0 +1,226 @@
+@@ -0,0 +1,233 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -27939,6 +29137,7 @@ index 0000000..e0fb7cb
 +import type { IDialogService } from '../../../../platform/dialogs/common/dialogs.js';
 +import type { IQuickInputService } from '../../../../platform/quickinput/common/quickInput.js';
 +import type { IContextMenuService, IContextViewService } from '../../../../platform/contextview/browser/contextView.js';
++import type { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 +import type { IEditorGroupsService } from '../../../services/editor/common/editorGroupsService.js';
 +import type { IWorkbenchLayoutService } from '../../../services/layout/browser/layoutService.js';
 +import type { TilePresentation } from '../../../../platform/multiplexer/common/multiplexer.js';
@@ -28064,13 +29263,19 @@ index 0000000..e0fb7cb
 +			getContextViewElement: () => undefined
 +		} as unknown as IContextViewService;
 +
++		const contextKeyService = {
++			onDidChangeContext: Event.None,
++			getContextKeyValue: () => false
++		} as unknown as IContextKeyService;
++
 +		const layout = store.add(new TileWorkbenchLayout(
 +			layoutService,
 +			editorGroupsService,
 +			dialogService,
 +			quickInputService,
 +			contextMenuService,
-+			contextViewService
++			contextViewService,
++			contextKeyService
 +		));
 +
 +		const emitPresentation = (presentation: TilePresentation) => {
@@ -28688,10 +29893,10 @@ index 0000000..dbc4cfc
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
 new file mode 100644
-index 00000000000..c9a7431d924
+index 00000000000..9c4266eb9f3
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
-@@ -0,0 +1,312 @@
+@@ -0,0 +1,380 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -28699,14 +29904,14 @@ index 00000000000..c9a7431d924
 +
 +import assert from 'assert';
 +import { mainWindow } from '../../../../base/browser/window.js';
-+import { Event } from '../../../../base/common/event.js';
++import { Emitter, Event } from '../../../../base/common/event.js';
 +import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
 +import { URI } from '../../../../base/common/uri.js';
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { BrowserEditorInput } from '../../../contrib/browserView/common/browserEditorInput.js';
 +import { isAtlasBootstrapUrl } from '../../../contrib/browserView/electron-browser/features/browserTabManagementFeatures.js';
-+import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, sanitizePersistedBrowserUrl, WorkingAreaSurfaces } from '../workingAreaSurfaces.js';
++import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, resolveSurfaceReopenCommand, sanitizePersistedBrowserUrl, WorkingAreaSurfaces } from '../workingAreaSurfaces.js';
 +import { ICommandService } from '../../../../platform/commands/common/commands.js';
 +import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 +import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
@@ -28787,8 +29992,12 @@ index 00000000000..c9a7431d924
 +		));
 +		assert.deepStrictEqual(classifyPromotedEditorContent(webviewPanel), {
 +			kind: 'editors',
-+			title: 'Project Hub'
++			title: 'Project Hub',
++			reopenCommand: 'projectHub.showStartPage'
 +		});
++		assert.strictEqual(resolveSurfaceReopenCommand({ kind: 'editors', title: 'Project Hub' }), 'projectHub.showStartPage');
++		assert.strictEqual(resolveSurfaceReopenCommand({ kind: 'editors', title: 'Custom', reopenCommand: 'projectHub.showStartPage' }), 'projectHub.showStartPage');
++		assert.strictEqual(resolveSurfaceReopenCommand({ kind: 'editors', title: 'Evil', reopenCommand: 'workbench.action.quit' }), undefined);
 +
 +		const settingsPanel = store.add(new FakeEditorInput(
 +			'workbench.input.settings2',
@@ -29003,6 +30212,70 @@ index 00000000000..c9a7431d924
 +		);
 +		assert.deepStrictEqual(calls, []);
 +	});
++
++	test('tryReopenEditorsSurface executes contributed command before activation and adopts async WebviewInput', async () => {
++		const visibleChanged = store.add(new Emitter<void>());
++		const activeChanged = store.add(new Emitter<void>());
++		const mainEditors: EditorInput[] = [];
++		const targetEditors: EditorInput[] = [];
++		const executed: string[] = [];
++
++		const panelInput = store.add(new FakeEditorInput(
++			'workbench.editors.webviewInput',
++			URI.from({ scheme: 'webview-panel', path: 'webview-panel/project-hub-start' }),
++			'Project Hub'
++		));
++		const mainGroup = {
++			id: 1,
++			editors: mainEditors,
++			onDidModelChange: Event.None,
++			moveEditor: (ed: EditorInput, dest: { editors: EditorInput[] }) => {
++				const idx = mainEditors.indexOf(ed);
++				if (idx < 0) { return false; }
++				mainEditors.splice(idx, 1);
++				dest.editors.push(ed);
++				return true;
++			}
++		};
++		const surfaceGroup = {
++			id: 2,
++			editors: targetEditors,
++			onDidModelChange: Event.None
++		};
++		const part = { activeGroup: surfaceGroup, groups: [surfaceGroup] };
++
++		const fakeSurfaces = {
++			disposed: false,
++			extensions: {
++				whenInstalledExtensionsRegistered: async () => undefined,
++				extensions: [{ contributes: { commands: [{ command: 'projectHub.showStartPage' }] } }]
++			},
++			groups: { groups: [mainGroup, surfaceGroup] },
++			editors: {
++				onDidVisibleEditorsChange: visibleChanged.event,
++				onDidActiveEditorChange: activeChanged.event
++			},
++			commands: {
++				executeCommand: async (id: string) => {
++					executed.push(id);
++					// Simulate extension host creating the webview panel asynchronously after executeCommand returns.
++					setTimeout(() => {
++						mainEditors.push(panelInput);
++						visibleChanged.fire();
++					}, 15);
++				}
++			}
++		};
++
++		const reopened = await (WorkingAreaSurfaces.prototype as unknown as {
++			tryReopenEditorsSurface(content: { kind: 'editors'; title: string; reopenCommand: string }, part: unknown): Promise<boolean>;
++		}).tryReopenEditorsSurface.call(fakeSurfaces, { kind: 'editors', title: 'Project Hub', reopenCommand: 'projectHub.showStartPage' }, part);
++
++		assert.strictEqual(reopened, true);
++		assert.deepStrictEqual(executed, ['projectHub.showStartPage']);
++		assert.deepStrictEqual(targetEditors, [panelInput]);
++		assert.deepStrictEqual(mainEditors, []);
++	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts b/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts
 new file mode 100644
@@ -29087,10 +30360,10 @@ index 0000000..8f6f5c2
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
 new file mode 100644
-index 0000000..877b3b3
+index 00000000000..b1f117bca79
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
-@@ -0,0 +1,318 @@
+@@ -0,0 +1,428 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -29102,16 +30375,60 @@ index 0000000..877b3b3
 +import { onUnexpectedError } from '../../../base/common/errors.js';
 +import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
 +import { ipcRenderer } from '../../../base/parts/sandbox/electron-browser/globals.js';
-+import { TILE_HEADER_HEIGHT, TilePresentation } from '../../../platform/multiplexer/common/multiplexer.js';
++import { computeTileHeaderHeight, TilePresentation } from '../../../platform/multiplexer/common/multiplexer.js';
 +import { getTileBounds } from '../../../platform/multiplexer/common/multiplexerLayout.js';
 +import { MultiplexerClient } from './multiplexerClient.js';
 +import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
 +import { IWorkbenchLayoutService, IWorkbenchTileLayoutService, asTileLayoutService, Parts } from '../../services/layout/browser/layoutService.js';
 +import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { IQuickInputService } from '../../../platform/quickinput/common/quickInput.js';
++import { IContextKeyService } from '../../../platform/contextkey/common/contextkey.js';
 +import { IContextMenuService, IContextViewService } from '../../../platform/contextview/browser/contextView.js';
 +import { MultiplexerSnapshot } from '../../../platform/multiplexer/common/multiplexerCommands.js';
++import { NotificationsCenterVisibleContext } from '../../common/contextkeys.js';
 +import { DialogService } from '../../services/dialogs/common/dialogService.js';
++
++export interface TileToastAnchor {
++	readonly anchored: boolean;
++	readonly right?: number;
++	readonly left?: number;
++	readonly top?: number;
++	readonly bottom?: number;
++	readonly maxWidth?: number;
++	readonly maxHeight?: number;
++}
++
++/** Computes tile-scoped notification toast placement so toasts never hide behind sibling tiles. */
++export function computeTileToastAnchor(
++	presentation: TilePresentation | undefined,
++	headerHeightCss: number,
++	zoom: number,
++	hasSiblings: boolean
++): TileToastAnchor {
++	if (!presentation || !hasSiblings || !Number.isFinite(zoom) || zoom <= 0) {
++		return { anchored: false };
++	}
++	const tileX = presentation.bounds.x / zoom;
++	const tileY = presentation.bounds.y / zoom;
++	const tileW = presentation.bounds.width / zoom;
++	const tileH = presentation.bounds.height / zoom;
++	const maxWidth = Math.max(200, Math.min(450, Math.round(tileW - 16)));
++	const maxHeight = Math.max(120, Math.round(tileH - headerHeightCss - 16));
++	if (!presentation.active) {
++		return { anchored: false, maxWidth, maxHeight };
++	}
++	const viewportW = presentation.viewport.width / zoom;
++	const viewportH = presentation.viewport.height / zoom;
++	return {
++		anchored: true,
++		right: Math.max(8, Math.round(viewportW - (tileX + tileW) + 8)),
++		left: Math.max(8, Math.round(tileX + 8)),
++		top: Math.max(8, Math.round(tileY + headerHeightCss + 8)),
++		bottom: Math.max(25, Math.round(viewportH - (tileY + tileH) + 8)),
++		maxWidth,
++		maxHeight
++	};
++}
 +
 +/** Geometry is owned by the native shell, never by another renderer's workbench services. */
 +export class TileWorkbenchLayout extends Disposable {
@@ -29134,7 +30451,8 @@ index 0000000..877b3b3
 +		@IDialogService dialogService: IDialogService,
 +		@IQuickInputService quickInputService: IQuickInputService,
 +		@IContextMenuService contextMenuService: IContextMenuService,
-+		@IContextViewService contextViewService: IContextViewService
++		@IContextViewService contextViewService: IContextViewService,
++		@IContextKeyService contextKeyService: IContextKeyService
 +	) {
 +		super();
 +		this.layoutService = asTileLayoutService(layoutService);
@@ -29143,6 +30461,8 @@ index 0000000..877b3b3
 +		const dialogs = (dialogService as DialogService).model;
 +		let quickInputVisible = !!quickInputService.currentQuickInput;
 +		let contextMenuOverlay = false;
++		let contextViewOverlay = false;
++		let notificationsCenterOverlay = false;
 +		let menubarOverlay = false;
 +		let lastOverlaySurface: string | undefined;
 +		const hasSiblingTiles = (): boolean => (this.lastSnapshot?.layout?.tiles.length ?? 0) > 1;
@@ -29152,7 +30472,7 @@ index 0000000..877b3b3
 +			mainWindow.document.body.classList.toggle('multiplexer-transparent-gap', transparent);
 +		};
 +		const updateOverlay = () => {
-+			const visible = dialogs.dialogs.length > 0 || quickInputVisible || contextMenuOverlay || menubarOverlay;
++			const visible = dialogs.dialogs.length > 0 || quickInputVisible || contextMenuOverlay || contextViewOverlay || notificationsCenterOverlay || menubarOverlay;
 +			const surfaceId = visible ? this.layoutService.activeContainer.ownerDocument?.body?.dataset?.workingAreaSurface : undefined;
 +			if (visible === this.overlayVisible && surfaceId === lastOverlaySurface) { return; }
 +			this.overlayVisible = visible;
@@ -29162,10 +30482,11 @@ index 0000000..877b3b3
 +			ipcRenderer.send('vscode:multiplexerOverlay', surfaceId ? { visible, surfaceId } : visible);
 +			if (!visible) { this.lastChrome = ''; }
 +		};
-+		const contextMenuOverlapsSibling = (): boolean => {
++		const elementOverlapsSibling = (viewEl: HTMLElement | undefined): boolean => {
 +			if (!this.presentation?.active || !hasSiblingTiles()) { return false; }
-+			const viewEl = contextViewService.getContextViewElement();
-+			if (!viewEl || viewEl.ownerDocument !== mainWindow.document) { return false; }
++			if (!viewEl || viewEl.ownerDocument !== mainWindow.document || viewEl.childElementCount === 0) { return false; }
++			const style = mainWindow.getComputedStyle(viewEl);
++			if (style.display === 'none' || style.visibility === 'hidden') { return false; }
 +			const rect = viewEl.getBoundingClientRect();
 +			if (rect.width <= 0 || rect.height <= 0) { return false; }
 +			const zoom = getZoomFactor(mainWindow);
@@ -29181,10 +30502,10 @@ index 0000000..877b3b3
 +						return true;
 +					}
 +				}
-+				// Also protect menus opened from shared chrome (sidebar/titlebar/activitybar)
++				// Also protect popups opened from shared chrome (sidebar/titlebar/activitybar/statusbar)
 +				// whose submenus or borders may cross into adjacent tiles.
 +				const own = this.presentation.bounds;
-+				if (left < own.x || top < own.y) {
++				if (left < own.x || top < own.y || bottom > own.y + own.height) {
 +					return true;
 +				}
 +				return false;
@@ -29192,6 +30513,7 @@ index 0000000..877b3b3
 +			const own = this.presentation.bounds;
 +			return left < own.x || top < own.y || right > own.x + own.width || bottom > own.y + own.height;
 +		};
++		const contextMenuOverlapsSibling = (): boolean => elementOverlapsSibling(contextViewService.getContextViewElement());
 +		this._register(dialogs.onWillShowDialog(updateOverlay));
 +		this._register(dialogs.onDidShowDialog(updateOverlay));
 +		this._register(quickInputService.onShow(() => { quickInputVisible = true; updateOverlay(); }));
@@ -29213,11 +30535,43 @@ index 0000000..877b3b3
 +				updateOverlay();
 +			}
 +		};
++		const syncContextViewOverlay = () => {
++			const next = elementOverlapsSibling(contextViewService.getContextViewElement());
++			if (next !== contextViewOverlay) {
++				contextViewOverlay = next;
++				updateOverlay();
++			}
++		};
++		const syncNotificationsCenterOverlay = () => {
++			const centerVisible = contextKeyService
++				? !!NotificationsCenterVisibleContext.getValue(contextKeyService)
++				: !!mainWindow.document.querySelector('.notifications-center.visible');
++			const next = !!this.presentation?.active && hasSiblingTiles() && centerVisible;
++			if (next !== notificationsCenterOverlay) {
++				notificationsCenterOverlay = next;
++				updateOverlay();
++			}
++		};
++		if (contextKeyService) {
++			const centerKeys = new Set([NotificationsCenterVisibleContext.key]);
++			this._register(contextKeyService.onDidChangeContext(e => {
++				if (e.affectsSome(centerKeys)) {
++					syncNotificationsCenterOverlay();
++				}
++			}));
++		}
 +		if (typeof MutationObserver === 'function') {
 +			const menubarObserver = new MutationObserver(syncMenubarOverlay);
 +			const titlebar = mainWindow.document.querySelector('.part.titlebar') ?? mainWindow.document.body;
 +			menubarObserver.observe(titlebar, { subtree: true, attributes: true, attributeFilter: ['class'] });
 +			this._register(toDisposable(() => menubarObserver.disconnect()));
++
++			const contextViewEl = contextViewService.getContextViewElement();
++			if (contextViewEl) {
++				const contextViewObserver = new MutationObserver(syncContextViewOverlay);
++				contextViewObserver.observe(contextViewEl, { childList: true, attributes: true, attributeFilter: ['style', 'class'] });
++				this._register(toDisposable(() => contextViewObserver.disconnect()));
++			}
 +		}
 +		this._register(toDisposable(() => ipcRenderer.send('vscode:multiplexerOverlay', false)));
 +		updateOverlay();
@@ -29237,6 +30591,13 @@ index 0000000..877b3b3
 +			if (!presentation.active) {
 +				this.lastAppliedSideBarWidth = undefined;
 +				this.lastAppliedAuxiliaryBarWidth = undefined;
++				if (contextMenuOverlay || contextViewOverlay || notificationsCenterOverlay || menubarOverlay) {
++					contextMenuOverlay = false;
++					contextViewOverlay = false;
++					notificationsCenterOverlay = false;
++					menubarOverlay = false;
++					updateOverlay();
++				}
 +			}
 +			this.cancelPendingReadyAck();
 +			this.pendingReadyGeneration = typeof presentation.generation === 'number' ? presentation.generation : undefined;
@@ -29283,13 +30644,14 @@ index 0000000..877b3b3
 +		if (!this.presentation) { return; }
 +		const zoom = getZoomFactor(mainWindow);
 +		const bounds = this.presentation.bounds;
-+		const header = Math.min(TILE_HEADER_HEIGHT, bounds.height / zoom);
++		const header = computeTileHeaderHeight(bounds.width / zoom, bounds.height / zoom);
 +		const content = { x: bounds.x / zoom, y: bounds.y / zoom + header, width: bounds.width / zoom, height: Math.max(0, bounds.height / zoom - header) };
 +		if (this.viewId) {
 +			void this.layoutService.setViewTileBounds(this.viewId, content);
 +		} else {
 +			this.layoutService.setEditorTileBounds(content);
 +		}
++		this.applyToastAnchor(header, zoom);
 +		const viewport = this.presentation.viewport;
 +		const dimension = this.layoutService.mainContainerDimension;
 +		// Ignore stale compact-grid measurements during native expansion; they otherwise shrink the shell repeatedly.
@@ -29363,6 +30725,23 @@ index 0000000..877b3b3
 +		this.maybeAcknowledgePresentation();
 +	}
 +
++	private applyToastAnchor(headerHeightCss: number, zoom: number): void {
++		const hasSiblings = (this.lastSnapshot?.layout?.tiles.length ?? 0) > 1;
++		const anchor = computeTileToastAnchor(this.presentation, headerHeightCss, zoom, hasSiblings);
++		const docEl = mainWindow.document.documentElement;
++		mainWindow.document.body.classList.toggle('multiplexer-tile-anchored-toasts', anchor.anchored);
++		const setPx = (prop: string, value: number | undefined) => {
++			if (value !== undefined) { docEl.style.setProperty(prop, `${value}px`); }
++			else { docEl.style.removeProperty(prop); }
++		};
++		setPx('--multiplexer-toast-right', anchor.right);
++		setPx('--multiplexer-toast-left', anchor.left);
++		setPx('--multiplexer-toast-top', anchor.top);
++		setPx('--multiplexer-toast-bottom', anchor.bottom);
++		setPx('--multiplexer-toast-max-width', anchor.maxWidth);
++		setPx('--multiplexer-toast-max-height', anchor.maxHeight);
++	}
++
 +	private cancelPendingReadyAck(): void {
 +		if (this.pendingReadyRaf1 !== undefined) {
 +			mainWindow.cancelAnimationFrame(this.pendingReadyRaf1);
@@ -29404,7 +30783,11 @@ index 0000000..877b3b3
 +		mainWindow.document.body.classList.remove('multiplexer-overlay');
 +		mainWindow.document.body.classList.remove('multiplexer-compact');
 +		mainWindow.document.body.classList.remove('multiplexer-transparent-gap');
++		mainWindow.document.body.classList.remove('multiplexer-tile-anchored-toasts');
 +		mainWindow.document.documentElement.classList.remove('multiplexer-transparent-gap');
++		for (const prop of ['--multiplexer-toast-right', '--multiplexer-toast-left', '--multiplexer-toast-top', '--multiplexer-toast-bottom', '--multiplexer-toast-max-width', '--multiplexer-toast-max-height']) {
++			mainWindow.document.documentElement.style.removeProperty(prop);
++		}
 +		this.layoutService.setEditorTileBounds(undefined);
 +		if (this.viewId) { void this.layoutService.setViewTileBounds(this.viewId, undefined); }
 +	}
@@ -30214,10 +31597,10 @@ index 0000000..d54604f
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 00000000000..6f8b8a57b80
+index 00000000000..eaff3b94a43
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,735 @@
+@@ -0,0 +1,888 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -30229,6 +31612,7 @@ index 00000000000..6f8b8a57b80
 +import { generateUuid } from '../../../base/common/uuid.js';
 +import { ipcRenderer } from '../../../base/parts/sandbox/electron-browser/globals.js';
 +import { IInstantiationService, createDecorator } from '../../../platform/instantiation/common/instantiation.js';
++import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
 +import { IConfigurationService } from '../../../platform/configuration/common/configuration.js';
 +import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
 +import { INotificationService } from '../../../platform/notification/common/notification.js';
@@ -30330,6 +31714,21 @@ index 00000000000..6f8b8a57b80
 +	return true;
 +}
 +
++const ALLOWED_SURFACE_REOPEN_COMMANDS = new Set<string>([
++	'projectHub.showStartPage',
++]);
++
++export function resolveSurfaceReopenCommand(content: Extract<TileContent, { readonly kind: 'editors' }>): string | undefined {
++	if (content.reopenCommand && ALLOWED_SURFACE_REOPEN_COMMANDS.has(content.reopenCommand)) {
++		return content.reopenCommand;
++	}
++	// Backwards compatibility for layouts persisted before reopenCommand was recorded.
++	if (content.title === 'Project Hub') {
++		return 'projectHub.showStartPage';
++	}
++	return undefined;
++}
++
 +/**
 + * Classifies a live EditorInput into the proper Working Area TileContent so non-file
 + * editors (Integrated Browser, extension WebviewPanels, Settings, etc.) and file inputs
@@ -30350,6 +31749,16 @@ index 00000000000..6f8b8a57b80
 +		return { kind: 'file', resource };
 +	}
 +	const title = sanitizeSurfaceTitle(input.getName());
++	if (input.typeId === 'workbench.editors.webviewInput') {
++		const webviewLike = input as { readonly viewType?: string; readonly providerId?: string };
++		const isProjectHub = webviewLike.providerId === 'projectHub.start'
++			|| webviewLike.viewType === 'projectHub.start'
++			|| webviewLike.viewType?.endsWith('projectHub.start') === true
++			|| title === 'Project Hub';
++		if (isProjectHub) {
++			return { kind: 'editors', ...(title ? { title } : { title: 'Project Hub' }), reopenCommand: 'projectHub.showStartPage' };
++		}
++	}
 +	return { kind: 'editors', ...(title ? { title } : {}) };
 +}
 +
@@ -30520,7 +31929,8 @@ index 00000000000..6f8b8a57b80
 +		@IContextKeyService private readonly contextKeys: IContextKeyService,
 +		@IDialogService private readonly dialogs: IDialogService,
 +		@INotificationService private readonly notifications: INotificationService,
-+		@IConfigurationService private readonly configuration: IConfigurationService
++		@IConfigurationService private readonly configuration: IConfigurationService,
++		@ICommandService private readonly commands: ICommandService
 +	) {
 +		super();
 +		const projectContext = WorkingAreaProjectContext.bindTo(this.contextKeys);
@@ -30567,6 +31977,21 @@ index 00000000000..6f8b8a57b80
 +		};
 +		ipcRenderer.on('vscode:workingAreaNavigateBrowser', navigateBrowser);
 +		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:workingAreaNavigateBrowser', navigateBrowser)));
++		const surfaceShown = (_event: unknown, payload: unknown) => {
++			const value = payload as { tileId?: string };
++			if (typeof value?.tileId !== 'string') { return; }
++			const entry = this.entries.get(value.tileId);
++			const auxiliary = entry ? this.auxiliaries.getWindow(entry.part.windowId) : undefined;
++			if (auxiliary) {
++				auxiliary.window.requestAnimationFrame(() => {
++					if (!entry!.lifetime.isDisposed) {
++						auxiliary.layout();
++					}
++				});
++			}
++		};
++		ipcRenderer.on('vscode:workingAreaSurfaceShown', surfaceShown);
++		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:workingAreaSurfaceShown', surfaceShown)));
 +		void this.client.query().catch(error => this.notifications.error(error));
 +	}
 +
@@ -30785,7 +32210,26 @@ index 00000000000..6f8b8a57b80
 +		this._register(lifetime);
 +		lifetime.add(part.onWillDispose(() => { this.entries.delete(tile.id); lifetime.dispose(); }));
 +		try {
-+			this.header(tile, auxiliary.window.document.body, lifetime);
++			// Mount surface chrome inside auxiliary.container (.monaco-workbench) so all
++			// --vscode-* theme custom properties and High Contrast classes apply.
++			this.header(tile, auxiliary.container, lifetime);
++			if (typeof auxiliary.window.ResizeObserver === 'function') {
++				let lastW = 0;
++				let lastH = 0;
++				const ro = new auxiliary.window.ResizeObserver(() => {
++					if (lifetime.isDisposed) { return; }
++					const rect = auxiliary.container.getBoundingClientRect();
++					const w = Math.round(rect.width);
++					const h = Math.round(rect.height);
++					if (w > 0 && h > 0 && (w !== lastW || h !== lastH)) {
++						lastW = w;
++						lastH = h;
++						auxiliary.layout();
++					}
++				});
++				ro.observe(auxiliary.container);
++				lifetime.add(toDisposable(() => ro.disconnect()));
++			}
 +			lifetime.add(installWorkingAreaDocking(
 +				auxiliary.window,
 +				this.client,
@@ -30824,8 +32268,11 @@ index 00000000000..6f8b8a57b80
 +			} else if (!part.groups.some(group => group.editors.length) && (!this.restoring.has(tile.id) || tile.content.kind === 'view')) {
 +				switch (tile.content.kind) {
 +					case 'editors': {
-+						const input = this.instantiation.createInstance(ProjectAreaEditorInput);
-+						await part.activeGroup.openEditor(input, { pinned: true });
++						const reopened = await this.tryReopenEditorsSurface(tile.content, part);
++						if (!reopened) {
++							const input = this.instantiation.createInstance(ProjectAreaEditorInput);
++							await part.activeGroup.openEditor(input, { pinned: true });
++						}
 +						break;
 +					}
 +					case 'file': await this.editors.openEditor({ resource: URI.revive(tile.content.resource), options: { pinned: true } }, part.activeGroup); break;
@@ -30846,13 +32293,11 @@ index 00000000000..6f8b8a57b80
 +				}
 +			}
 +			ipcRenderer.send('vscode:workingAreaSurfaceState', { tileId: tile.id, status: 'ready' });
-+			if (tile.content.kind === 'browser') {
-+				auxiliary.window.requestAnimationFrame(() => {
-+					if (!lifetime.isDisposed) {
-+						auxiliary.layout();
-+					}
-+				});
-+			}
++			auxiliary.window.requestAnimationFrame(() => {
++				if (!lifetime.isDisposed) {
++					auxiliary.layout();
++				}
++			});
 +		} catch (error) {
 +			this.entries.delete(tile.id);
 +			lifetime.dispose();
@@ -30861,16 +32306,107 @@ index 00000000000..6f8b8a57b80
 +		}
 +	}
 +
++	private async tryReopenEditorsSurface(content: Extract<TileContent, { readonly kind: 'editors' }>, part: IAuxiliaryEditorPart): Promise<boolean> {
++		const reopenCmd = resolveSurfaceReopenCommand(content);
++		if (!reopenCmd) { return false; }
++		await this.extensions.whenInstalledExtensionsRegistered();
++		if (this.disposed) { return false; }
++		const isRegisteredOrContributed = !!CommandsRegistry.getCommand(reopenCmd)
++			|| this.extensions.extensions.some(ext => ext.contributes?.commands?.some(cmd => cmd.command === reopenCmd));
++		if (!isRegisteredOrContributed) { return false; }
++		const before = new Set<EditorInput>();
++		for (const group of this.groups.groups) {
++			for (const editor of group.editors) {
++				before.add(editor);
++				if (editor instanceof ProjectAreaEditorInput) {
++					for (const child of editor.editors) { before.add(child); }
++				}
++			}
++		}
++		try {
++			await this.commands.executeCommand(reopenCmd);
++		} catch {
++			return false;
++		}
++		if (this.disposed) { return false; }
++		const matchesTarget = (ed: EditorInput): boolean => {
++			if (ed.typeId !== 'workbench.editors.webviewInput') { return false; }
++			const wv = ed as { readonly providerId?: string; readonly viewType?: string };
++			if (reopenCmd === 'projectHub.showStartPage') {
++				return wv.providerId === 'projectHub.start' || wv.viewType === 'projectHub.start' || wv.viewType?.endsWith('projectHub.start') === true || ed.getName() === 'Project Hub';
++			}
++			return !before.has(ed);
++		};
++		const adoptMatchingEditor = async (): Promise<boolean> => {
++			if (part.groups.some(g => g.editors.length > 0)) { return true; }
++			for (const group of this.groups.groups) {
++				if (group === part.activeGroup) { continue; }
++				for (const editor of [...group.editors]) {
++					if (editor instanceof ProjectAreaEditorInput) {
++						const child = editor.editors.find(matchesTarget);
++						if (child) {
++							await part.activeGroup.openEditor(child, { pinned: true });
++							if (part.activeGroup.contains(child, { strictEquals: true })) {
++								editor.releaseMovedChild(child, part.activeGroup.id);
++								return true;
++							}
++						}
++					} else if (matchesTarget(editor)) {
++						if (group.moveEditor(editor, part.activeGroup, { pinned: true })) {
++							return true;
++						}
++					}
++				}
++			}
++			return false;
++		};
++		if (await adoptMatchingEditor()) { return true; }
++		// Extension hosts send $createWebviewPanel asynchronously after executeCommand resolves;
++		// wait briefly for the newly opened WebviewInput to arrive before falling back.
++		return await new Promise<boolean>(resolve => {
++			const waitStore = new DisposableStore();
++			let settled = false;
++			let checking = false;
++			const finish = (ok: boolean) => {
++				if (settled) { return; }
++				settled = true;
++				clearTimeout(timer);
++				waitStore.dispose();
++				resolve(ok);
++			};
++			const check = () => {
++				if (settled || checking) { return; }
++				if (this.disposed) { finish(false); return; }
++				checking = true;
++				void adoptMatchingEditor().then(found => {
++					checking = false;
++					if (found) { finish(true); }
++				}, () => { checking = false; });
++			};
++			const timer = setTimeout(() => finish(false), 3000);
++			if (typeof this.editors.onDidVisibleEditorsChange === 'function') {
++				waitStore.add(this.editors.onDidVisibleEditorsChange(check));
++			}
++			if (typeof this.editors.onDidActiveEditorChange === 'function') {
++				waitStore.add(this.editors.onDidActiveEditorChange(check));
++			}
++			for (const group of this.groups.groups) {
++				if (typeof group.onDidModelChange === 'function') {
++					waitStore.add(group.onDidModelChange(check));
++				}
++			}
++		});
++	}
++
 +	private header(tile: LayoutTile, parent: HTMLElement, lifetime: DisposableStore): void {
 +		mountWorkingAreaSurfaceHeader(tile, parent, lifetime, this.client, this.notifications, {
 +			onClose: () => this.close(tile.id),
 +			onDismiss: () => this.dismiss(tile.id),
 +			onOpenLayoutMenu: async () => {
-+				await this.instantiation.invokeFunction(async accessor => {
-+					const current = this.client.snapshot?.layout?.tiles.find(candidate => candidate.id === tile.id);
-+					if (!current) { return; }
-+					await openWorkingAreaLayoutMenu(current, this.client.snapshot, this.client, accessor.get(IQuickInputService), this.notifications);
-+				});
++				const quickInput = this.instantiation.invokeFunction(accessor => accessor.get(IQuickInputService));
++				const current = this.client.snapshot?.layout?.tiles.find(candidate => candidate.id === tile.id);
++				if (!current) { return; }
++				await openWorkingAreaLayoutMenu(current, this.client.snapshot, this.client, quickInput, this.notifications);
 +			}
 +		});
 +	}
@@ -31823,78 +33359,3 @@ index 0000000..66e2b62
 +	console.error(err);
 +	app.exit(1);
 +});
-diff --git a/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts b/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
-index d2c1b6186f0..aed42f3906a 100644
---- a/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
-+++ b/src/vs/workbench/contrib/browserView/electron-browser/browserEditor.ts
-@@ -23,7 +23,7 @@ import { IStorageService } from '../../../../platform/storage/common/storage.js'
- import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
- import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
- import { getZoomFactor, onDidChangeZoomLevel } from '../../../../base/browser/browser.js';
--import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
-+import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
- import { Emitter, Event } from '../../../../base/common/event.js';
- import { ILayoutService } from '../../../../platform/layout/browser/layoutService.js';
- import { IAction } from '../../../../base/common/actions.js';
-@@ -441,6 +441,7 @@ export class BrowserEditor extends EditorPane {
- 
- 	private readonly _inputDisposables = this._register(new DisposableStore());
- 	private _currentPadding: { top: number; right: number; bottom: number; left: number } = { top: 0, right: 0, bottom: 0, left: 0 };
-+	private _needsResizeRelayout = false;
- 
- 	override get input(): BrowserEditorInput | undefined { return super.input as BrowserEditorInput | undefined; }
- 
-@@ -510,6 +511,20 @@ export class BrowserEditor extends EditorPane {
- 		this._browserContainerWrapper = $('.browser-container-wrapper');
- 		this._browserContainerWrapper.style.setProperty('--zoom-factor', String(getZoomFactor(this.window)));
- 		root.appendChild(this._browserContainerWrapper);
-+		if (typeof this.window.ResizeObserver === 'function') {
-+			const observer = new this.window.ResizeObserver(entries => {
-+				if (!this._needsResizeRelayout || !this._model) {
-+					return;
-+				}
-+				const rect = entries[0]?.contentRect;
-+				if (rect && rect.width > 0 && rect.height > 0) {
-+					this._needsResizeRelayout = false;
-+					this.layoutBrowserContainer();
-+				}
-+			});
-+			observer.observe(this._browserContainerWrapper);
-+			this._register(toDisposable(() => observer.disconnect()));
-+		}
- 
- 		// Create browser container (stub element for positioning)
- 		this._browserContainer = $('.browser-container');
-@@ -693,11 +708,15 @@ export class BrowserEditor extends EditorPane {
- 		this._currentPadding = padding;
- 
- 		const wrapperRect = this._browserContainerWrapper.getBoundingClientRect();
--		if ((wrapperRect.width === 0 || wrapperRect.height === 0) && retries > 0) {
--			// Wrapper not measured yet; retry on the next frame.
--			this.window.requestAnimationFrame(() => this.layoutBrowserContainer(retries - 1));
-+		if (wrapperRect.width === 0 || wrapperRect.height === 0) {
-+			this._needsResizeRelayout = true;
-+			if (retries > 0) {
-+				// Wrapper not measured yet; retry on the next frame.
-+				this.window.requestAnimationFrame(() => this.layoutBrowserContainer(retries - 1));
-+			}
- 			return;
- 		}
-+		this._needsResizeRelayout = false;
- 
- 		// Chain compute callbacks in priority order over the area available
- 		// after padding. layout.top/left are local to the available area; pane
-diff --git a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
-index 60454c9c20e..69cabf23bfe 100644
---- a/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
-+++ b/src/vs/workbench/contrib/webviewPanel/browser/webviewEditor.ts
-@@ -181,6 +181,9 @@ export class WebviewEditor extends EditorPane {
- 	}
- 
- 	private claimWebview(input: WebviewInput): void {
-+		if (input.isDisposed()) {
-+			return;
-+		}
- 		input.claim(this, this.window, this.scopedContextKeyService);
- 
- 		if (this._element) {
