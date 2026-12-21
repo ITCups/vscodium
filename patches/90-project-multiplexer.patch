@@ -11614,10 +11614,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts b/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts
 new file mode 100644
-index 00000000000..9c7ac5a5bc0
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts
-@@ -0,0 +1,181 @@
+@@ -0,0 +1,198 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -11764,6 +11764,23 @@ index 00000000000..9c7ac5a5bc0
 +		assert.deepStrictEqual(validateLayout(removed), []);
 +		assert.strictEqual(removeTile(createLayout(tile('last')), 'last'), undefined);
 +		assert.throws(() => removeTile(initial, 'unknown'), /Unknown tile/);
++	});
++
++	test('opening and closing a terminal tile beside projects keeps project bounds equal', () => {
++		const host = { x: 0, y: 0, width: 1200, height: 800 };
++		let layout = appendProject(createLayout(tile('p1')), tile('p2'));
++		layout = splitActiveTile(layout, tile('term', 'terminal'), 'right');
++		assert.deepStrictEqual(getTileBounds(layout, host).map(b => b.width), [400, 400, 400]);
++
++		layout = removeTile(layout, 'term', host)!;
++		assert.deepStrictEqual(getTileBounds(layout, host).map(b => `${b.id}:${b.width}`), ['p1:600', 'p2:600']);
++
++		let three = appendProject(appendProject(createLayout(tile('p1')), tile('p2')), tile('p3'));
++		three = setActiveTile(three, 'p2');
++		three = splitActiveTile(three, tile('term', 'terminal'), 'right');
++		assert.deepStrictEqual(getTileBounds(three, host).map(b => b.width), [300, 300, 300, 300]);
++		three = removeTile(three, 'term', host)!;
++		assert.deepStrictEqual(getTileBounds(three, host).map(b => `${b.id}:${b.width}`), ['p1:400', 'p2:400', 'p3:400']);
 +	});
 +
 +	test('validates and revives browser and titled editor surface tiles while rejecting unsafe URLs', () => {
@@ -16282,10 +16299,10 @@ index 00000000000..4315c8e7fab
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts
 new file mode 100644
-index 00000000000..f8a3248e362
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts
-@@ -0,0 +1,390 @@
+@@ -0,0 +1,404 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -16617,6 +16634,20 @@ index 00000000000..f8a3248e362
 +		assert.strictEqual(input.terminalInput, t1);
 +		assert.strictEqual(t1.isDisposed(), false);
 +		assert.strictEqual(t2.isDisposed(), false);
++	});
++
++	test('closing a split terminal pane resizes surviving terminal panes via Sizing.Auto', () => {
++		const input = store.add(workbenchInstantiationService(undefined, store).createInstance(ProjectAreaEditorInput));
++		const rect = { x: 0, y: 0, width: 1200, height: 600 };
++		const t1 = file('t1'); const t2 = file('t2'); const t3 = file('t3');
++		input.setTerminalInput(t1);
++		input.splitTerminalPane(input.terminalLayout!.activePaneId, 'right', t2);
++		const p2 = input.terminalLayout!.activePaneId;
++		input.splitTerminalPane(p2, 'right', t3);
++		assert.deepStrictEqual(computePaneBounds(input.terminalLayout!, rect).map(b => b.width), [400, 400, 400]);
++
++		assert.strictEqual(input.removeTerminal(t3), true);
++		assert.deepStrictEqual(computePaneBounds(input.terminalLayout!, rect).map(b => b.width), [600, 600]);
 +	});
 +
 +	test('classifies extension webview/browser/settings panels separately from file editors', () => {
@@ -22785,9 +22816,10 @@ new file mode 100644
 +});
 diff --git a/src/vs/platform/multiplexer/common/splitTreeLayout.ts b/src/vs/platform/multiplexer/common/splitTreeLayout.ts
 new file mode 100644
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/splitTreeLayout.ts
-@@ -0,0 +1,1484 @@
+@@ -0,0 +1,1607 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -22905,6 +22937,7 @@ new file mode 100644
 +
 +const DEFAULT_CONTAINER: LayoutRect = { x: 0, y: 0, width: 10000, height: 10000 };
 +const WEIGHT_SUM_TOLERANCE = 1e-9;
++const UNIFORM_WEIGHT_TOLERANCE = 1e-4;
 +const MIN_WEIGHT_FLOOR = 1e-4;
 +const SIMULATED_PANE_ID = '__split-tree-sim-pane__';
 +const SIMULATED_ITEM_ID = '__split-tree-sim-item__';
@@ -23031,6 +23064,21 @@ new file mode 100644
 +	const id = `${prefix}-${index}`;
 +	existing.add(id);
 +	return id;
++}
++
++function areChildrenUniform(children: readonly SplitBranchChild[]): boolean {
++	if (children.length <= 1) {
++		return true;
++	}
++	let total = 0;
++	for (const child of children) {
++		total += child.weight;
++	}
++	if (!Number.isFinite(total) || total <= 0) {
++		return false;
++	}
++	const expected = total / children.length;
++	return children.every(child => Math.abs(child.weight - expected) <= UNIFORM_WEIGHT_TOLERANCE * total);
 +}
 +
 +function normalizeWeights(children: readonly SplitBranchChild[]): SplitBranchChild[] {
@@ -23323,8 +23371,22 @@ new file mode 100644
 +		const directIndex = root.children.findIndex(child => child.node.kind === 'leaf' && child.node.id === targetPaneId);
 +		if (directIndex >= 0) {
 +			const targetChild = root.children[directIndex];
-+			const halfWeight = targetChild.weight / 2;
 +			const nextChildren = [...root.children];
++			// Sizing.Auto: preserve uniform distribution when siblings are evenly sized;
++			// otherwise split only the target pane in half without disturbing manual ratios.
++			if (areChildrenUniform(root.children)) {
++				const equalWeight = 1 / (root.children.length + 1);
++				const insertIndex = before ? directIndex : directIndex + 1;
++				nextChildren.splice(insertIndex, 0, { node: newLeaf, weight: equalWeight });
++				return {
++					node: {
++						...root,
++						children: nextChildren.map(child => ({ node: child.node, weight: equalWeight }))
++					},
++					inserted: true
++				};
++			}
++			const halfWeight = targetChild.weight / 2;
 +			const pair: SplitBranchChild[] = before
 +				? [{ node: newLeaf, weight: halfWeight }, { node: targetChild.node, weight: halfWeight }]
 +				: [{ node: targetChild.node, weight: halfWeight }, { node: newLeaf, weight: halfWeight }];
@@ -23512,10 +23574,16 @@ new file mode 100644
 +		return node.id === paneId ? undefined : node;
 +	}
 +	const nextChildren: SplitBranchChild[] = [];
-+	for (const child of node.children) {
++	let removedIndex = -1;
++	let removedWeight = 0;
++	for (let i = 0; i < node.children.length; i++) {
++		const child = node.children[i];
 +		const updated = removeLeafNode(child.node, paneId);
 +		if (updated) {
 +			nextChildren.push({ node: updated, weight: child.weight });
++		} else {
++			removedIndex = i;
++			removedWeight = child.weight;
 +		}
 +	}
 +	if (nextChildren.length === 0) {
@@ -23524,7 +23592,40 @@ new file mode 100644
 +	if (nextChildren.length === 1) {
 +		return nextChildren[0].node;
 +	}
-+	return { ...node, children: normalizeWeights(nextChildren) };
++	if (removedIndex < 0) {
++		return { ...node, children: normalizeWeights(nextChildren) };
++	}
++	// Sizing.Auto: if siblings (or remaining survivors) were evenly sized, re-distribute equally;
++	// otherwise hand the closed pane's space to its adjacent sibling(s) instead of scaling all panes proportionally.
++	if (areChildrenUniform(node.children) || areChildrenUniform(nextChildren)) {
++		const equalWeight = 1 / nextChildren.length;
++		return {
++			...node,
++			children: nextChildren.map(child => ({ node: child.node, weight: equalWeight }))
++		};
++	}
++	const adjusted = nextChildren.map(child => ({ ...child }));
++	if (removedIndex === 0) {
++		adjusted[0].weight += removedWeight;
++	} else if (removedIndex >= adjusted.length) {
++		adjusted[adjusted.length - 1].weight += removedWeight;
++	} else {
++		const left = adjusted[removedIndex - 1];
++		const right = adjusted[removedIndex];
++		const leftMatches = Math.abs(left.weight - removedWeight) <= UNIFORM_WEIGHT_TOLERANCE;
++		const rightMatches = Math.abs(right.weight - removedWeight) <= UNIFORM_WEIGHT_TOLERANCE;
++		if (leftMatches && !rightMatches) {
++			left.weight += removedWeight;
++		} else if (rightMatches && !leftMatches) {
++			right.weight += removedWeight;
++		} else if (Math.abs(left.weight - right.weight) <= UNIFORM_WEIGHT_TOLERANCE) {
++			left.weight += removedWeight / 2;
++			right.weight += removedWeight / 2;
++		} else {
++			left.weight += removedWeight;
++		}
++	}
++	return { ...node, children: normalizeWeights(adjusted) };
 +}
 +
 +function selectNearestSurvivingPane(tree: SplitTree, removedPaneId: string, containerRect: LayoutRect): string {
@@ -24009,6 +24110,40 @@ new file mode 100644
 +	return false;
 +}
 +
++function reorderWithinBranch(
++	node: SplitTreeNode,
++	branchId: string,
++	sourceIndex: number,
++	targetPaneId: string,
++	before: boolean
++): SplitTreeNode {
++	if (node.kind === 'leaf') {
++		return node;
++	}
++	if (node.id === branchId) {
++		const moving = node.children[sourceIndex];
++		const remaining = node.children.filter((_, i) => i !== sourceIndex);
++		const targetIndex = remaining.findIndex(child => child.node.kind === 'leaf' && child.node.id === targetPaneId);
++		if (targetIndex < 0) {
++			return node;
++		}
++		const insertAt = before ? targetIndex : targetIndex + 1;
++		const nextChildren = [...remaining];
++		nextChildren.splice(insertAt, 0, moving);
++		return { ...node, children: nextChildren };
++	}
++	let changed = false;
++	const children = node.children.map(child => {
++		const updated = reorderWithinBranch(child.node, branchId, sourceIndex, targetPaneId, before);
++		if (updated !== child.node) {
++			changed = true;
++			return { ...child, node: updated };
++		}
++		return child;
++	});
++	return changed ? { ...node, children } : node;
++}
++
 +export function applyDrop(tree: SplitTree, target: DropTarget, drag: DropContext, options?: ApplyDropOptions): SplitTree {
 +	assertValidTree(tree);
 +	const external = !!drag.external || !drag.sourcePaneId;
@@ -24078,6 +24213,26 @@ new file mode 100644
 +		}
 +		if (target.paneId === sourceLeaf.id) {
 +			return tree;
++		}
++		const sourceParent = findParentBranch(tree.root, sourceLeaf.id);
++		const targetParent = findParentBranch(tree.root, target.paneId);
++		if (
++			sourceParent
++			&& targetParent
++			&& targetParent.branch.children[targetParent.childIndex].node.kind === 'leaf'
++			&& sourceParent.branch.id === targetParent.branch.id
++			&& sourceParent.branch.orientation === directionToOrientation(target.direction)
++		) {
++			const reorderedRoot = reorderWithinBranch(
++				tree.root,
++				sourceParent.branch.id,
++				sourceParent.childIndex,
++				target.paneId,
++				isBeforeDirection(target.direction)
++			);
++			const next = normalizeSplitTree({ root: reorderedRoot, activePaneId: sourceLeaf.id });
++			assertValidTree(next);
++			return next;
 +		}
 +		const withoutSource = removePane(tree, sourceLeaf.id, options?.containerRect);
 +		if (!withoutSource) {
@@ -24274,9 +24429,10 @@ new file mode 100644
 +}
 diff --git a/src/vs/platform/multiplexer/test/common/splitTreeLayout.test.ts b/src/vs/platform/multiplexer/test/common/splitTreeLayout.test.ts
 new file mode 100644
+index 0000000..0000000
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/common/splitTreeLayout.test.ts
-@@ -0,0 +1,448 @@
+@@ -0,0 +1,588 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -24723,6 +24879,146 @@ new file mode 100644
 +		cyclicBranch.children.push({ weight: 0.5, node: { kind: 'leaf', id: 'a', items: ['1'], activeItemId: '1' } });
 +		cyclicBranch.children.push({ weight: 0.5, node: cyclicBranch });
 +		assert.ok(validateSplitTree({ root: cyclicBranch, activePaneId: 'a' } as unknown as SplitTree).some(e => /Cycle/.test(e)));
++	});
++
++	test('Sizing.Auto: uniform branches stay equal on same-axis split and close without ratcheting', () => {
++		const rect = { x: 0, y: 0, width: 1200, height: 800 };
++		let tree = appendToRoot(createSplitTree('P1', 'P1'), 'P2', 'P2');
++		for (let i = 0; i < 3; i++) {
++			tree = splitPane(tree, 'P2', 'right', `T${i}`, `T${i}`);
++			const splitWidths = computePaneBounds(tree, rect).map(b => b.width);
++			assert.deepStrictEqual(splitWidths, [400, 400, 400]);
++
++			tree = removePane(tree, `T${i}`, rect)!;
++			const closedWidths = computePaneBounds(tree, rect).map(b => b.width);
++			assert.deepStrictEqual(closedWidths, [600, 600]);
++		}
++
++		// 3 equal panes -> split middle -> 4 equal -> close -> 3 equal
++		let three = appendToRoot(appendToRoot(createSplitTree('A', 'A'), 'B', 'B'), 'C', 'C');
++		three = splitPane(three, 'B', 'right', 'Term', 'Term');
++		assert.deepStrictEqual(computePaneBounds(three, rect).map(b => b.width), [300, 300, 300, 300]);
++		three = removePane(three, 'Term', rect)!;
++		assert.deepStrictEqual(computePaneBounds(three, rect).map(b => b.width), [400, 400, 400]);
++	});
++
++	test('Sizing.Auto: non-uniform branches localize split and return space to adjacent sibling on close', () => {
++		// Manually resize [P1, P2] to 0.6 / 0.4
++		let tree = appendToRoot(createSplitTree('P1', 'P1'), 'P2', 'P2');
++		assert.strictEqual(tree.root.kind, 'branch');
++		tree = resizeBranchSash(tree, tree.root.id, 0, 0.1);
++
++		// Split P2 right -> only P2 splits (0.6 / 0.2 / 0.2), closing Term restores 0.6 / 0.4
++		const splitRight = splitPane(tree, 'P2', 'right', 'Term', 'Term');
++		assert.strictEqual(splitRight.root.kind, 'branch');
++		assert.ok(Math.abs(splitRight.root.children[0].weight - 0.6) < 1e-9);
++		assert.ok(Math.abs(splitRight.root.children[1].weight - 0.2) < 1e-9);
++		assert.ok(Math.abs(splitRight.root.children[2].weight - 0.2) < 1e-9);
++		const afterRightClose = removePane(splitRight, 'Term')!;
++		assert.strictEqual(afterRightClose.root.kind, 'branch');
++		assert.ok(Math.abs(afterRightClose.root.children[0].weight - 0.6) < 1e-9);
++		assert.ok(Math.abs(afterRightClose.root.children[1].weight - 0.4) < 1e-9);
++
++		// Split P2 left -> [P1: 0.6, Term: 0.2, P2: 0.2]; closing Term returns 0.2 to exact split partner P2
++		const splitLeft = splitPane(tree, 'P2', 'left', 'Term', 'Term');
++		const afterLeftClose = removePane(splitLeft, 'Term')!;
++		assert.strictEqual(afterLeftClose.root.kind, 'branch');
++		assert.ok(Math.abs(afterLeftClose.root.children[0].weight - 0.6) < 1e-9);
++		assert.ok(Math.abs(afterLeftClose.root.children[1].weight - 0.4) < 1e-9);
++
++		// Narrow right pane [0.4, 0.4, 0.2]: closing narrow pane equalizes equal survivors; closing either 0.4 preserves 0.2
++		const narrowRight = normalizeSplitTree({
++			activePaneId: 'A',
++			root: {
++				kind: 'branch',
++				id: 'b1',
++				orientation: 'horizontal',
++				children: [
++					{ weight: 0.4, node: { kind: 'leaf', id: 'A', items: ['A'], activeItemId: 'A' } },
++					{ weight: 0.4, node: { kind: 'leaf', id: 'B', items: ['B'], activeItemId: 'B' } },
++					{ weight: 0.2, node: { kind: 'leaf', id: 'T', items: ['T'], activeItemId: 'T' } }
++				]
++			}
++		});
++		const closeT = removePane(narrowRight, 'T')!;
++		assert.strictEqual(closeT.root.kind, 'branch');
++		assert.ok(Math.abs(closeT.root.children[0].weight - 0.5) < 1e-9);
++		assert.ok(Math.abs(closeT.root.children[1].weight - 0.5) < 1e-9);
++
++		const closeA = removePane(narrowRight, 'A')!;
++		assert.strictEqual(closeA.root.kind, 'branch');
++		assert.ok(Math.abs(closeA.root.children[0].weight - 0.8) < 1e-9);
++		assert.ok(Math.abs(closeA.root.children[1].weight - 0.2) < 1e-9);
++
++		const closeB = removePane(narrowRight, 'B')!;
++		assert.strictEqual(closeB.root.kind, 'branch');
++		assert.ok(Math.abs(closeB.root.children[0].weight - 0.8) < 1e-9);
++		assert.ok(Math.abs(closeB.root.children[1].weight - 0.2) < 1e-9);
++
++		// Symmetric neighbors in 4-pane branch [0.1, 0.2, 0.5, 0.2]: closing 0.5 splits equally between equal neighbors
++		const symmetricFlanks = normalizeSplitTree({
++			activePaneId: 'C',
++			root: {
++				kind: 'branch',
++				id: 'b2',
++				orientation: 'horizontal',
++				children: [
++					{ weight: 0.1, node: { kind: 'leaf', id: 'A', items: ['A'], activeItemId: 'A' } },
++					{ weight: 0.2, node: { kind: 'leaf', id: 'B', items: ['B'], activeItemId: 'B' } },
++					{ weight: 0.5, node: { kind: 'leaf', id: 'C', items: ['C'], activeItemId: 'C' } },
++					{ weight: 0.2, node: { kind: 'leaf', id: 'D', items: ['D'], activeItemId: 'D' } }
++				]
++			}
++		});
++		const afterSym = removePane(symmetricFlanks, 'C')!;
++		assert.strictEqual(afterSym.root.kind, 'branch');
++		assert.ok(Math.abs(afterSym.root.children[0].weight - 0.1) < 1e-9);
++		assert.ok(Math.abs(afterSym.root.children[1].weight - 0.45) < 1e-9);
++		assert.ok(Math.abs(afterSym.root.children[2].weight - 0.45) < 1e-9);
++	});
++
++	test('Sizing.Auto: same-branch drag reorder preserves weights and nested collapse closes cleanly', () => {
++		const rect = { x: 0, y: 0, width: 1200, height: 800 };
++
++		// Uniform same-branch reorder [P1, P2, P3] -> drag P1 to right edge of P3 -> [P2, P3, P1] equal thirds
++		let uniform = appendToRoot(appendToRoot(createSplitTree('P1', 'P1'), 'P2', 'P2'), 'P3', 'P3');
++		uniform = applyDrop(uniform, { kind: 'pane-edge', paneId: 'P3', direction: 'right' }, { sourcePaneId: 'P1', sourceItemId: 'P1' }, { containerRect: rect });
++		assert.deepStrictEqual(computePaneBounds(uniform, rect).map(b => `${b.paneId}:${b.width}`), ['P2:400', 'P3:400', 'P1:400']);
++		uniform = removePane(uniform, 'P1', rect)!;
++		assert.deepStrictEqual(computePaneBounds(uniform, rect).map(b => `${b.paneId}:${b.width}`), ['P2:600', 'P3:600']);
++
++		// Non-uniform same-branch reorder preserves exact pane weights
++		const weighted = normalizeSplitTree({
++			activePaneId: 'P1',
++			root: {
++				kind: 'branch',
++				id: 'b1',
++				orientation: 'horizontal',
++				children: [
++					{ weight: 0.2, node: { kind: 'leaf', id: 'P1', items: ['P1'], activeItemId: 'P1' } },
++					{ weight: 0.5, node: { kind: 'leaf', id: 'P2', items: ['P2'], activeItemId: 'P2' } },
++					{ weight: 0.3, node: { kind: 'leaf', id: 'P3', items: ['P3'], activeItemId: 'P3' } }
++				]
++			}
++		});
++		const reordered = applyDrop(weighted, { kind: 'pane-edge', paneId: 'P3', direction: 'right' }, { sourcePaneId: 'P1', sourceItemId: 'P1' }, { containerRect: rect });
++		assert.strictEqual(reordered.root.kind, 'branch');
++		assert.deepStrictEqual(reordered.root.children.map(c => c.node.id), ['P2', 'P3', 'P1']);
++		assert.ok(Math.abs(reordered.root.children[0].weight - 0.5) < 1e-9);
++		assert.ok(Math.abs(reordered.root.children[1].weight - 0.3) < 1e-9);
++		assert.ok(Math.abs(reordered.root.children[2].weight - 0.2) < 1e-9);
++
++		// Nested collapse: [A | (B / [C | D])] -> close B -> [A:0.5, C:0.25, D:0.25]; closing any of A/C/D yields 600/600
++		let nested = createSplitTree('A', 'A');
++		nested = splitPane(nested, 'A', 'right', 'B', 'B');
++		nested = splitPane(nested, 'B', 'down', 'C', 'C');
++		nested = splitPane(nested, 'C', 'right', 'D', 'D');
++		nested = removePane(nested, 'B', rect)!;
++		assert.deepStrictEqual(computePaneBounds(nested, rect).map(b => `${b.paneId}:${b.width}`), ['A:600', 'C:300', 'D:300']);
++		for (const victim of ['D', 'C', 'A']) {
++			const remaining = removePane(nested, victim, rect)!;
++			assert.deepStrictEqual(computePaneBounds(remaining, rect).map(b => b.width), [600, 600]);
++		}
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/browser/splitTreeOverlay.ts b/src/vs/platform/multiplexer/browser/splitTreeOverlay.ts

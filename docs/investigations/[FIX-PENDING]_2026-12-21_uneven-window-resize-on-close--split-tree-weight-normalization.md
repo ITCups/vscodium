@@ -1,15 +1,15 @@
 # Investigation: Uneven window resizing when closing a project or terminal window
 
 - **Started:** 2026-12-21 · **Last updated:** 2026-12-21
-- **Status:** open
+- **Status:** fix-pending
 - **Symptom:** When a project window (Working Area tile) or terminal window (Working Area terminal surface or Project Area nested Terminal split pane) is closed, surviving windows do not take space evenly — some windows take significantly more space than others.
 - **Affected targets:** Local VSCodium desktop build (`vscode/src/vs/platform/multiplexer/common/splitTreeLayout.ts`, shared by Working Area and Project Area `Terminal` tab).
-- **Invasiveness agreed:** read-only investigation.
-- **Changes made on live systems:** none.
+- **Invasiveness agreed:** reversible source and patch fix (VS Code `Sizing.Auto` policy).
+- **Changes made on live systems:** none (fix implemented in `vscode/` and synced to `patches/90-project-multiplexer.patch`; desktop bundle rebuild/publish pending).
 
 ## TL;DR
 
-Both Working Area project/surface tiles and Project Area nested Terminal panes share the pure split-tree layout engine in `vscode/src/vs/platform/multiplexer/common/splitTreeLayout.ts`. Closing a pane calls `removeLeafNode()` → `normalizeWeights()`, which redistributes the closed pane's weight **proportionally** to each surviving sibling's existing weight (`weight / remainingSum`) instead of returning space to the split partner or equalizing. Because `splitPane()`, `applyDrop()`, `dockLeafAtRootEdge()`, and `normalizeNode()` routinely produce unequal sibling weights within a flattened branch, larger windows absorb proportionally more of every closed window's space (e.g., splitting one half of a 50/50 pair and closing the split turns `600 / 600` into `800 / 400`, then `960 / 240` on repeat).
+Both Working Area project/surface tiles and Project Area nested Terminal panes share the pure split-tree layout engine in `vscode/src/vs/platform/multiplexer/common/splitTreeLayout.ts`. Closing a pane previously called `removeLeafNode()` → `normalizeWeights()`, which redistributed the closed pane's weight **proportionally** to each surviving sibling's existing weight (`weight / remainingSum`), while `splitPane()`, `applyDrop()`, `dockLeafAtRootEdge()`, and `normalizeNode()` created unequal sibling weights inside flattened branches. Fixed by implementing VS Code `Sizing.Auto` semantics in `splitTreeLayout.ts` (preserving uniform distribution on same-axis splits and same-branch drag reorders, re-equalizing on close when the branch or survivors were uniform, and otherwise returning freed space to the adjacent sibling / split partner) and syncing `patches/90-project-multiplexer.patch`.
 
 ## Pipeline / data flow
 
@@ -52,6 +52,28 @@ Note: Bounds propagation (`MultiplexerWindow.layout()`, `TileWorkbenchLayout.lay
 
 By contrast, upstream VS Code's `SplitView.removeView()` (`vscode/src/vs/base/browser/ui/splitview/splitview.ts:677-695`) uses `Sizing.Auto`: if siblings were evenly distributed it re-equalizes all survivors, and otherwise it hands the closed pane's space to an adjacent reference sibling instead of scaling unrelated panes proportionally.
 
+## Fix
+
+- `vscode/src/vs/platform/multiplexer/common/splitTreeLayout.ts` (synced into `patches/90-project-multiplexer.patch`):
+  - Added `areChildrenUniform()` (`UNIFORM_WEIGHT_TOLERANCE = 1e-4`) to detect evenly distributed branches.
+  - Updated `insertLeafRelativeToPane()` (`splitPane`): when splitting a pane along its parent branch's orientation and siblings are already uniform, distribute all `N + 1` children equally (`1 / (N + 1)`); otherwise halve only the target pane without disturbing manual sash ratios.
+  - Updated `removeLeafNode()` (`removePane` / `removeItemFromPane`): if the branch (or remaining survivors) were uniform, re-distribute equally (`1 / surviving`); otherwise hand the closed pane's freed weight directly to its adjacent sibling (matching an exact split-partner weight when unambiguous, splitting 50/50 between equal-weight flanks, or defaulting to the previous sibling `removedIndex - 1` / `0` when closing index 0) rather than scaling all unrelated panes proportionally.
+  - Added `reorderWithinBranch()` in `applyDrop()` (`pane-edge`): same-branch drag reordering moves the child in place and preserves exact weights instead of removing and re-splitting.
+- Regression tests added in `vscode/src/vs/platform/multiplexer/test/common/splitTreeLayout.test.ts`, `vscode/src/vs/platform/multiplexer/test/common/multiplexerLayout.test.ts`, and `vscode/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts`.
+- Verification:
+  - `tsc --noEmit --strict` on `splitTreeLayout.ts` + `splitTreeLayout.test.ts`: exit 0.
+  - `npm run gulp transpile-client-esbuild` in `vscode/`: exit 0.
+  - Node Mocha suite (`splitTreeLayout`, `multiplexerLayout`, `multiplexerLayoutReflow`, `workingAreaLaunch`, `multiplexerCli`): 36 passing (35 suite tests + 1 harness `Errors` check).
+  - Electron renderer suite (`workingAreaDocking`, `projectAreaEditorInput`, `projectAreaEditorSerializer`, `terminalUtilityEditor`): 38 passing.
+  - `python -m unittest discover -s scripts -v` (including Windows & Linux patch-layering checks): 19 passing.
+
+## Rollout
+
+| Target | Affected | Fix deployed | Verified | Date |
+|---|---|---|---|---|
+| `vscode/` source + `patches/90-project-multiplexer.patch` | yes | yes | yes (unit + renderer + patch-layering tests) | 2026-12-21 |
+| Local `VSCode-win32-x64` / Project Hub desktop release | yes | no | no | — |
+
 ## How to reproduce / check
 
 Run from repo root against the compiled `splitTreeLayout.js`:
@@ -60,13 +82,8 @@ Run from repo root against the compiled `splitTreeLayout.js`:
 node --input-type=module -e "import * as st from './vscode/out/vs/platform/multiplexer/common/splitTreeLayout.js'; const r={x:0,y:0,width:1200,height:800}; let t=st.appendToRoot(st.createSplitTree('P1','P1'),'P2','P2'); t=st.splitPane(t,'P2','right','Term','Term'); t=st.removePane(t,'Term',r); console.log(st.computePaneBounds(t,r).map(b=>b.paneId+':'+b.width));"
 ```
 
-Current buggy output: `[ 'P1:800', 'P2:400' ]`.
+Expected fixed output: `[ 'P1:600', 'P2:600' ]` (previously `[ 'P1:800', 'P2:400' ]`).
 
 ## Open questions / follow-ups
 
-Decide the desired resizing policy before implementing a fix (and syncing to `patches/90-project-multiplexer.patch`):
-1. **VS Code `Sizing.Auto`-style policy (recommended):**
-   - On `removeLeafNode`: if all children in the branch were equal (within epsilon) before removal, equalize survivors to `1 / (N - 1)`; otherwise, give the closed pane's weight to an adjacent sibling (e.g. `index - 1`, or `0` if closing index 0) rather than scaling all unrelated panes proportionally.
-   - On same-axis `splitPane` / `applyDrop` reordering: preserve uniform weights when splitting or reordering within an already-equal branch (or keep manual splits localized to the split pair so closing restores the exact pre-split sizes).
-2. **Always equalize branch on close:** simpler (every close resets the parent branch to `1 / remaining`), at the cost of resetting manual sash resizes in that branch.
-3. **Equal-share additive redistribution on close:** add `removedWeight / remaining` equally to each survivor (prevents larger panes from taking more space, though a split-and-close of `P2` in `[0.5, 0.25, 0.25]` still shifts `P1` from `0.5` to `0.625`).
+- Rebuild `VSCode-win32-x64` and publish to Project Hub (`python scripts/publish_hub_release.py --package-win32-zip --auto-bump-patch`) when ready to deploy and verify in the live desktop app, then promote this doc to `[RESOLVED]_`.
