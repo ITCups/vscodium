@@ -867,7 +867,7 @@ index 8d71ab0..c48cb16 100644
  	let testDir: string;
  	let backupHome: string;
 diff --git a/src/vs/platform/browserView/electron-main/browserView.ts b/src/vs/platform/browserView/electron-main/browserView.ts
-index 816bcf718aa..eaabe157438 100644
+index 816bcf718aa..3d95187892b 100644
 --- a/src/vs/platform/browserView/electron-main/browserView.ts
 +++ b/src/vs/platform/browserView/electron-main/browserView.ts
 @@ -19,6 +19,7 @@ import { BrowserSession } from './browserSession.js';
@@ -878,7 +878,15 @@ index 816bcf718aa..eaabe157438 100644
  import { SCAN_CODE_STR_TO_EVENT_KEY_CODE } from '../../../base/common/keyCodes.js';
  import { ITelemetryService } from '../../telemetry/common/telemetry.js';
  import { logBrowserOpen } from '../common/browserViewTelemetry.js';
-@@ -182,7 +183,7 @@ export class BrowserView extends Disposable {
+@@ -65,6 +66,7 @@ export class BrowserView extends Disposable {
+ 
+ 	private _wantsVisibility = false;
+ 	private _hasBeenLaidOut = false;
++	private _needsVisibilityWake = false;
+ 
+ 	private static readonly MAX_CONSOLE_LOG_ENTRIES = 1000;
+ 	private readonly _consoleLogs: string[] = [];
+@@ -182,7 +184,7 @@ export class BrowserView extends Disposable {
  		}));
  
  		this._view.setVisible(false);
@@ -887,7 +895,7 @@ index 816bcf718aa..eaabe157438 100644
  
  		this._view.webContents.setWindowOpenHandler((details) => {
  			if (this.presentation === BrowserViewPresentation.Unlisted) {
-@@ -459,6 +460,7 @@ export class BrowserView extends Disposable {
+@@ -459,6 +461,7 @@ export class BrowserView extends Disposable {
  
  		// Focus events
  		webContents.on('focus', () => {
@@ -895,12 +903,11 @@ index 816bcf718aa..eaabe157438 100644
  			this._onDidChangeFocus.fire({ focused: true });
  		});
  
-@@ -685,15 +687,23 @@ export class BrowserView extends Disposable {
+@@ -685,15 +688,22 @@ export class BrowserView extends Disposable {
  	 * Update the layout bounds of this view
  	 */
  	layout(bounds: IBrowserViewBounds): void {
 -		if (this._currentWindow?.win?.id !== bounds.windowId) {
-+		let reparented = false;
 +		if (this._currentWindow?.id !== bounds.windowId) {
  			const newWindow = this._windowById(bounds.windowId);
  			if (newWindow) {
@@ -909,7 +916,7 @@ index 816bcf718aa..eaabe157438 100644
  				this._currentWindow = newWindow;
 -				newWindow.win?.contentView.addChildView(this._view);
 +				newWindow.getContentView()?.addChildView(this._view);
-+				reparented = true;
++				this._needsVisibilityWake = true;
  			}
  		}
  
@@ -922,7 +929,7 @@ index 816bcf718aa..eaabe157438 100644
  		this._view.setBorderRadius(Math.round(bounds.cornerRadius * bounds.zoomFactor));
  
  		if (bounds.emulation) {
-@@ -703,13 +713,18 @@ export class BrowserView extends Disposable {
+@@ -703,13 +713,19 @@ export class BrowserView extends Disposable {
  		this._view.setBounds({
  			x: Math.round(bounds.x * bounds.zoomFactor),
  			y: Math.round(bounds.y * bounds.zoomFactor),
@@ -936,16 +943,17 @@ index 816bcf718aa..eaabe157438 100644
 -		if (this._wantsVisibility && !this._view.getVisible()) {
 -			this._view.setVisible(true);
 +		if (this._wantsVisibility) {
-+			if (reparented && this._view.getVisible()) {
++			if (this._needsVisibilityWake && this._view.getVisible()) {
 +				this._view.setVisible(false);
 +			}
 +			if (!this._view.getVisible()) {
 +				this._view.setVisible(true);
 +			}
++			this._needsVisibilityWake = false;
  		}
  	}
  
-@@ -729,7 +744,7 @@ export class BrowserView extends Disposable {
+@@ -729,11 +745,12 @@ export class BrowserView extends Disposable {
  
  		// If the view is focused, pass focus back to the window when hiding
  		if (!visible && this._view.webContents.isFocused()) {
@@ -954,7 +962,12 @@ index 816bcf718aa..eaabe157438 100644
  		}
  
  		if (this._hasBeenLaidOut || !visible) {
-@@ -955,14 +970,31 @@ export class BrowserView extends Disposable {
+ 			this._view.setVisible(visible);
++			this._needsVisibilityWake = false;
+ 		}
+ 
+ 		this._wantsVisibility = visible;
+@@ -955,14 +972,31 @@ export class BrowserView extends Disposable {
  		}
  	}
  
@@ -987,7 +1000,7 @@ index 816bcf718aa..eaabe157438 100644
  		this._view.webContents.focus();
  	}
  
-@@ -1048,7 +1080,25 @@ export class BrowserView extends Disposable {
+@@ -1048,7 +1082,25 @@ export class BrowserView extends Disposable {
  	 * This can be an auxiliary window, depending on where the view is currently hosted.
  	 */
  	getElectronWindow(): Electron.BrowserWindow | undefined {
@@ -1014,7 +1027,7 @@ index 816bcf718aa..eaabe157438 100644
  	}
  
  	/**
-@@ -1070,9 +1120,9 @@ export class BrowserView extends Disposable {
+@@ -1070,9 +1122,9 @@ export class BrowserView extends Disposable {
  		this.debugger.dispose();
  
  		// Remove from parent window (guard against already-destroyed window)
@@ -12293,10 +12306,10 @@ index 0000000..f03bab2
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
 new file mode 100644
-index 00000000000..a28b0037fd5
+index 00000000000..ab42d936a7d
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,541 @@
+@@ -0,0 +1,587 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12312,6 +12325,7 @@ index 00000000000..a28b0037fd5
 +import type { ICodeWindow, ILoadEvent } from '../../../window/electron-main/window.js';
 +import type { TilePresentation } from '../../common/multiplexer.js';
 +import { MultiplexerWindow, type ITransitionCover } from '../../electron-main/multiplexerWindow.js';
++import { BrowserView } from '../../../browserView/electron-main/browserView.js';
 +import type { TileWorkbenchView } from '../../electron-main/tileWorkbenchView.js';
 +
 +suite('Multiplexer workbench overlays', () => {
@@ -12836,6 +12850,51 @@ index 00000000000..a28b0037fd5
 +		// Redundant setViewVisible(true) does not re-toggle children
 +		setViewVisible(parentView, true);
 +		assert.deepStrictEqual(visibleChildCalls, [false, true]);
++	});
++
++	test('BrowserView.layout preserves pending visibility wake across a 0x0 reparent layout until positive bounds arrive', () => {
++		const removedFrom: string[] = [];
++		const addedTo: string[] = [];
++		const boundsHistory: Rectangle[] = [];
++		const visibilityHistory: boolean[] = [];
++		let visible = true;
++
++		const ownerWindow = { id: 1, getContentView: () => ({ removeChildView: () => { removedFrom.push('owner'); }, addChildView: () => { addedTo.push('owner'); } }) };
++		const surfaceWindow = { id: 2, getContentView: () => ({ removeChildView: () => { removedFrom.push('surface'); }, addChildView: () => { addedTo.push('surface'); } }) };
++		const fakeView = {
++			setBorderRadius: () => { },
++			setBounds: (b: Rectangle) => { boundsHistory.push(b); },
++			getVisible: () => visible,
++			setVisible: (v: boolean) => { visible = v; visibilityHistory.push(v); }
++		};
++		const fakeBrowserView = {
++			_ownerWindow: ownerWindow,
++			_currentWindow: undefined as typeof ownerWindow | undefined,
++			_view: fakeView,
++			_wantsVisibility: true,
++			_hasBeenLaidOut: false,
++			_needsVisibilityWake: false,
++			_windowById: (id: number | undefined) => id === 2 ? surfaceWindow : ownerWindow,
++			emulator: { applyScreenEmulation: () => { } }
++		};
++
++		// First layout reparents into surfaceWindow while bounds are still 0x0
++		BrowserView.prototype.layout.call(fakeBrowserView, { windowId: 2, x: 0, y: 0, width: 0, height: 0, zoomFactor: 1, cornerRadius: 0 });
++		assert.deepStrictEqual(removedFrom, ['owner']);
++		assert.deepStrictEqual(addedTo, ['surface']);
++		assert.deepStrictEqual(boundsHistory, []);
++		assert.deepStrictEqual(visibilityHistory, []);
++		assert.strictEqual(fakeBrowserView._needsVisibilityWake, true);
++
++		// Subsequent positive-sized layout on the same windowId still performs off->on visibility wake
++		BrowserView.prototype.layout.call(fakeBrowserView, { windowId: 2, x: 10, y: 30, width: 500, height: 400, zoomFactor: 1, cornerRadius: 0 });
++		assert.deepStrictEqual(boundsHistory, [{ x: 10, y: 30, width: 500, height: 400 }]);
++		assert.deepStrictEqual(visibilityHistory, [false, true]);
++		assert.strictEqual(fakeBrowserView._needsVisibilityWake, false);
++
++		// Further layouts on the same windowId do not redundantly toggle visibility
++		BrowserView.prototype.layout.call(fakeBrowserView, { windowId: 2, x: 10, y: 30, width: 600, height: 400, zoomFactor: 1, cornerRadius: 0 });
++		assert.deepStrictEqual(visibilityHistory, [false, true]);
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
@@ -28191,10 +28250,10 @@ index 0000000..dbc4cfc
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
 new file mode 100644
-index 00000000000..cccb1e24cbe
+index 00000000000..c9a7431d924
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,312 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -28209,7 +28268,7 @@ index 00000000000..cccb1e24cbe
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { BrowserEditorInput } from '../../../contrib/browserView/common/browserEditorInput.js';
 +import { isAtlasBootstrapUrl } from '../../../contrib/browserView/electron-browser/features/browserTabManagementFeatures.js';
-+import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, sanitizePersistedBrowserUrl } from '../workingAreaSurfaces.js';
++import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, sanitizePersistedBrowserUrl, WorkingAreaSurfaces } from '../workingAreaSurfaces.js';
 +import { ICommandService } from '../../../../platform/commands/common/commands.js';
 +import { IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
 +import { BrowserViewCommandId } from '../../../../platform/browserView/common/browserView.js';
@@ -28464,6 +28523,47 @@ index 00000000000..cccb1e24cbe
 +		assert.ok(preview instanceof mainWindow.HTMLElement, 'preview overlay should be created in mainWindow context');
 +		const sash = chrome.querySelector('.multiplexer-sash');
 +		assert.ok(sash instanceof mainWindow.HTMLElement, 'split sash should be created in mainWindow context');
++	});
++
++	test('nestResource uses moveEditor directly for non-area editors and rejects disposed inputs', async () => {
++		const resource = URI.from({ scheme: 'webview-panel', path: 'webview-panel/project-hub-start' });
++		const input = store.add(new FakeEditorInput('workbench.editors.webviewInput', resource, 'Project Hub'));
++		const calls: string[] = [];
++		const targetEditors: EditorInput[] = [];
++		const target = {
++			id: 2,
++			editors: targetEditors,
++			contains: (candidate: EditorInput) => targetEditors.includes(candidate),
++			openEditor: async () => { calls.push('target.openEditor'); return undefined; }
++		};
++		const source = {
++			id: 1,
++			editors: [input],
++			activeEditorPane: undefined,
++			moveEditor: (candidate: EditorInput, dest: unknown) => {
++				calls.push('source.moveEditor');
++				assert.strictEqual(candidate, input);
++				assert.strictEqual(dest, target);
++				targetEditors.push(candidate);
++				return true;
++			}
++		};
++		const fakeSurfaces = {
++			groups: { groups: [source, target], mainPart: { activeGroup: target } },
++			editors: { openEditor: async () => { calls.push('editors.openEditor'); return undefined; } }
++		};
++
++		await WorkingAreaSurfaces.prototype.nestResource.call(fakeSurfaces, resource, target as never);
++		assert.deepStrictEqual(calls, ['source.moveEditor']);
++
++		// Disposed editor fails cleanly before attempting transfer
++		input.dispose();
++		calls.length = 0;
++		await assert.rejects(
++			() => WorkingAreaSurfaces.prototype.nestResource.call(fakeSurfaces, resource, target as never),
++			/closed before it could be moved/i
++		);
++		assert.deepStrictEqual(calls, []);
 +	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts b/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts
@@ -29676,10 +29776,10 @@ index 0000000..d54604f
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
 new file mode 100644
-index 00000000000..4d2e8036267
+index 00000000000..6f8b8a57b80
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
-@@ -0,0 +1,730 @@
+@@ -0,0 +1,735 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -30194,13 +30294,18 @@ index 00000000000..4d2e8036267
 +				const area = editor instanceof ProjectAreaEditorInput ? editor : undefined;
 +				const input = (area ? area.editors : [editor]).find(input => input.resource?.toString() === resource.toString());
 +				if (!input) { continue; }
++				if (input.isDisposed()) { throw new Error('The moved editor was closed before it could be moved'); }
 +				if (source === target) { await target.openEditor(input, { pinned: true }); return; }
-+				const pane = source.activeEditorPane;
-+				const viewState = pane instanceof ProjectAreaEditor ? pane.getChildViewState(input) : pane?.getViewState();
-+				await target.openEditor(input, { pinned: true, viewState });
-+				if (!target.contains(input, { strictEquals: true }) && !target.editors.some(editor => editor instanceof ProjectAreaEditorInput && editor.editors.includes(input))) { throw new Error('The nested destination did not accept the live editor'); }
-+				if (area) { area.releaseMovedChild(input, target.id); }
-+				else if (!source.moveEditor(input, target, { pinned: true, viewState })) { throw new Error('The source editor could not complete its nested transfer'); }
++				if (area) {
++					const pane = source.activeEditorPane;
++					const viewState = pane instanceof ProjectAreaEditor ? pane.getChildViewState(input) : pane?.getViewState();
++					await target.openEditor(input, { pinned: true, viewState });
++					if (!target.contains(input, { strictEquals: true }) && !target.editors.some(editor => editor instanceof ProjectAreaEditorInput && editor.editors.includes(input))) { throw new Error('The nested destination did not accept the live editor'); }
++					area.releaseMovedChild(input, target.id);
++				} else {
++					if (!source.moveEditor(input, target, { pinned: true })) { throw new Error('The source editor could not complete its nested transfer'); }
++					if (!target.contains(input, { strictEquals: true }) && !target.editors.some(editor => editor instanceof ProjectAreaEditorInput && editor.editors.includes(input))) { throw new Error('The nested destination did not accept the live editor'); }
++				}
 +				return;
 +			}
 +		}
