@@ -5331,10 +5331,10 @@ index 0000000..cff1be4
 +}
 diff --git a/src/vs/platform/multiplexer/common/terminalAttention.ts b/src/vs/platform/multiplexer/common/terminalAttention.ts
 new file mode 100644
-index 0000000..74c9744
+index 0000000..82864a5
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/terminalAttention.ts
-@@ -0,0 +1,505 @@
+@@ -0,0 +1,523 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -5384,6 +5384,7 @@ index 0000000..74c9744
 +	readonly slug: string;
 +	readonly terminal_id: string;
 +	readonly updated_at: number;
++	readonly is_subagent?: boolean;
 +}
 +
 +export interface AttentionSnapshotPayload {
@@ -5518,7 +5519,7 @@ index 0000000..74c9744
 +		case 'limit': return '⊘';
 +		case 'done': return '✓';
 +		case 'stall': return '⏳';
-+		case 'waiting_bg': return '◷';
++		case 'waiting_bg': return '◌';
 +		case 'aborted': return '■';
 +		case 'ended': return '⏹';
 +		default: return '';
@@ -5757,14 +5758,30 @@ index 0000000..74c9744
 +): SessionAttentionItem | undefined {
 +	let item: SessionAttentionItem | undefined;
 +	if (boundSessionId) {
-+		item = sessions[boundSessionId];
++		const candidate = sessions[boundSessionId];
++		if (candidate && !candidate.is_subagent) {
++			item = candidate;
++		}
 +	}
 +	if (!item && terminalId) {
 +		const targetTid = terminalId.toLowerCase();
 +		for (const candidate of Object.values(sessions)) {
++			if (candidate.is_subagent) {
++				continue;
++			}
 +			if (candidate.terminal_id && candidate.terminal_id.toLowerCase() === targetTid) {
-+				if (!item || candidate.updated_at > item.updated_at) {
++				if (!item) {
 +					item = candidate;
++				} else {
++					const itemEnded = item.raw_state === 'ended' || item.detail_state === 'ended';
++					const candEnded = candidate.raw_state === 'ended' || candidate.detail_state === 'ended';
++					if (itemEnded !== candEnded) {
++						if (!candEnded) { item = candidate; }
++					} else if (candidate.updated_at > item.updated_at) {
++						item = candidate;
++					} else if (candidate.updated_at === item.updated_at && detailPriority(candidate.detail_state) > detailPriority(item.detail_state)) {
++						item = candidate;
++					}
 +				}
 +			}
 +		}
@@ -5838,6 +5855,7 @@ index 0000000..74c9744
 +		slug: cleanText(obj['slug'], 128),
 +		terminal_id: parseUuid(obj['terminal_id']) ?? '',
 +		updated_at: cleanInt(obj['updated_at']),
++		...(obj['is_subagent'] === true ? { is_subagent: true } : {}),
 +	};
 +}
 diff --git a/src/vs/platform/multiplexer/common/workingAreaLaunch.ts b/src/vs/platform/multiplexer/common/workingAreaLaunch.ts
@@ -12113,10 +12131,10 @@ index 0000000..34b594c
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/terminalAttention.test.ts b/src/vs/platform/multiplexer/test/common/terminalAttention.test.ts
 new file mode 100644
-index 0000000..3961e71
+index 0000000..d1e8f9d
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/common/terminalAttention.test.ts
-@@ -0,0 +1,171 @@
+@@ -0,0 +1,227 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -12124,11 +12142,13 @@ index 0000000..3961e71
 +
 +import assert from 'assert';
 +import {
++	detailGlyph,
 +	detailToFamily,
 +	highestAttention,
 +	highestDetailState,
 +	parseAgentOscPayload,
 +	resolveTerminalAttention,
++	sanitizeSessionAttentionItem,
 +	selectBestBinding,
 +	summarizeTileAttention,
 +	type SessionAttentionItem,
@@ -12286,6 +12306,60 @@ index 0000000..3961e71
 +		const exited = resolveTerminalAttention(tid1, sid1, {}, undefined, { sessionId: sid1, agent: 'omp' });
 +		assert.strictEqual(exited?.detail_state, 'ended');
 +		assert.strictEqual(exited?.agent, 'omp');
++	});
++
++	test('waiting_bg uses font-safe dotted-circle glyph and resolveTerminalAttention rejects subagent hijack & prefers live over ended', () => {
++		assert.strictEqual(detailGlyph('waiting_bg'), '◌');
++		assert.notStrictEqual(detailGlyph('waiting_bg'), '◷');
++
++		const parentWaiting = makeSession({
++			session_id: sid1,
++			detail_state: 'waiting_bg',
++			attention: 'work',
++			raw_state: 'background',
++			stop_outcome: '',
++			wait_summary: '1 cmd',
++			terminal_id: tid1,
++			updated_at: 1500,
++			attention_since: 1500,
++		});
++		const subIdle = sanitizeSessionAttentionItem({
++			...makeSession({
++				session_id: sid2,
++				detail_state: 'idle',
++				attention: 'idle',
++				raw_state: 'idle',
++				stop_outcome: 'completed',
++				attended_at: 1600,
++				terminal_id: tid1,
++				updated_at: 1600,
++			}),
++			is_subagent: true,
++		})!;
++		assert.strictEqual(subIdle.is_subagent, true);
++
++		// Even if terminal was previously bound to subagent sid2 or subagent has higher updated_at, parent waiting_bg wins
++		const resolvedFromHijack = resolveTerminalAttention(tid1, sid2, { [sid1]: parentWaiting, [sid2]: subIdle }, undefined);
++		assert.strictEqual(resolvedFromHijack?.session_id, sid1);
++		assert.strictEqual(resolvedFromHijack?.detail_state, 'waiting_bg');
++		assert.strictEqual(resolvedFromHijack?.wait_summary, '1 cmd');
++
++		const resolvedFallback = resolveTerminalAttention(tid1, undefined, { [sid1]: parentWaiting, [sid2]: subIdle }, undefined);
++		assert.strictEqual(resolvedFallback?.session_id, sid1);
++
++		// Live session wins over an ended historical session sharing terminal_id even if ended row had a later sweep timestamp
++		const oldEnded = makeSession({
++			session_id: sid3,
++			detail_state: 'ended',
++			attention: 'idle',
++			raw_state: 'ended',
++			stop_outcome: '',
++			terminal_id: tid1,
++			updated_at: 1700,
++		});
++		const liveOverEnded = resolveTerminalAttention(tid1, undefined, { [sid1]: parentWaiting, [sid3]: oldEnded }, undefined);
++		assert.strictEqual(liveOverEnded?.session_id, sid1);
++		assert.strictEqual(liveOverEnded?.detail_state, 'waiting_bg');
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/common/tileBackupRecovery.test.ts b/src/vs/platform/multiplexer/test/common/tileBackupRecovery.test.ts
@@ -19128,10 +19202,10 @@ index b14fcb7..faa0452 100644
  			}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
 new file mode 100644
-index 0000000..c182688
+index 0000000..f6e5248
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,527 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19462,7 +19536,32 @@ index 0000000..c182688
 +.project-area-terminal-status-icon.fail { background: #f85149; color: #fff; }
 +.project-area-terminal-status-icon.limit { background: #fb7185; color: #20060a; }
 +.project-area-terminal-status-icon.stall { background: #d29922; color: #1c1404; }
-+.project-area-terminal-status-icon.waiting_bg { background: #a78bfa; color: #160c2e; }
++.project-area-terminal-status-icon.waiting_bg {
++	position: relative;
++	background: #a78bfa;
++	color: transparent;
++	font-size: 0;
++	forced-color-adjust: none;
++}
++.project-area-terminal-status-icon.waiting_bg::before,
++.project-area-terminal-status-icon.waiting_bg::after {
++	content: '';
++	position: absolute;
++	background: #160c2e;
++	border-radius: 1px;
++}
++.project-area-terminal-status-icon.waiting_bg::before {
++	left: 6.2px;
++	top: 2.8px;
++	width: 1.6px;
++	height: 4.8px;
++}
++.project-area-terminal-status-icon.waiting_bg::after {
++	left: 6.2px;
++	top: 6px;
++	width: 4px;
++	height: 1.6px;
++}
 +.project-area-terminal-status-icon.work {
 +	box-sizing: border-box;
 +	border: 2px solid rgba(88, 166, 255, 0.28);
@@ -19598,6 +19697,41 @@ index 0000000..c182688
 +.monaco-workbench.hc-black .project-area-terminal-tab[data-attention-state],
 +.monaco-workbench.hc-light .project-area-terminal-tab[data-attention-state] {
 +	background: var(--vscode-tab-inactiveBackground, transparent);
++}
++
++.monaco-workbench.vs .project-area-utility-attn-badge.input.pulse-silenced,
++.monaco-workbench.hc-light .project-area-utility-attn-badge.input.pulse-silenced {
++	background: rgba(255, 159, 28, 0.18);
++	color: #78450a;
++	border-color: rgba(180, 105, 14, 0.65);
++}
++.monaco-workbench.vs .project-area-utility-attn-badge.waiting,
++.monaco-workbench.hc-light .project-area-utility-attn-badge.waiting {
++	background: rgba(139, 92, 246, 0.18);
++	color: #4c1d95;
++}
++.monaco-workbench.vs .project-area-utility-attn-badge.work,
++.monaco-workbench.hc-light .project-area-utility-attn-badge.work {
++	background: rgba(37, 99, 235, 0.16);
++	color: #1e3a8a;
++}
++.monaco-workbench.vs .project-area-terminal-status-icon.ended,
++.monaco-workbench.hc-light .project-area-terminal-status-icon.ended {
++	background: rgba(91, 98, 112, 0.2);
++	color: #2d333f;
++	border-color: #676f7e;
++}
++
++@media (prefers-reduced-motion: reduce) {
++	.project-area-terminal-status-icon.input,
++	.project-area-terminal-status-icon.approval,
++	.project-area-terminal-status-icon.question,
++	.project-area-terminal-status-icon.review,
++	.project-area-terminal-status-icon.work,
++	.project-area-terminal-status-icon.starting,
++	.project-area-terminal-pane[data-pane-attention="input"]:not(.pulse-silenced):not(.focused-calm) {
++		animation: none;
++	}
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts b/src/vs/workbench/contrib/projectArea/browser/panelUtilityEditors.ts
 new file mode 100644
@@ -23627,10 +23761,10 @@ index 0000000..cd64415
 +	});
 +});
 diff --git a/src/vs/workbench/contrib/terminal/browser/media/terminal.css b/src/vs/workbench/contrib/terminal/browser/media/terminal.css
-index 2b5edff..5602984 100644
+index 2b5edff..164ee66 100644
 --- a/src/vs/workbench/contrib/terminal/browser/media/terminal.css
 +++ b/src/vs/workbench/contrib/terminal/browser/media/terminal.css
-@@ -633,3 +633,98 @@
+@@ -633,3 +633,136 @@
  .monaco-workbench .xterm.terminal.hide {
  	visibility: hidden;
  }
@@ -23669,7 +23803,33 @@ index 2b5edff..5602984 100644
 +.monaco-workbench .terminal-tab-attention-icon.limit { display: inline-flex; background: #fb7185; color: #20060a; }
 +.monaco-workbench .terminal-tab-attention-icon.done { display: inline-flex; background: #2dd487; color: #062114; }
 +.monaco-workbench .terminal-tab-attention-icon.stall { display: inline-flex; background: #d29922; color: #1c1404; }
-+.monaco-workbench .terminal-tab-attention-icon.waiting_bg { display: inline-flex; background: #a78bfa; color: #160c2e; }
++.monaco-workbench .terminal-tab-attention-icon.waiting_bg {
++	display: inline-flex;
++	position: relative;
++	background: #a78bfa;
++	color: transparent;
++	font-size: 0;
++	forced-color-adjust: none;
++}
++.monaco-workbench .terminal-tab-attention-icon.waiting_bg::before,
++.monaco-workbench .terminal-tab-attention-icon.waiting_bg::after {
++	content: '';
++	position: absolute;
++	background: #160c2e;
++	border-radius: 1px;
++}
++.monaco-workbench .terminal-tab-attention-icon.waiting_bg::before {
++	left: 6.2px;
++	top: 2.8px;
++	width: 1.6px;
++	height: 4.8px;
++}
++.monaco-workbench .terminal-tab-attention-icon.waiting_bg::after {
++	left: 6.2px;
++	top: 6px;
++	width: 4px;
++	height: 1.6px;
++}
 +.monaco-workbench .terminal-tab-attention-icon.aborted { display: inline-flex; background: #c08457; color: #18100a; }
 +.monaco-workbench .terminal-tab-attention-icon.ended { display: inline-flex; background: rgba(91, 98, 112, 0.42); color: #a0a8b8; border: 1px solid #676f7e; box-sizing: border-box; }
 +.monaco-workbench .terminal-tab-attention-icon.work {
@@ -23728,6 +23888,18 @@ index 2b5edff..5602984 100644
 +.monaco-workbench.hc-black .terminal-tabs-entry[data-attention-state],
 +.monaco-workbench.hc-light .terminal-tabs-entry[data-attention-state] {
 +	background: transparent;
++}
++.monaco-workbench.vs .terminal-tab-attention-icon.ended,
++.monaco-workbench.hc-light .terminal-tab-attention-icon.ended {
++	background: rgba(91, 98, 112, 0.2);
++	color: #2d333f;
++	border-color: #676f7e;
++}
++@media (prefers-reduced-motion: reduce) {
++	.monaco-workbench .terminal-tab-attention-icon.work,
++	.monaco-workbench .terminal-tab-attention-icon.starting {
++		animation: none;
++	}
 +}
 diff --git a/src/vs/workbench/contrib/terminal/browser/remotePty.ts b/src/vs/workbench/contrib/terminal/browser/remotePty.ts
 index 68d16e8..afed465 100644
@@ -24205,10 +24377,10 @@ index 00000000000..ff84aa694ad
 +}
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
 new file mode 100644
-index 0000000..a303e30
+index 0000000..60556ac
 --- /dev/null
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
-@@ -0,0 +1,755 @@
+@@ -0,0 +1,764 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -24647,7 +24819,7 @@ index 0000000..a303e30
 +		const localAck = provisionalSid ? this.localAckBySession.get(provisionalSid) : undefined;
 +		let item = resolveTerminalAttention(tid, provisionalSid, this.sessions, localAck, exitedFallback);
 +		if (!item) { return undefined; }
-+		if (!provisionalSid) {
++		if (item.session_id !== provisionalSid) {
 +			const sidAck = this.localAckBySession.get(item.session_id);
 +			if (sidAck !== undefined) {
 +				item = resolveTerminalAttention(tid, item.session_id, this.sessions, sidAck, exitedFallback);
@@ -24736,15 +24908,24 @@ index 0000000..a303e30
 +			const tid = instance.vscodiumTerminalId;
 +			if (!tid) { continue; }
 +			const binding = this.getEffectiveBinding(instance);
-+			const fallbackItem = !binding ? resolveTerminalAttention(tid, undefined, this.sessions, undefined) : undefined;
-+			const sessionId = binding?.sessionId ?? fallbackItem?.session_id;
-+			if (!sessionId) { continue; }
 +			const attn = this.getTerminalAttention(instance);
++			const boundLive = Boolean(
++				binding?.sessionId
++				&& (binding.exited || (this.sessions[binding.sessionId] && !this.sessions[binding.sessionId].is_subagent))
++			);
++			const fallbackItem = !boundLive ? resolveTerminalAttention(tid, undefined, this.sessions, undefined) : undefined;
++			const sessionId = boundLive
++				? binding!.sessionId
++				: (attn?.sessionId ?? fallbackItem?.session_id ?? binding?.sessionId);
++			if (!sessionId) { continue; }
++			const effectiveAgent = boundLive
++				? binding!.agent
++				: (attn?.agent && attn.agent !== 'unknown' ? attn.agent : (fallbackItem?.agent ?? binding?.agent ?? 'unknown'));
 +			const { surface, tileId } = this.resolveSurfaceForInstance(instance);
 +			reports.push({
 +				terminalId: tid,
 +				sessionId,
-+				agent: binding?.agent ?? fallbackItem?.agent ?? 'unknown',
++				agent: effectiveAgent,
 +				writable: binding?.writable ?? true,
 +				focused: this.windowFocused && this.focusedInstanceId === instance.instanceId,
 +				inputSilenced: attn?.pulseSilenced === true,
@@ -24865,7 +25046,7 @@ index 0000000..a303e30
 +		if (dc.limit > 0) { parts.push(`⊘ ${dc.limit} limit`); }
 +		if (dc.done > 0) { parts.push(`✓ ${dc.done} done`); }
 +		if (dc.stall > 0) { parts.push(`⏳ ${dc.stall} stall`); }
-+		if (dc.waiting_bg > 0) { parts.push(`◷ ${dc.waiting_bg} waiting`); }
++		if (dc.waiting_bg > 0) { parts.push(`$(watch) ${dc.waiting_bg} waiting`); }
 +		if (!parts.length && (dc.work + dc.starting) > 0) { parts.push(`$(sync~spin) ${dc.work + dc.starting} working`); }
 +		if (!parts.length) {
 +			this.statusEntry.clear();
@@ -26226,10 +26407,10 @@ index 00000000000..21577e45c8b
 +});
 diff --git a/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts b/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts
 new file mode 100644
-index 0000000..3b97772
+index 0000000..643b11b
 --- /dev/null
 +++ b/src/vs/workbench/contrib/terminal/test/browser/terminalAttentionService.test.ts
-@@ -0,0 +1,322 @@
+@@ -0,0 +1,383 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -26549,6 +26730,67 @@ index 0000000..3b97772
 +		fake.setBinding({ sessionId: sid, agent: 'agy', writable: true, exited: true });
 +		h.pushSnapshot({ connected: true, sessions: {} });
 +		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'ended');
++		fake.blur();
++	});
++
++	test('self-heals from stale/removed subagent OSC binding to parent terminal_id session for attention, upstream bindings, and local ack', async () => {
++		const tid = '562ac92d-fc10-4191-8616-ec63caf30e70';
++		const mainSid = '35f57bef-a0b3-4f5c-97b1-44e26b81432a';
++		const subSid = 'fb71d148-9a61-47b1-912f-a2939ebb8a84';
++		const fake = createFakeInstance(4, tid);
++		const h = createService([fake.instance]);
++
++		// Simulate terminal previously hijacked by subSid (subSid excluded by server, mainSid present with terminal_id=tid & waiting_bg)
++		fake.setBinding({ sessionId: subSid, agent: 'agy', writable: true });
++		h.pushSnapshot({
++			connected: true,
++			sessions: {
++				[mainSid]: makeSession({
++					session_id: mainSid,
++					terminal_id: tid,
++					detail_state: 'waiting_bg',
++					attention: 'work',
++					raw_state: 'background',
++					stop_outcome: '',
++					wait_summary: '1 cmd',
++					unread: 0,
++					attention_since: 900,
++					updated_at: 900,
++				}),
++			},
++		});
++
++		const attn = h.service.getTerminalAttention(fake.instance);
++		assert.strictEqual(attn?.sessionId, mainSid);
++		assert.strictEqual(attn?.detailState, 'waiting_bg');
++		assert.strictEqual(attn?.family, 'waiting');
++		assert.strictEqual(attn?.waitSummary, '1 cmd');
++
++		// Upstream binding pushed to Hub Notifier must report mainSid (NOT dead subSid!) so clicking in Hub Notifier focuses this terminal
++		assert.strictEqual(h.sentBindings.at(-1)?.[0]?.sessionId, mainSid);
++		assert.strictEqual(await h.service.focusTarget(mainSid), true);
++
++		// When mainSid later transitions to done while unfocused, focusing and typing clears mainSid via localAckBySession[mainSid]
++		h.pushSnapshot({
++			connected: true,
++			sessions: {
++				[mainSid]: makeSession({
++					session_id: mainSid,
++					terminal_id: tid,
++					detail_state: 'done',
++					attention: 'done',
++					raw_state: 'idle',
++					stop_outcome: 'completed',
++					attention_since: 950,
++					updated_at: 950,
++				}),
++			},
++		});
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'done');
++		fake.focus();
++		fake.emitUserInput('\r');
++		assert.strictEqual(h.service.getTerminalAttention(fake.instance)?.detailState, 'idle');
++		assert.deepStrictEqual(h.sentAttended.at(-1), { sessionId: mainSid, trigger: 'input', observedState: 'done' });
 +		fake.blur();
 +	});
 +});
@@ -27168,10 +27410,10 @@ index 0000000..abc9829
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
 new file mode 100644
-index 00000000000..b0d23884a6d
+index 00000000000..a910f5456a5
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/machineCapsule.ts
-@@ -0,0 +1,316 @@
+@@ -0,0 +1,318 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -27342,6 +27584,7 @@ index 00000000000..b0d23884a6d
 +	const machineText = doc.createElement('span');
 +	machineText.className = 'multiplexer-seg-machine-name';
 +	machineText.textContent = machineLabel;
++	machineText.title = machineLabel;
 +	machineSeg.appendChild(machineText);
 +	capsule.appendChild(machineSeg);
 +
@@ -27362,6 +27605,7 @@ index 00000000000..b0d23884a6d
 +	const projText = doc.createElement('span');
 +	projText.className = 'multiplexer-seg-project-name';
 +	projText.textContent = projectLabel;
++	projText.title = projectLabel;
 +	projectSeg.appendChild(projText);
 +	capsule.appendChild(projectSeg);
 +
@@ -28402,10 +28646,10 @@ index 0000000..b5faacf
 +registerWorkbenchContribution2('workbench.contrib.nativeMultiplexer', MultiplexerContribution, WorkbenchPhase.BlockRestore);
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
 new file mode 100644
-index 0000000..972061d
+index 0000000..606b649
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
-@@ -0,0 +1,207 @@
+@@ -0,0 +1,262 @@
 +/* Native tile chrome stays above editor content without replacing shared workbench parts. */
 +.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
 +.multiplexer-overlay .native-multiplexer, .multiplexer-overlay .native-multiplexer * { pointer-events: none !important; }
@@ -28612,6 +28856,61 @@ index 0000000..972061d
 +	background: rgba(110, 118, 129, 0.16);
 +	color: #b6bdc8;
 +	border-color: rgba(110, 118, 129, 0.4);
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.input,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.input {
++	background: rgba(255, 159, 28, 0.22);
++	color: #6b3b00;
++	border-color: #d97706;
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.input.pulse-silenced,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.input.pulse-silenced {
++	background: rgba(255, 159, 28, 0.14);
++	color: #78450a;
++	border-color: rgba(180, 105, 14, 0.65);
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.problem,
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.fail,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.problem,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.fail {
++	background: rgba(248, 81, 73, 0.18);
++	color: #8b1a14;
++	border-color: #dc2626;
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.done,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.done {
++	background: rgba(16, 185, 129, 0.18);
++	color: #065f46;
++	border-color: #059669;
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.stall,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.stall {
++	background: rgba(210, 153, 34, 0.2);
++	color: #6b4c08;
++	border-color: #b45309;
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.waiting,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.waiting {
++	background: rgba(139, 92, 246, 0.18);
++	color: #4c1d95;
++	border-color: rgba(124, 58, 237, 0.65);
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.work,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.work {
++	background: rgba(37, 99, 235, 0.16);
++	color: #1e3a8a;
++	border-color: rgba(37, 99, 235, 0.5);
++}
++.monaco-workbench.vs .native-multiplexer button.multiplexer-attn-pill.quiet,
++.monaco-workbench.hc-light .native-multiplexer button.multiplexer-attn-pill.quiet {
++	background: rgba(91, 98, 112, 0.18);
++	color: #2d333f;
++	border-color: rgba(91, 98, 112, 0.55);
++}
++@media (prefers-reduced-motion: reduce) {
++	.native-multiplexer .multiplexer-tile-attention-frame.input {
++		animation: none;
++	}
 +}
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexerClient.ts
 new file mode 100644
