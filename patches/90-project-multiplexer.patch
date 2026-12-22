@@ -867,7 +867,7 @@ index 8d71ab0..c48cb16 100644
  	let testDir: string;
  	let backupHome: string;
 diff --git a/src/vs/platform/browserView/electron-main/browserView.ts b/src/vs/platform/browserView/electron-main/browserView.ts
-index 816bcf718aa..f94be552004 100644
+index 816bcf718aa..a4ed31d6f35 100644
 --- a/src/vs/platform/browserView/electron-main/browserView.ts
 +++ b/src/vs/platform/browserView/electron-main/browserView.ts
 @@ -19,6 +19,8 @@ import { BrowserSession } from './browserSession.js';
@@ -941,7 +941,7 @@ index 816bcf718aa..f94be552004 100644
  			this._onDidChangeFocus.fire({ focused: true });
  		});
  
-@@ -685,31 +719,66 @@ export class BrowserView extends Disposable {
+@@ -685,31 +719,68 @@ export class BrowserView extends Disposable {
  	 * Update the layout bounds of this view
  	 */
  	layout(bounds: IBrowserViewBounds): void {
@@ -960,6 +960,8 @@ index 816bcf718aa..f94be552004 100644
 +				}
  				this._currentWindow = newWindow;
 -				newWindow.win?.contentView.addChildView(this._view);
++				this._localBounds = undefined;
++				this._hasBeenLaidOut = false;
 +				if (nextMux) {
 +					this._multiplexerShell = nextMux.shell;
 +					this._multiplexerOwnerView = nextMux.ownerView;
@@ -1018,7 +1020,7 @@ index 816bcf718aa..f94be552004 100644
  		}
  	}
  
-@@ -729,14 +798,18 @@ export class BrowserView extends Disposable {
+@@ -729,14 +800,18 @@ export class BrowserView extends Disposable {
  
  		// If the view is focused, pass focus back to the window when hiding
  		if (!visible && this._view.webContents.isFocused()) {
@@ -1040,7 +1042,7 @@ index 816bcf718aa..f94be552004 100644
  		this._onDidChangeVisibility.fire({ visible });
  	}
  
-@@ -955,14 +1028,31 @@ export class BrowserView extends Disposable {
+@@ -955,14 +1030,31 @@ export class BrowserView extends Disposable {
  		}
  	}
  
@@ -1073,7 +1075,7 @@ index 816bcf718aa..f94be552004 100644
  		this._view.webContents.focus();
  	}
  
-@@ -1048,7 +1138,29 @@ export class BrowserView extends Disposable {
+@@ -1048,7 +1140,29 @@ export class BrowserView extends Disposable {
  	 * This can be an auxiliary window, depending on where the view is currently hosted.
  	 */
  	getElectronWindow(): Electron.BrowserWindow | undefined {
@@ -1104,7 +1106,7 @@ index 816bcf718aa..f94be552004 100644
  	}
  
  	/**
-@@ -1070,9 +1182,15 @@ export class BrowserView extends Disposable {
+@@ -1070,9 +1184,15 @@ export class BrowserView extends Disposable {
  		this.debugger.dispose();
  
  		// Remove from parent window (guard against already-destroyed window)
@@ -8721,7 +8723,7 @@ diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/sr
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,1267 @@
+@@ -0,0 +1,1271 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -9171,12 +9173,16 @@ new file mode 100644
 +				this.setViewVisible(typed, false);
 +				continue;
 +			}
-+			const x = ownerBounds.x + entry.localBounds.x;
-+			const y = ownerBounds.y + entry.localBounds.y;
-+			const maxW = Math.max(0, ownerBounds.width - entry.localBounds.x);
-+			const maxH = Math.max(0, ownerBounds.height - entry.localBounds.y);
-+			const width = Math.max(0, Math.min(entry.localBounds.width, maxW));
-+			const height = Math.max(0, Math.min(entry.localBounds.height, maxH));
++			const localX = Math.max(0, entry.localBounds.x);
++			const localY = Math.max(0, entry.localBounds.y);
++			const clippedWidth = entry.localBounds.width - (localX - entry.localBounds.x);
++			const clippedHeight = entry.localBounds.height - (localY - entry.localBounds.y);
++			const x = ownerBounds.x + localX;
++			const y = ownerBounds.y + localY;
++			const maxW = Math.max(0, ownerBounds.width - localX);
++			const maxH = Math.max(0, ownerBounds.height - localY);
++			const width = Math.max(0, Math.min(clippedWidth, maxW));
++			const height = Math.max(0, Math.min(clippedHeight, maxH));
 +			if (width <= 0 || height <= 0) {
 +				this.setViewVisible(typed, false);
 +				continue;
@@ -13398,7 +13404,7 @@ diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.t
 new file mode 100644
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,684 @@
+@@ -0,0 +1,731 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -14018,6 +14024,30 @@ new file mode 100644
 +		assert.ok(order.indexOf(childView) < order.indexOf(first.view));
 +		overlay(first.contents, false);
 +
++		// Negative local offsets clamp strictly inside ownerBounds and trim width/height by clipped amount
++		window.setEmbeddedView(childView, second.view, { x: -20, y: -10, width: 120, height: 90 }, true);
++		assert.deepStrictEqual(childBounds.at(-1), {
++			x: second.state.bounds.x,
++			y: second.state.bounds.y,
++			width: 100,
++			height: 80
++		});
++		assert.strictEqual(childVisible.at(-1), true);
++
++		// Negative local bounds extending past owner right/bottom still stay strictly within ownerBounds
++		window.setEmbeddedView(childView, second.view, { x: -20, y: -10, width: 2000, height: 1500 }, true);
++		assert.deepStrictEqual(childBounds.at(-1), {
++			x: second.state.bounds.x,
++			y: second.state.bounds.y,
++			width: second.state.bounds.width,
++			height: second.state.bounds.height
++		});
++		assert.strictEqual(childVisible.at(-1), true);
++
++		// Completely clipped off-left negative bounds hide the embedded view cleanly
++		window.setEmbeddedView(childView, second.view, { x: -100, y: 10, width: 50, height: 80 }, true);
++		assert.strictEqual(childVisible.at(-1), false);
++
 +		// Hiding embedded view removes it from active order and hides it
 +		window.setEmbeddedView(childView, second.view, undefined, false);
 +		assert.strictEqual(childVisible.at(-1), false);
@@ -14080,6 +14110,29 @@ new file mode 100644
 +			owner: surfaceView,
 +			bounds: { x: 3, y: 71, width: 400, height: 500 },
 +			visible: false
++		});
++
++		// Reparenting back to ownerWindow with 0x0 bounds clears stale _localBounds/_hasBeenLaidOut
++		// so a visibility toggle before positive bounds arrive cannot show stale bounds on the new owner
++		BrowserView.prototype.layout.call(fakeBrowserView, { windowId: 1, x: 0, y: 0, width: 0, height: 0, zoomFactor: 1, cornerRadius: 0 });
++		assert.strictEqual(fakeBrowserView._localBounds, undefined);
++		assert.strictEqual(fakeBrowserView._hasBeenLaidOut, false);
++
++		BrowserView.prototype.setVisible.call(fakeBrowserView, true);
++		assert.deepStrictEqual(calls.at(-1), {
++			op: 'set',
++			owner: ownerView,
++			bounds: undefined,
++			visible: false
++		});
++
++		// Positive bounds on the new owner restore visibility with fresh bounds
++		BrowserView.prototype.layout.call(fakeBrowserView, { windowId: 1, x: 5, y: 40, width: 320, height: 240, zoomFactor: 1, cornerRadius: 0 });
++		assert.deepStrictEqual(calls.at(-1), {
++			op: 'set',
++			owner: ownerView,
++			bounds: { x: 5, y: 40, width: 320, height: 240 },
++			visible: true
 +		});
 +	});
 +});
