@@ -867,35 +867,73 @@ index 8d71ab0..c48cb16 100644
  	let testDir: string;
  	let backupHome: string;
 diff --git a/src/vs/platform/browserView/electron-main/browserView.ts b/src/vs/platform/browserView/electron-main/browserView.ts
-index 816bcf718aa..3d95187892b 100644
+index 816bcf718aa..f94be552004 100644
 --- a/src/vs/platform/browserView/electron-main/browserView.ts
 +++ b/src/vs/platform/browserView/electron-main/browserView.ts
-@@ -19,6 +19,7 @@ import { BrowserSession } from './browserSession.js';
+@@ -19,6 +19,8 @@ import { BrowserSession } from './browserSession.js';
  import { IBrowserHistoryItemHandle } from '../common/browserHistory.js';
  import { ISerializedBrowserPermissionsSnapshot, PermissionCategory } from '../common/browserPermissions.js';
  import { IAuxiliaryWindow } from '../../auxiliaryWindow/electron-main/auxiliaryWindow.js';
 +import { getHostedSurface } from '../../multiplexer/electron-main/hostedSurface.js';
++import type { MultiplexerWindow } from '../../multiplexer/electron-main/multiplexerWindow.js';
  import { SCAN_CODE_STR_TO_EVENT_KEY_CODE } from '../../../base/common/keyCodes.js';
  import { ITelemetryService } from '../../telemetry/common/telemetry.js';
  import { logBrowserOpen } from '../common/browserViewTelemetry.js';
-@@ -65,6 +66,7 @@ export class BrowserView extends Disposable {
+@@ -30,6 +32,26 @@ enum NewPageLocation {
+ 	NewWindow = 'newWindow'
+ }
+ 
++function resolveMultiplexerHost(
++	windowsMainService: IWindowsMainService | undefined,
++	ownerWindow: ICodeWindow | undefined,
++	window: ICodeWindow | IAuxiliaryWindow | undefined
++): { readonly shell: MultiplexerWindow; readonly ownerView: Electron.View } | undefined {
++	const ownerView = window?.getContentView();
++	if (!ownerView) {
++		return undefined;
++	}
++	const hostId = window?.win?.id ?? ownerWindow?.win?.id;
++	if (hostId === undefined) {
++		return undefined;
++	}
++	const shell = windowsMainService?.getMultiplexerWindow?.(hostId);
++	if (!shell || !shell.ownsContentView(ownerView)) {
++		return undefined;
++	}
++	return { shell, ownerView };
++}
++
+ /**
+  * Represents a single browser view instance with its WebContentsView and all associated logic.
+  * This class encapsulates all operations and events for a single browser view.
+@@ -65,6 +87,10 @@ export class BrowserView extends Disposable {
  
  	private _wantsVisibility = false;
  	private _hasBeenLaidOut = false;
 +	private _needsVisibilityWake = false;
++	private _multiplexerShell: MultiplexerWindow | undefined;
++	private _multiplexerOwnerView: Electron.View | undefined;
++	private _localBounds: Electron.Rectangle | undefined;
  
  	private static readonly MAX_CONSOLE_LOG_ENTRIES = 1000;
  	private readonly _consoleLogs: string[] = [];
-@@ -182,7 +184,7 @@ export class BrowserView extends Disposable {
+@@ -182,7 +208,14 @@ export class BrowserView extends Disposable {
  		}));
  
  		this._view.setVisible(false);
 -		this._ownerWindow.win?.contentView.addChildView(this._view);
-+		this._ownerWindow.getContentView()?.addChildView(this._view);
++		const initialMux = resolveMultiplexerHost(this.windowsMainService, this._ownerWindow, this._ownerWindow);
++		if (initialMux) {
++			this._multiplexerShell = initialMux.shell;
++			this._multiplexerOwnerView = initialMux.ownerView;
++			initialMux.shell.setEmbeddedView(this._view, initialMux.ownerView, undefined, false);
++		} else {
++			this._ownerWindow.getContentView()?.addChildView(this._view);
++		}
  
  		this._view.webContents.setWindowOpenHandler((details) => {
  			if (this.presentation === BrowserViewPresentation.Unlisted) {
-@@ -459,6 +461,7 @@ export class BrowserView extends Disposable {
+@@ -459,6 +492,7 @@ export class BrowserView extends Disposable {
  
  		// Focus events
  		webContents.on('focus', () => {
@@ -903,7 +941,7 @@ index 816bcf718aa..3d95187892b 100644
  			this._onDidChangeFocus.fire({ focused: true });
  		});
  
-@@ -685,15 +688,22 @@ export class BrowserView extends Disposable {
+@@ -685,31 +719,66 @@ export class BrowserView extends Disposable {
  	 * Update the layout bounds of this view
  	 */
  	layout(bounds: IBrowserViewBounds): void {
@@ -912,10 +950,23 @@ index 816bcf718aa..3d95187892b 100644
  			const newWindow = this._windowById(bounds.windowId);
  			if (newWindow) {
 -				this._currentWindow?.win?.contentView.removeChildView(this._view);
-+				(this._currentWindow ?? this._ownerWindow).getContentView()?.removeChildView(this._view);
++				const nextMux = resolveMultiplexerHost(this.windowsMainService, this._ownerWindow, newWindow);
++				if (this._multiplexerShell && this._multiplexerShell !== nextMux?.shell) {
++					this._multiplexerShell.removeEmbeddedView(this._view);
++					this._multiplexerShell = undefined;
++					this._multiplexerOwnerView = undefined;
++				} else if (!this._multiplexerShell) {
++					(this._currentWindow ?? this._ownerWindow).getContentView()?.removeChildView(this._view);
++				}
  				this._currentWindow = newWindow;
 -				newWindow.win?.contentView.addChildView(this._view);
-+				newWindow.getContentView()?.addChildView(this._view);
++				if (nextMux) {
++					this._multiplexerShell = nextMux.shell;
++					this._multiplexerOwnerView = nextMux.ownerView;
++					nextMux.shell.setEmbeddedView(this._view, nextMux.ownerView, undefined, false);
++				} else {
++					newWindow.getContentView()?.addChildView(this._view);
++				}
 +				this._needsVisibilityWake = true;
  			}
  		}
@@ -929,19 +980,33 @@ index 816bcf718aa..3d95187892b 100644
  		this._view.setBorderRadius(Math.round(bounds.cornerRadius * bounds.zoomFactor));
  
  		if (bounds.emulation) {
-@@ -703,13 +713,19 @@ export class BrowserView extends Disposable {
- 		this._view.setBounds({
+ 			this.emulator.applyScreenEmulation(bounds.width, bounds.height, bounds.emulation.scale, bounds.zoomFactor);
+ 		}
+ 
+-		this._view.setBounds({
++		const localBounds = {
  			x: Math.round(bounds.x * bounds.zoomFactor),
  			y: Math.round(bounds.y * bounds.zoomFactor),
 -			width: Math.round(bounds.width * bounds.zoomFactor),
 -			height: Math.round(bounds.height * bounds.zoomFactor)
+-		});
+-
 +			width,
 +			height
- 		});
- 
++		};
  		this._hasBeenLaidOut = true;
 -		if (this._wantsVisibility && !this._view.getVisible()) {
 -			this._view.setVisible(true);
++
++		if (this._multiplexerShell && this._multiplexerOwnerView) {
++			this._localBounds = localBounds;
++			this._multiplexerShell.setEmbeddedView(this._view, this._multiplexerOwnerView, localBounds, this._wantsVisibility);
++			this._needsVisibilityWake = false;
++			return;
++		}
++
++		this._view.setBounds(localBounds);
++
 +		if (this._wantsVisibility) {
 +			if (this._needsVisibilityWake && this._view.getVisible()) {
 +				this._view.setVisible(false);
@@ -953,7 +1018,7 @@ index 816bcf718aa..3d95187892b 100644
  		}
  	}
  
-@@ -729,11 +745,12 @@ export class BrowserView extends Disposable {
+@@ -729,14 +798,18 @@ export class BrowserView extends Disposable {
  
  		// If the view is focused, pass focus back to the window when hiding
  		if (!visible && this._view.webContents.isFocused()) {
@@ -961,13 +1026,21 @@ index 816bcf718aa..3d95187892b 100644
 +			this._currentWindow?.getWebContents()?.focus();
  		}
  
- 		if (this._hasBeenLaidOut || !visible) {
+-		if (this._hasBeenLaidOut || !visible) {
++		this._wantsVisibility = visible;
++		if (this._multiplexerShell && this._multiplexerOwnerView) {
++			this._multiplexerShell.setEmbeddedView(this._view, this._multiplexerOwnerView, this._localBounds, visible && this._hasBeenLaidOut);
++			this._needsVisibilityWake = false;
++		} else if (this._hasBeenLaidOut || !visible) {
  			this._view.setVisible(visible);
 +			this._needsVisibilityWake = false;
  		}
  
- 		this._wantsVisibility = visible;
-@@ -955,14 +972,31 @@ export class BrowserView extends Disposable {
+-		this._wantsVisibility = visible;
+ 		this._onDidChangeVisibility.fire({ visible });
+ 	}
+ 
+@@ -955,14 +1028,31 @@ export class BrowserView extends Disposable {
  		}
  	}
  
@@ -1000,7 +1073,7 @@ index 816bcf718aa..3d95187892b 100644
  		this._view.webContents.focus();
  	}
  
-@@ -1048,7 +1082,25 @@ export class BrowserView extends Disposable {
+@@ -1048,7 +1138,29 @@ export class BrowserView extends Disposable {
  	 * This can be an auxiliary window, depending on where the view is currently hosted.
  	 */
  	getElectronWindow(): Electron.BrowserWindow | undefined {
@@ -1013,6 +1086,10 @@ index 816bcf718aa..3d95187892b 100644
 +	 * inside a Working Area HostedSurface or compact tile view.
 +	 */
 +	getHostViewOrigin(): { readonly x: number; readonly y: number } {
++		if (this._multiplexerShell) {
++			// Flattened directly on host.win.contentView; view.getBounds() is already in host window coordinates.
++			return { x: 0, y: 0 };
++		}
 +		const contents = this._currentWindow?.getWebContents();
 +		const surface = contents ? getHostedSurface(contents) : undefined;
 +		if (surface) {
@@ -1027,16 +1104,22 @@ index 816bcf718aa..3d95187892b 100644
  	}
  
  	/**
-@@ -1070,9 +1122,9 @@ export class BrowserView extends Disposable {
+@@ -1070,9 +1182,15 @@ export class BrowserView extends Disposable {
  		this.debugger.dispose();
  
  		// Remove from parent window (guard against already-destroyed window)
 -		const currentWin = this._currentWindow?.win;
 -		if (currentWin && !currentWin.isDestroyed()) {
 -			currentWin.contentView.removeChildView(this._view);
-+		const hostWin = this._hostWindow;
-+		if (hostWin && !hostWin.isDestroyed()) {
-+			(this._currentWindow ?? this._ownerWindow).getContentView()?.removeChildView(this._view);
++		if (this._multiplexerShell) {
++			this._multiplexerShell.removeEmbeddedView(this._view);
++			this._multiplexerShell = undefined;
++			this._multiplexerOwnerView = undefined;
++		} else {
++			const hostWin = this._hostWindow;
++			if (hostWin && !hostWin.isDestroyed()) {
++				(this._currentWindow ?? this._ownerWindow).getContentView()?.removeChildView(this._view);
++			}
  		}
  
  		// Fire close event BEFORE disposing emitters. This signals the view has been destroyed.
@@ -8636,10 +8719,9 @@ index 0000000..270c56b
 +}
 diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
 new file mode 100644
-index 00000000000..067594fea9a
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
-@@ -0,0 +1,1149 @@
+@@ -0,0 +1,1267 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -8786,6 +8868,10 @@ index 00000000000..067594fea9a
 +	private readonly tiles = new Map<string, TileWorkbenchView>();
 +	private readonly surfaces = new Map<string, HostedSurface>();
 +	private readonly surfaceStates = new Map<string, { status: 'connecting' | 'ready' | 'failed'; message?: string }>();
++	// Flat child WebContentsViews (e.g. Integrated BrowserView) hosted directly on host.win.contentView
++	// rather than nested inside a tile/surface WebContentsView, preventing Windows Aura/Views hit-test
++	// and z-order inversion when syncViewOrder re-stacks parent WebContentsViews.
++	private readonly embeddedViews = new Map<Electron.View, { ownerView: object; localBounds: Rectangle | undefined; wantsVisible: boolean }>();
 +	private readonly changeEmitter = this._register(new Emitter<MultiplexerLayout | undefined>());
 +	readonly onDidChangeLayout = this.changeEmitter.event;
 +	private state: MultiplexerLayout | undefined;
@@ -9034,6 +9120,80 @@ index 00000000000..067594fea9a
 +
 +	hasHostedSurface(tileId: string): boolean { return this.surfaces.has(tileId); }
 +	getHostedSurfaceState(tileId: string): { readonly status: 'connecting' | 'ready' | 'failed'; readonly message?: string } | undefined { return this.surfaceStates.get(tileId); }
++
++	ownsContentView(view: object | undefined): boolean {
++		if (!view || this.closed) { return false; }
++		for (const tile of this.tiles.values()) {
++			if (tile.view === view) { return true; }
++		}
++		for (const surface of this.surfaces.values()) {
++			if (surface.view === view) { return true; }
++		}
++		return false;
++	}
++
++	setEmbeddedView(childView: Electron.View, ownerView: object, localBounds: Rectangle | undefined, wantsVisible: boolean): void {
++		if (this.closed) { return; }
++		const existing = this.embeddedViews.get(childView);
++		if (existing) {
++			existing.ownerView = ownerView;
++			if (localBounds !== undefined) {
++				existing.localBounds = { x: localBounds.x, y: localBounds.y, width: localBounds.width, height: localBounds.height };
++			}
++			existing.wantsVisible = wantsVisible;
++		} else {
++			this.embeddedViews.set(childView, {
++				ownerView,
++				localBounds: localBounds ? { x: localBounds.x, y: localBounds.y, width: localBounds.width, height: localBounds.height } : undefined,
++				wantsVisible
++			});
++		}
++		this.layout();
++	}
++
++	removeEmbeddedView(childView: Electron.View): void {
++		if (!this.embeddedViews.delete(childView)) { return; }
++		if (!this.closed && !this.host.win?.isDestroyed()) {
++			try { this.host.win?.contentView.removeChildView(childView); } catch { /* view may already be detached */ }
++		}
++		this.forgetView(childView);
++		if (!this.closed) {
++			this.layout();
++		}
++	}
++
++	private placeEmbeddedViews(ownerView: object, ownerBounds: Rectangle, ownerVisible: boolean, desiredOrder: object[], handled: Set<Electron.View>): void {
++		for (const [childView, entry] of this.embeddedViews) {
++			if (entry.ownerView !== ownerView) { continue; }
++			handled.add(childView);
++			const typed = childView as unknown as { setBounds(bounds: Rectangle): void; setVisible(visible: boolean): void };
++			if (!ownerVisible || !entry.wantsVisible || !entry.localBounds) {
++				this.setViewVisible(typed, false);
++				continue;
++			}
++			const x = ownerBounds.x + entry.localBounds.x;
++			const y = ownerBounds.y + entry.localBounds.y;
++			const maxW = Math.max(0, ownerBounds.width - entry.localBounds.x);
++			const maxH = Math.max(0, ownerBounds.height - entry.localBounds.y);
++			const width = Math.max(0, Math.min(entry.localBounds.width, maxW));
++			const height = Math.max(0, Math.min(entry.localBounds.height, maxH));
++			if (width <= 0 || height <= 0) {
++				this.setViewVisible(typed, false);
++				continue;
++			}
++			this.setViewBounds(typed, { x, y, width, height });
++			desiredOrder.push(childView);
++			this.setViewVisible(typed, true);
++		}
++	}
++
++	private hideUnhandledEmbeddedViews(handled: Set<Electron.View>): void {
++		for (const childView of this.embeddedViews.keys()) {
++			if (!handled.has(childView)) {
++				this.setViewVisible(childView as unknown as { setVisible(visible: boolean): void }, false);
++			}
++		}
++	}
 +
 +	setBackgroundColor(color: string): void {
 +		if (!color || this.closed) { return; }
@@ -9368,6 +9528,7 @@ index 00000000000..067594fea9a
 +		if (desired.length === this.viewOrder.length && desired.every((view, index) => view === this.viewOrder[index])) {
 +			return;
 +		}
++		const previous = new Set(this.viewOrder);
 +		if (desired.length > this.viewOrder.length && this.viewOrder.every((view, index) => desired[index] === view)) {
 +			for (let i = this.viewOrder.length; i < desired.length; i++) {
 +				native.contentView.addChildView(desired[i] as Electron.View);
@@ -9375,6 +9536,13 @@ index 00000000000..067594fea9a
 +		} else {
 +			for (const view of desired) {
 +				native.contentView.addChildView(view as Electron.View);
++			}
++		}
++		for (const view of desired) {
++			if (!previous.has(view) && this.embeddedViews.has(view as Electron.View) && this.lastVisible.get(view) === true) {
++				const typed = view as { setVisible?(visible: boolean): void };
++				typed.setVisible?.(false);
++				typed.setVisible?.(true);
 +			}
 +		}
 +		this.viewOrder = desired.slice();
@@ -9518,42 +9686,58 @@ index 00000000000..067594fea9a
 +			const [overlayOwner, overlaySurfaceId] = overlayEntry;
 +			const overlaySurface = overlaySurfaceId ? this.surfaces.get(overlaySurfaceId) : undefined;
 +			if (overlaySurface) {
++				const handledEmbedded = new Set<Electron.View>();
++				const overlayOrder: object[] = [overlaySurface.view];
 +				for (const tile of this.tiles.values()) { this.setViewVisible(tile.view, false); }
 +				for (const surface of this.surfaces.values()) { this.setViewVisible(surface.view, surface === overlaySurface); }
-+				this.setViewBounds(overlaySurface.view, { x: 0, y: 0, width, height });
-+				this.syncViewOrder(native, [overlaySurface.view]);
++				const fullOverlayBounds = { x: 0, y: 0, width, height };
++				this.setViewBounds(overlaySurface.view, fullOverlayBounds);
++				this.placeEmbeddedViews(overlaySurface.view, fullOverlayBounds, true, overlayOrder, handledEmbedded);
++				this.hideUnhandledEmbeddedViews(handledEmbedded);
++				this.syncViewOrder(native, overlayOrder);
 +			} else {
 +				const desiredOrder: object[] = [];
-+				const inactiveViews: object[] = [];
++				const handledEmbedded = new Set<Electron.View>();
++				const inactiveViews: { view: object; bounds: Rectangle }[] = [];
 +				for (const rect of bounds) {
 +					const tile = this.tiles.get(rect.id);
 +					if (!tile || tile === overlayOwner) { continue; }
++					const tileBounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
 +					tile.setTransparentBackground?.(false);
 +					tile.setPresentation({ active: false, viewport: { width: rect.width, height: rect.height }, bounds: { x: 0, y: 0, width: rect.width, height: rect.height } });
-+					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++					this.setViewBounds(tile.view, tileBounds);
 +					this.setViewVisible(tile.view, true);
-+					inactiveViews.push(tile.view);
++					inactiveViews.push({ view: tile.view, bounds: tileBounds });
 +				}
 +				inactiveViews.sort((a, b) => {
-+					const ia = this.viewOrder.indexOf(a);
-+					const ib = this.viewOrder.indexOf(b);
++					const ia = this.viewOrder.indexOf(a.view);
++					const ib = this.viewOrder.indexOf(b.view);
 +					if (ia === -1 && ib === -1) { return 0; }
 +					if (ia === -1) { return 1; }
 +					if (ib === -1) { return -1; }
 +					return ia - ib;
 +				});
-+				desiredOrder.push(...inactiveViews);
++				for (const item of inactiveViews) {
++					desiredOrder.push(item.view);
++					this.placeEmbeddedViews(item.view, item.bounds, true, desiredOrder, handledEmbedded);
++				}
 +				for (const rect of bounds) {
 +					const surface = this.surfaces.get(rect.id);
 +					if (!surface) { continue; }
-+					this.setViewBounds(surface.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++					const surfaceBounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
++					const surfaceVisible = this.surfaceStates.get(rect.id)?.status === 'ready';
++					this.setViewBounds(surface.view, surfaceBounds);
 +					desiredOrder.push(surface.view);
-+					this.setViewVisible(surface.view, this.surfaceStates.get(rect.id)?.status === 'ready');
++					this.setViewVisible(surface.view, surfaceVisible);
++					this.placeEmbeddedViews(surface.view, surfaceBounds, surfaceVisible, desiredOrder, handledEmbedded);
 +				}
 +				overlayOwner.setTransparentBackground?.(hasSiblings);
-+				this.setViewBounds(overlayOwner.view, { x: 0, y: 0, width, height });
++				const fullOverlayBounds = { x: 0, y: 0, width, height };
++				this.setViewBounds(overlayOwner.view, fullOverlayBounds);
 +				this.setViewVisible(overlayOwner.view, true);
 +				desiredOrder.push(overlayOwner.view);
++				this.placeEmbeddedViews(overlayOwner.view, fullOverlayBounds, true, desiredOrder, handledEmbedded);
++				this.hideUnhandledEmbeddedViews(handledEmbedded);
 +				this.syncViewOrder(native, desiredOrder);
 +				const ownerBounds = bounds.find(rect => rect.id === overlayOwner.descriptor.id)!;
 +				overlayOwner.setPresentation({ active: true, viewport: { width, height }, bounds: ownerBounds });
@@ -9664,6 +9848,7 @@ index 00000000000..067594fea9a
 +			return;
 +		}
 +		const desiredOrder: object[] = [];
++		const handledEmbedded = new Set<Electron.View>();
 +		if (pending?.phase === 'expanding') {
 +			// Phase 1: pre-painted coverFrom parked at bottom (ready for instant Phase 2 swap),
 +			// new active right above it (preparing full-window frame), old active above that (keeping chrome solid),
@@ -9675,7 +9860,10 @@ index 00000000000..067594fea9a
 +			pending.from.setTransparentBackground?.(hasSiblings);
 +			this.setViewBounds(pending.to.view, fullBounds);
 +			this.setViewBounds(pending.from.view, fullBounds);
-+			desiredOrder.push(pending.to.view, pending.from.view);
++			desiredOrder.push(pending.to.view);
++			this.placeEmbeddedViews(pending.to.view, fullBounds, true, desiredOrder, handledEmbedded);
++			desiredOrder.push(pending.from.view);
++			this.placeEmbeddedViews(pending.from.view, fullBounds, true, desiredOrder, handledEmbedded);
 +			for (const rect of bounds) {
 +				const tile = this.tiles.get(rect.id);
 +				if (!tile) { continue; }
@@ -9689,11 +9877,13 @@ index 00000000000..067594fea9a
 +				} else if (tile === pending.from) {
 +					this.setViewVisible(tile.view, true);
 +				} else {
++					const tileBounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
 +					tile.setTransparentBackground?.(false);
-+					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++					this.setViewBounds(tile.view, tileBounds);
 +					desiredOrder.push(tile.view);
 +					tile.setPresentation({ active: false, viewport: { width: rect.width, height: rect.height }, bounds: { x: 0, y: 0, width: rect.width, height: rect.height } });
 +					this.setViewVisible(tile.view, true);
++					this.placeEmbeddedViews(tile.view, tileBounds, true, desiredOrder, handledEmbedded);
 +				}
 +			}
 +		} else {
@@ -9701,8 +9891,9 @@ index 00000000000..067594fea9a
 +				active.setTransparentBackground?.(hasSiblings);
 +				this.setViewBounds(active.view, fullBounds);
 +				desiredOrder.push(active.view);
++				this.placeEmbeddedViews(active.view, fullBounds, true, desiredOrder, handledEmbedded);
 +			}
-+			const inactiveViews: object[] = [];
++			const inactiveViews: { view: object; bounds: Rectangle }[] = [];
 +			for (const rect of bounds) {
 +				const tile = this.tiles.get(rect.id);
 +				if (!tile) { continue; }
@@ -9720,31 +9911,39 @@ index 00000000000..067594fea9a
 +					...syncChrome
 +				});
 +				if (!isActive) {
++					const tileBounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
 +					tile.setTransparentBackground?.(false);
-+					this.setViewBounds(tile.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
-+					inactiveViews.push(tile.view);
++					this.setViewBounds(tile.view, tileBounds);
++					inactiveViews.push({ view: tile.view, bounds: tileBounds });
 +				}
 +				this.setViewVisible(tile.view, true);
 +			}
 +			// Preserve existing relative z-order of non-overlapping inactive tiles so Phase 2
 +			// commit (and steady-state layouts) avoid unnecessary addChildView reorder calls.
 +			inactiveViews.sort((a, b) => {
-+				const ia = this.viewOrder.indexOf(a);
-+				const ib = this.viewOrder.indexOf(b);
++				const ia = this.viewOrder.indexOf(a.view);
++				const ib = this.viewOrder.indexOf(b.view);
 +				if (ia === -1 && ib === -1) { return 0; }
 +				if (ia === -1) { return 1; }
 +				if (ib === -1) { return -1; }
 +				return ia - ib;
 +			});
-+			desiredOrder.push(...inactiveViews);
++			for (const item of inactiveViews) {
++				desiredOrder.push(item.view);
++				this.placeEmbeddedViews(item.view, item.bounds, true, desiredOrder, handledEmbedded);
++			}
 +		}
 +		for (const rect of bounds) {
 +			const surface = this.surfaces.get(rect.id);
 +			if (!surface) { continue; }
-+			this.setViewBounds(surface.view, { x: rect.x, y: rect.y, width: rect.width, height: rect.height });
++			const surfaceBounds = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
++			const surfaceVisible = this.surfaceStates.get(rect.id)?.status === 'ready';
++			this.setViewBounds(surface.view, surfaceBounds);
 +			desiredOrder.push(surface.view);
-+			this.setViewVisible(surface.view, this.surfaceStates.get(rect.id)?.status === 'ready');
++			this.setViewVisible(surface.view, surfaceVisible);
++			this.placeEmbeddedViews(surface.view, surfaceBounds, surfaceVisible, desiredOrder, handledEmbedded);
 +		}
++		this.hideUnhandledEmbeddedViews(handledEmbedded);
 +		if (pending?.phase === 'expanding' && pending.coverTo) {
 +			if (pending.toRect) {
 +				this.setViewBounds(pending.coverTo.view, pending.toRect);
@@ -9778,6 +9977,7 @@ index 00000000000..067594fea9a
 +		this.coverPoolFrom = undefined;
 +		this.presentedActiveTile = undefined;
 +		this.viewOrder = [];
++		this.embeddedViews.clear();
 +		this.overlayOwners.clear();
 +		for (const surface of this.surfaces.values()) { surface.dispose(); }
 +		this.surfaces.clear();
@@ -13196,10 +13396,9 @@ index 0000000..f03bab2
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
 new file mode 100644
-index 00000000000..ab42d936a7d
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
-@@ -0,0 +1,587 @@
+@@ -0,0 +1,684 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -13785,6 +13984,103 @@ index 00000000000..ab42d936a7d
 +		// Further layouts on the same windowId do not redundantly toggle visibility
 +		BrowserView.prototype.layout.call(fakeBrowserView, { windowId: 2, x: 10, y: 30, width: 600, height: 400, zoomFactor: 1, cornerRadius: 0 });
 +		assert.deepStrictEqual(visibilityHistory, [false, true]);
++	});
++
++	test('MultiplexerWindow flattens embedded BrowserViews onto host contentView above their owner and below overlays', () => {
++		const { window, first, second, order } = readyFixture();
++		const overlay = (sender: WebContents, visible: unknown) => ipcMain.emit('vscode:multiplexerOverlay', { sender }, visible);
++
++		assert.strictEqual(window.ownsContentView(first.view), true);
++		assert.strictEqual(window.ownsContentView(second.view), true);
++		assert.strictEqual(window.ownsContentView({}), false);
++
++		const childBounds: Rectangle[] = [];
++		const childVisible: boolean[] = [];
++		const childView = {
++			setBounds: (b: Rectangle) => { childBounds.push(b); },
++			setVisible: (v: boolean) => { childVisible.push(v); }
++		} as unknown as Electron.View;
++
++		// Register flat embedded view owned by inactive tile `second`
++		window.setEmbeddedView(childView, second.view, { x: 4, y: 70, width: 2000, height: 1500 }, true);
++		// Stacked directly after `second.view` on host contentView, clamped to `second`'s bounds
++		assert.strictEqual(order.indexOf(childView), order.indexOf(second.view) + 1);
++		const lastBounds = childBounds.at(-1)!;
++		assert.strictEqual(lastBounds.x, second.state.bounds.x + 4);
++		assert.strictEqual(lastBounds.y, second.state.bounds.y + 70);
++		assert.strictEqual(lastBounds.width, second.state.bounds.width - 4);
++		assert.strictEqual(lastBounds.height, second.state.bounds.height - 70);
++		assert.strictEqual(childVisible.at(-1), true);
++
++		// Opening an overlay on `first` places `first.view` above `second.view` and its embedded child
++		overlay(first.contents, true);
++		assert.strictEqual(order.at(-1), first.view);
++		assert.ok(order.indexOf(childView) < order.indexOf(first.view));
++		overlay(first.contents, false);
++
++		// Hiding embedded view removes it from active order and hides it
++		window.setEmbeddedView(childView, second.view, undefined, false);
++		assert.strictEqual(childVisible.at(-1), false);
++
++		// Removing embedded view cleans up cleanly
++		window.removeEmbeddedView(childView);
++		assert.strictEqual(order.includes(childView), false);
++	});
++
++	test('BrowserView routes multiplexer-owned windows through MultiplexerWindow flat hosting and returns zero host origin', () => {
++		const calls: Array<{ op: string; owner?: object; bounds?: Rectangle; visible?: boolean }> = [];
++		const ownerView = { kind: 'tile-view' };
++		const surfaceView = { kind: 'surface-view' };
++		const fakeShell = {
++			ownsContentView: (v: object | undefined) => v === ownerView || v === surfaceView,
++			setEmbeddedView: (_child: unknown, owner: object, bounds: Rectangle | undefined, visible: boolean) => {
++				calls.push({ op: 'set', owner, bounds, visible });
++			},
++			removeEmbeddedView: () => {
++				calls.push({ op: 'remove' });
++			}
++		};
++		const ownerWindow = { id: 1, win: { id: 99, isDestroyed: () => false }, getContentView: () => ownerView };
++		const surfaceWindow = { id: 2, win: null, getContentView: () => surfaceView };
++		const fakeView = {
++			setBorderRadius: () => { },
++			setBounds: () => { throw new Error('nested setBounds should not be called when flattened on MultiplexerWindow'); },
++			getVisible: () => false,
++			setVisible: () => { throw new Error('nested setVisible should not be called when flattened on MultiplexerWindow'); },
++			webContents: { isFocused: () => false, isDestroyed: () => true }
++		};
++		const fakeBrowserView = {
++			_ownerWindow: ownerWindow,
++			_currentWindow: undefined as unknown,
++			_view: fakeView,
++			_wantsVisibility: true,
++			_hasBeenLaidOut: false,
++			_needsVisibilityWake: false,
++			_multiplexerShell: fakeShell,
++			_multiplexerOwnerView: ownerView,
++			_localBounds: undefined as Rectangle | undefined,
++			_windowById: (id: number | undefined) => id === 2 ? surfaceWindow : ownerWindow,
++			windowsMainService: { getMultiplexerWindow: (id: number) => id === 99 ? fakeShell : undefined },
++			emulator: { applyScreenEmulation: () => { } },
++			_onDidChangeVisibility: { fire: () => { } }
++		};
++
++		BrowserView.prototype.layout.call(fakeBrowserView, { windowId: 2, x: 3, y: 71, width: 400, height: 500, zoomFactor: 1, cornerRadius: 0 });
++		assert.deepStrictEqual(calls.at(-1), {
++			op: 'set',
++			owner: surfaceView,
++			bounds: { x: 3, y: 71, width: 400, height: 500 },
++			visible: true
++		});
++		assert.deepStrictEqual(BrowserView.prototype.getHostViewOrigin.call(fakeBrowserView), { x: 0, y: 0 });
++
++		BrowserView.prototype.setVisible.call(fakeBrowserView, false);
++		assert.deepStrictEqual(calls.at(-1), {
++			op: 'set',
++			owner: surfaceView,
++			bounds: { x: 3, y: 71, width: 400, height: 500 },
++			visible: false
++		});
 +	});
 +});
 diff --git a/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts b/src/vs/platform/multiplexer/test/electron-main/projectCombinationJournal.test.ts
@@ -17766,7 +18062,7 @@ index 0cb56b5..dde93a4 100644
  						group.pinEditor(editorToKeep);
  					}
 diff --git a/src/vs/workbench/browser/parts/editor/editorGroupView.ts b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
-index aab0b35..9dfbc5f 100644
+index aab0b350bd1..2107fd16857 100644
 --- a/src/vs/workbench/browser/parts/editor/editorGroupView.ts
 +++ b/src/vs/workbench/browser/parts/editor/editorGroupView.ts
 @@ -24,7 +24,7 @@ import { IEditorProgressService } from '../../../../platform/progress/common/pro
@@ -17778,7 +18074,7 @@ index aab0b35..9dfbc5f 100644
  import { ITelemetryData, ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
  import { DeferredPromise, Promises, RunOnceWorker } from '../../../../base/common/async.js';
  import { EventType as TouchEventType, GestureEvent } from '../../../../base/browser/touch.js';
-@@ -60,6 +60,10 @@ import { IEditorResolverService } from '../../../services/editor/common/editorRe
+@@ -60,6 +60,12 @@ import { IEditorResolverService } from '../../../services/editor/common/editorRe
  import { IHostService } from '../../../services/host/browser/host.js';
  import { DiffEditorInput } from '../../../common/editor/diffEditorInput.js';
  import { FileSystemProviderCapabilities, IFileService } from '../../../../platform/files/common/files.js';
@@ -17786,10 +18082,12 @@ index aab0b35..9dfbc5f 100644
 +import { ProjectAreaEditor } from '../../../contrib/projectArea/browser/projectAreaEditor.js';
 +import { isProjectAreaBaseUtility, isProjectAreaPanelEditor, ProjectAreaEditorInput } from '../../../contrib/projectArea/common/projectAreaEditorInput.js';
 +import { PROJECT_AREA_ENABLED_STORAGE_KEY, PROJECT_AREA_LAST_UTILITY_STORAGE_KEY } from '../../../contrib/projectArea/common/projectArea.js';
++
++const openingEditors = new Map<EditorInput, number>();
  
  export class EditorGroupView extends Themable implements IEditorGroupView {
  
-@@ -146,6 +150,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -146,6 +152,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	private readonly disposedEditorsWorker = this._register(new RunOnceWorker<EditorInput>(editors => this.handleDisposedEditors(editors), 0));
  
  	private readonly mapEditorToPendingConfirmation = new Map<EditorInput, Promise<boolean>>();
@@ -17797,7 +18095,7 @@ index aab0b35..9dfbc5f 100644
  
  	private readonly containerToolBarMenuDisposable = this._register(new MutableDisposable());
  
-@@ -175,7 +180,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -175,7 +182,8 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		@IHostService private readonly hostService: IHostService,
  		@IDialogService private readonly dialogService: IDialogService,
  		@IFileService private readonly fileService: IFileService,
@@ -17807,7 +18105,7 @@ index aab0b35..9dfbc5f 100644
  	) {
  		super(themeService);
  
-@@ -287,13 +293,26 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -287,13 +295,26 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		const groupActiveEditorIsSideBySideEditorContext = this.editorPartsView.bind(SideBySideEditorActiveContext, this);
  
  		const activeEditorListener = this._register(new MutableDisposable());
@@ -17836,7 +18134,7 @@ index aab0b35..9dfbc5f 100644
  
  				this.resourceContext.set(EditorResourceAccessor.getOriginalUri(activeEditor, { supportSideBySide: SideBySideEditor.PRIMARY }));
  
-@@ -317,12 +336,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -317,12 +338,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  				if (activeEditorPane) {
  					groupActiveEditorContext.set(activeEditorPane.getId());
@@ -17855,7 +18153,7 @@ index aab0b35..9dfbc5f 100644
  					groupActiveEditorCanToggleReadonly.set(!!primaryEditorResource && this.fileService.hasProvider(primaryEditorResource) && !this.fileService.hasCapability(primaryEditorResource, FileSystemProviderCapabilities.Readonly));
  
  					const activePaneDiffEditor = activeEditorPane?.getId() === TEXT_DIFF_EDITOR_ID;
-@@ -690,6 +710,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -690,6 +712,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  		// Handle event
  		const editorsToClose: EditorInput[] = [editor];
@@ -17863,9 +18161,13 @@ index aab0b35..9dfbc5f 100644
  
  		// Include both sides of side by side editors when being closed
  		if (editor instanceof SideBySideEditorInput) {
-@@ -715,6 +736,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -714,7 +737,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+ 	}
  
  	private canDispose(editor: EditorInput): boolean {
++		if (openingEditors.has(editor)) {
++			return false;
++		}
  		for (const groupView of this.editorPartsView.groups) {
 +			if (groupView.editors.some(input => input instanceof ProjectAreaEditorInput && input.editors.some(child => child === editor || child instanceof SideBySideEditorInput && (child.primary === editor || child.secondary === editor)))) {
 +				return false;
@@ -17873,7 +18175,7 @@ index aab0b35..9dfbc5f 100644
  			if (groupView instanceof EditorGroupView && groupView.model.contains(editor, {
  				strictEquals: true,						// only if this input is not shared across editor groups
  				supportSideBySide: SideBySideEditor.ANY // include any side of an opened side by side editor
-@@ -946,7 +970,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -946,7 +975,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	get titleHeight(): IEditorGroupTitleHeight {
@@ -17882,7 +18184,7 @@ index aab0b35..9dfbc5f 100644
  	}
  
  	notifyIndexChanged(newIndex: number): void {
-@@ -1031,6 +1055,10 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1031,6 +1060,10 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	isPinned(editorOrIndex: EditorInput | number): boolean {
@@ -17893,7 +18195,7 @@ index aab0b35..9dfbc5f 100644
  		return this.model.isPinned(editorOrIndex);
  	}
  
-@@ -1062,7 +1090,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1062,7 +1095,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	contains(candidate: EditorInput | IUntypedEditorInput, options?: IMatchEditorOptions): boolean {
@@ -17902,7 +18204,7 @@ index aab0b35..9dfbc5f 100644
  	}
  
  	getEditors(order: EditorsOrder, options?: { excludeSticky?: boolean }): EditorInput[] {
-@@ -1071,7 +1099,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1071,7 +1104,7 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	findEditors(resource: URI, options?: IFindEditorOptions): EditorInput[] {
  		const canonicalResource = this.uriIdentityService.asCanonicalUri(resource);
@@ -17911,7 +18213,7 @@ index aab0b35..9dfbc5f 100644
  			if (editor.resource && isEqual(editor.resource, canonicalResource)) {
  				return true;
  			}
-@@ -1126,6 +1154,11 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1126,6 +1159,11 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  	}
  
  	pinEditor(candidate: EditorInput | undefined = this.activeEditor || undefined): void {
@@ -17923,7 +18225,7 @@ index aab0b35..9dfbc5f 100644
  		if (candidate && !this.model.isPinned(candidate)) {
  
  			// Update model
-@@ -1187,6 +1220,53 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1187,6 +1225,53 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		});
  	}
  
@@ -17977,10 +18279,35 @@ index aab0b35..9dfbc5f 100644
  	private async doOpenEditor(editor: EditorInput, options?: IEditorOptions, internalOptions?: IInternalEditorOpenOptions): Promise<IEditorPane | undefined> {
  
  		// Guard against invalid editors. Disposed editors
-@@ -1196,6 +1276,22 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1196,69 +1281,102 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			return;
  		}
  
+-		// Fire the event letting everyone know we are about to open an editor
+-		this._onWillOpenEditor.fire({ editor, groupId: this.id });
+-
+-		// Determine options
+-		const pinned = options?.sticky
+-			|| (!this.groupsView.partOptions.enablePreview && !options?.transient)
+-			|| editor.isDirty()
+-			|| (options?.pinned ?? typeof options?.index === 'number' /* unless specified, prefer to pin when opening with index */)
+-			|| (typeof options?.index === 'number' && this.model.isSticky(options.index))
+-			|| editor.hasCapability(EditorInputCapabilities.Scratchpad);
+-		const openEditorOptions: IEditorOpenOptions = {
+-			index: options ? options.index : undefined,
+-			pinned,
+-			sticky: options?.sticky || (typeof options?.index === 'number' && this.model.isSticky(options.index)),
+-			transient: !!options?.transient,
+-			inactiveSelection: internalOptions?.inactiveSelection,
+-			active: this.count === 0 || !options?.inactive,
+-			supportSideBySide: internalOptions?.supportSideBySide
+-		};
+-
+-		if (!openEditorOptions.active && !openEditorOptions.pinned && this.model.activeEditor && !this.model.isPinned(this.model.activeEditor)) {
+-			// Special case: we are to open an editor inactive and not pinned, but the current active
+-			// editor is also not pinned, which means it will get replaced with this one. As such,
+-			// the editor can only be active.
+-			openEditorOptions.active = true;
 +		if (!(editor instanceof ProjectAreaEditorInput) && this.shouldRouteToProjectArea()) {
 +			const area = this.model.getEditors(EditorsOrder.SEQUENTIAL).find((candidate): candidate is ProjectAreaEditorInput => candidate instanceof ProjectAreaEditorInput) ?? this.instantiationService.createInstance(ProjectAreaEditorInput);
 +			const previous = this.model.getEditors(EditorsOrder.SEQUENTIAL).filter(candidate => candidate !== area);
@@ -17995,12 +18322,123 @@ index aab0b35..9dfbc5f 100644
 +		}
 +		if (editor instanceof ProjectAreaEditorInput) {
 +			this.observeProjectArea(editor);
-+		}
-+
- 		// Fire the event letting everyone know we are about to open an editor
- 		this._onWillOpenEditor.fire({ editor, groupId: this.id });
+ 		}
  
-@@ -1282,10 +1378,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
++		// Guard against synchronous onWillOpenEditor listeners (such as WebviewPanelContribution)
++		// closing an editor out of a ProjectAreaEditorInput before model.openEditor() claims it
++		// in this group, which would otherwise make canDispose() falsely treat the input as orphaned.
++		openingEditors.set(editor, (openingEditors.get(editor) ?? 0) + 1);
++		let openedEditor: EditorInput;
++		let isNew: boolean;
++		let openEditorOptions: IEditorOpenOptions;
+ 		let activateGroup = false;
+ 		let restoreGroup = false;
++		try {
++			// Fire the event letting everyone know we are about to open an editor
++			this._onWillOpenEditor.fire({ editor, groupId: this.id });
++
++			// Determine options
++			const pinned = options?.sticky
++				|| (!this.groupsView.partOptions.enablePreview && !options?.transient)
++				|| editor.isDirty()
++				|| (options?.pinned ?? typeof options?.index === 'number' /* unless specified, prefer to pin when opening with index */)
++				|| (typeof options?.index === 'number' && this.model.isSticky(options.index))
++				|| editor.hasCapability(EditorInputCapabilities.Scratchpad);
++			openEditorOptions = {
++				index: options ? options.index : undefined,
++				pinned,
++				sticky: options?.sticky || (typeof options?.index === 'number' && this.model.isSticky(options.index)),
++				transient: !!options?.transient,
++				inactiveSelection: internalOptions?.inactiveSelection,
++				active: this.count === 0 || !options?.inactive,
++				supportSideBySide: internalOptions?.supportSideBySide
++			};
+ 
+-		if (options?.activation === EditorActivation.ACTIVATE) {
+-			// Respect option to force activate an editor group.
+-			activateGroup = true;
+-		} else if (options?.activation === EditorActivation.RESTORE) {
+-			// Respect option to force restore an editor group.
+-			restoreGroup = true;
+-		} else if (options?.activation === EditorActivation.PRESERVE) {
+-			// Respect option to preserve active editor group.
+-			activateGroup = false;
+-			restoreGroup = false;
+-		} else if (openEditorOptions.active) {
+-			// Finally, we only activate/restore an editor which is
+-			// opening as active editor.
+-			// If preserveFocus is enabled, we only restore but never
+-			// activate the group.
+-			activateGroup = !options?.preserveFocus;
+-			restoreGroup = !activateGroup;
+-		}
+-
+-		// Actually move the editor if a specific index is provided and we figure
+-		// out that the editor is already opened at a different index. This
+-		// ensures the right set of events are fired to the outside.
+-		if (typeof openEditorOptions.index === 'number') {
+-			const indexOfEditor = this.model.indexOf(editor);
+-			if (indexOfEditor !== -1 && indexOfEditor !== openEditorOptions.index) {
+-				this.doMoveEditorInsideGroup(editor, openEditorOptions);
++			if (!openEditorOptions.active && !openEditorOptions.pinned && this.model.activeEditor && !this.model.isPinned(this.model.activeEditor)) {
++				// Special case: we are to open an editor inactive and not pinned, but the current active
++				// editor is also not pinned, which means it will get replaced with this one. As such,
++				// the editor can only be active.
++				openEditorOptions.active = true;
+ 			}
+-		}
+ 
+-		// Update model and make sure to continue to use the editor we get from
+-		// the model. It is possible that the editor was already opened and we
+-		// want to ensure that we use the existing instance in that case.
+-		const { editor: openedEditor, isNew } = this.model.openEditor(editor, openEditorOptions);
++			if (options?.activation === EditorActivation.ACTIVATE) {
++				// Respect option to force activate an editor group.
++				activateGroup = true;
++			} else if (options?.activation === EditorActivation.RESTORE) {
++				// Respect option to force restore an editor group.
++				restoreGroup = true;
++			} else if (options?.activation === EditorActivation.PRESERVE) {
++				// Respect option to preserve active editor group.
++				activateGroup = false;
++				restoreGroup = false;
++			} else if (openEditorOptions.active) {
++				// Finally, we only activate/restore an editor which is
++				// opening as active editor.
++				// If preserveFocus is enabled, we only restore but never
++				// activate the group.
++				activateGroup = !options?.preserveFocus;
++				restoreGroup = !activateGroup;
++			}
++
++			// Actually move the editor if a specific index is provided and we figure
++			// out that the editor is already opened at a different index. This
++			// ensures the right set of events are fired to the outside.
++			if (typeof openEditorOptions.index === 'number') {
++				const indexOfEditor = this.model.indexOf(editor);
++				if (indexOfEditor !== -1 && indexOfEditor !== openEditorOptions.index) {
++					this.doMoveEditorInsideGroup(editor, openEditorOptions);
++				}
++			}
++
++			// Update model and make sure to continue to use the editor we get from
++			// the model. It is possible that the editor was already opened and we
++			// want to ensure that we use the existing instance in that case.
++			const openResult = this.model.openEditor(editor, openEditorOptions);
++			openedEditor = openResult.editor;
++			isNew = openResult.isNew;
++		} finally {
++			const remaining = (openingEditors.get(editor) ?? 1) - 1;
++			if (remaining <= 0) {
++				openingEditors.delete(editor);
++			} else {
++				openingEditors.set(editor, remaining);
++			}
++		}
+ 
+ 		// Conditionally lock the group
+ 		if (
+@@ -1282,10 +1400,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			this.groupsView.restoreGroup(this);
  		}
  
@@ -18015,7 +18453,7 @@ index aab0b35..9dfbc5f 100644
  
  		// Show in editor control if the active editor changed
  		let openEditorPromise: Promise<IEditorPane | undefined>;
-@@ -1335,6 +1434,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1335,6 +1456,13 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	async openEditors(editors: { editor: EditorInput; options?: IEditorOptions }[]): Promise<IEditorPane | undefined> {
  
@@ -18029,7 +18467,7 @@ index aab0b35..9dfbc5f 100644
  		// Guard against invalid editors. Disposed editors
  		// should never open because they emit no events
  		// e.g. to indicate dirty changes.
-@@ -1555,8 +1661,17 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1555,8 +1683,17 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	//#region closeEditor()
  
@@ -18049,7 +18487,7 @@ index aab0b35..9dfbc5f 100644
  	}
  
  	private async doCloseEditorWithConfirmationHandling(editor: EditorInput | undefined = this.activeEditor || undefined, options?: ICloseEditorOptions, internalOptions?: IInternalEditorCloseOptions): Promise<boolean> {
-@@ -1903,6 +2018,30 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -1903,6 +2040,30 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  			return true;
  		}
  
@@ -18080,7 +18518,7 @@ index aab0b35..9dfbc5f 100644
  		const editors = this.doGetEditorsToClose(args).filter(editor => options?.force || !editor.hasCapability(EditorInputCapabilities.CannotClose));
  		if (!editors.length) {
  			return true;
-@@ -2047,6 +2186,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -2047,6 +2208,14 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  
  	async replaceEditors(editors: EditorReplacement[]): Promise<void> {
  
@@ -18095,7 +18533,7 @@ index aab0b35..9dfbc5f 100644
  		// Extract active vs. inactive replacements
  		let activeReplacement: EditorReplacement | undefined;
  		const inactiveReplacements: EditorReplacement[] = [];
-@@ -2238,7 +2385,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
+@@ -2238,7 +2407,9 @@ export class EditorGroupView extends Themable implements IEditorGroupView {
  		this.titleContainer.style.setProperty('--title-border-bottom-width', `${contentWidth}px`);
  
  		// Keep tabs full-width while the header and editor pane follow the content inset.
@@ -30800,10 +31238,9 @@ index 0000000..dbc4cfc
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
 new file mode 100644
-index 00000000000..ffa973fd9f7
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
-@@ -0,0 +1,478 @@
+@@ -0,0 +1,562 @@
 +/*---------------------------------------------------------------------------------------------
 + * Copyright (c) VSCodium. All rights reserved.
 + * Licensed under the MIT License. See License.txt in the project root for license information.
@@ -30817,6 +31254,9 @@ index 00000000000..ffa973fd9f7
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { BrowserEditorInput } from '../../../contrib/browserView/common/browserEditorInput.js';
++import { WebContentsViewHost } from '../../../contrib/browserView/electron-browser/webContentsViewHost.js';
++import type { IBrowserViewModel } from '../../../contrib/browserView/common/browserView.js';
++import { EditorGroupView } from '../../../browser/parts/editor/editorGroupView.js';
 +import { isAtlasBootstrapUrl } from '../../../contrib/browserView/electron-browser/features/browserTabManagementFeatures.js';
 +import { classifyPromotedEditorContent, mountWorkingAreaSurfaceHeader, resolveSurfaceReopenCommand, sanitizePersistedBrowserUrl, SURFACE_TERMINALS_STORAGE_KEY, WorkingAreaSurfaces } from '../workingAreaSurfaces.js';
 +import { ICommandService } from '../../../../platform/commands/common/commands.js';
@@ -31280,6 +31720,87 @@ index 00000000000..ffa973fd9f7
 +			tryReviveTerminalSurface(tileId: string, part: unknown): Promise<boolean>;
 +		}).tryReviveTerminalSurface.call(fakeSurfaces, 'nonexistent-tile', revivedPart);
 +		assert.strictEqual(missingOk, false);
++	});
++
++	test('WebContentsViewHost does not hide a shared BrowserViewModel after a newer host claims ownership', () => {
++		const instantiation = workbenchInstantiationService(undefined, store);
++		const visibilityCalls: boolean[] = [];
++		let modelVisible = true;
++		const model = {
++			id: 'bv-shared',
++			url: 'https://track.example.com/atlas?embedded=1',
++			error: undefined,
++			get visible() { return modelVisible; },
++			focused: false,
++			screenshot: undefined,
++			onDidChangeVisibility: Event.None,
++			onDidKeyCommand: Event.None,
++			onDidNavigate: Event.None,
++			onDidChangeLoadingState: Event.None,
++			onWillDispose: Event.None,
++			setVisible: async (v: boolean) => { visibilityCalls.push(v); modelVisible = v; },
++			captureScreenshot: async () => undefined as never,
++			focus: async () => { }
++		} as unknown as IBrowserViewModel;
++
++		const oldHost = store.add(instantiation.createInstance(WebContentsViewHost, mainWindow, () => { }));
++		const newHost = store.add(instantiation.createInstance(WebContentsViewHost, mainWindow, () => { }));
++
++		oldHost.setModel(model);
++		oldHost.setVisible(true);
++		// New HostedSurface BrowserEditor claims the same shared model before old ProjectArea pane clears
++		newHost.setModel(model);
++		newHost.setVisible(true);
++		visibilityCalls.length = 0;
++
++		oldHost.setModel(undefined);
++		assert.deepStrictEqual(visibilityCalls, [], 'detaching superseded host must not hide model owned by new host');
++
++		// Detaching the current owner still hides the model cleanly
++		newHost.setModel(undefined);
++		assert.deepStrictEqual(visibilityCalls, [false]);
++	});
++
++	test('EditorGroupView.canDispose protects an editor actively being opened during synchronous onWillOpenEditor close', async () => {
++		const input = store.add(new FakeEditorInput('workbench.editors.webviewInput', URI.from({ scheme: 'webview-panel', path: 'webview-panel/project-hub' }), 'Project Hub'));
++		let canDisposeDuringWillOpen: boolean | undefined;
++		let openRegisteredInModel = false;
++
++		const onWillOpenEmitter = store.add(new Emitter<{ editor: EditorInput; groupId: number }>());
++		const fakeGroup = {
++			id: 2,
++			count: 0,
++			editorPartsView: { groups: [] },
++			groupsView: { partOptions: { enablePreview: false }, activateGroup: () => { }, restoreGroup: () => { } },
++			_onWillOpenEditor: onWillOpenEmitter,
++			shouldRouteToProjectArea: () => false,
++			canDispose: (EditorGroupView.prototype as unknown as { canDispose(ed: EditorInput): boolean }).canDispose,
++			model: {
++				activeEditor: null,
++				isSticky: () => false,
++				isPinned: () => false,
++				indexOf: () => -1,
++				openEditor: (ed: EditorInput) => {
++					openRegisteredInModel = true;
++					return { editor: ed, isNew: true };
++				}
++			},
++			doShowEditor: async () => undefined
++		};
++
++		// Simulate WebviewPanelContribution synchronously removing the input from its old ProjectAreaEditorInput
++		// during onWillOpenEditor before fakeGroup.model.openEditor() runs.
++		store.add(onWillOpenEmitter.event(({ editor }) => {
++			assert.strictEqual(openRegisteredInModel, false);
++			canDisposeDuringWillOpen = fakeGroup.canDispose(editor);
++		}));
++
++		await (EditorGroupView.prototype as unknown as {
++			doOpenEditor(ed: EditorInput, options?: unknown, internalOptions?: unknown): Promise<unknown>;
++		}).doOpenEditor.call(fakeGroup, input, { pinned: true });
++
++		assert.strictEqual(canDisposeDuringWillOpen, false, 'input being opened must not be treated as disposable during onWillOpenEditor');
++		assert.strictEqual(fakeGroup.canDispose(input), true, 'opening guard must be released after doOpenEditor completes');
 +	});
 +});
 diff --git a/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts b/src/vs/workbench/electron-browser/multiplexer/tileBackupActions.ts
@@ -34495,3 +35016,53 @@ index 0000000..66e2b62
 +	console.error(err);
 +	app.exit(1);
 +});
+diff --git a/src/vs/workbench/contrib/browserView/electron-browser/webContentsViewHost.ts b/src/vs/workbench/contrib/browserView/electron-browser/webContentsViewHost.ts
+index 6095433be59..e92cda61271 100644
+--- a/src/vs/workbench/contrib/browserView/electron-browser/webContentsViewHost.ts
++++ b/src/vs/workbench/contrib/browserView/electron-browser/webContentsViewHost.ts
+@@ -17,6 +17,7 @@ import { IBrowserViewModel } from '../common/browserView.js';
+ import { BrowserOverlayManager, BrowserOverlayType } from './overlayManager.js';
+ 
+ const originalHtmlElementFocus = HTMLElement.prototype.focus;
++const activeModelHosts = new WeakMap<IBrowserViewModel, WebContentsViewHost>();
+ 
+ export function focusWebContentsViewContainer(container: HTMLElement): void {
+ 	originalHtmlElementFocus.call(container);
+@@ -118,6 +119,7 @@ export class WebContentsViewHost extends Disposable {
+ 			return;
+ 		}
+ 		this._model = model;
++		activeModelHosts.set(model, this);
+ 		this._setBackgroundImage(model.screenshot);
+ 		this._modelStore.add(model.onDidChangeVisibility(() => void this._captureScreenshot()));
+ 		this._modelStore.add(model.onDidKeyCommand(event => void this._handleKeyEvent(event)));
+@@ -131,7 +133,11 @@ export class WebContentsViewHost extends Disposable {
+ 	private _detachModel(modelDisposing = false): void {
+ 		this._screenshotSequence++;
+ 		const model = this._model;
+-		if (model && !modelDisposing) {
++		const isActiveOwner = !!model && activeModelHosts.get(model) === this;
++		if (isActiveOwner) {
++			activeModelHosts.delete(model);
++		}
++		if (model && !modelDisposing && isActiveOwner) {
+ 			void model.setVisible(false).catch(error => this.logService.error('Failed to hide detached browser view', error));
+ 		}
+ 		this._model = undefined;
+@@ -177,6 +183,7 @@ export class WebContentsViewHost extends Disposable {
+ 			return;
+ 		}
+ 		if (show) {
++			activeModelHosts.set(this._model, this);
+ 			void this._model.setVisible(true);
+ 			const targetDocument = this.targetWindow.document;
+ 			if (targetDocument.hasFocus() && targetDocument.activeElement === this._container) {
+@@ -185,7 +192,7 @@ export class WebContentsViewHost extends Disposable {
+ 		} else {
+ 			void this._captureScreenshot();
+ 			this.targetWindow.requestAnimationFrame(() => {
+-				if (this._model && !this._shouldShowPage()) {
++				if (this._model && !this._shouldShowPage() && activeModelHosts.get(this._model) === this) {
+ 					void this._model.setVisible(false);
+ 				}
+ 			});
