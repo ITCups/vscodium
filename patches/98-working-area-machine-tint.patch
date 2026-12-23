@@ -1,0 +1,205 @@
+diff --git a/src/vs/platform/multiplexer/common/machineTint.ts b/src/vs/platform/multiplexer/common/machineTint.ts
+--- a/src/vs/platform/multiplexer/common/machineTint.ts
++++ b/src/vs/platform/multiplexer/common/machineTint.ts
+@@ -6,7 +6,7 @@
+ import type { URI } from '../../../base/common/uri.js';
+ import type { TileDescriptor } from './multiplexer.js';
+ 
+-export type MachineTintSyncSource = 'agentTrackerAtlas' | 'projectHub' | 'off';
++export type MachineTintSyncSource = 'projectHub' | 'off';
+ 
+ export interface SyncedMachineInfo {
+ 	readonly color?: string;
+@@ -111,10 +111,8 @@ export function normalizeTintStrength(value: unknown): number {
+ }
+ 
+ export function normalizeSyncSource(value: unknown): MachineTintSyncSource {
+-	if (value === 'agentTrackerAtlas' || value === 'projectHub' || value === 'off') {
+-		return value;
+-	}
+-	return 'agentTrackerAtlas';
++	// Project Hub now supplies the shared palette, including for saved Atlas settings.
++	return value === 'off' ? 'off' : 'projectHub';
+ }
+ 
+ export function computeTintMixPercentages(strength: number): TintMixPercentages {
+diff --git a/src/vs/platform/multiplexer/test/common/machineTint.test.ts b/src/vs/platform/multiplexer/test/common/machineTint.test.ts
+--- a/src/vs/platform/multiplexer/test/common/machineTint.test.ts
++++ b/src/vs/platform/multiplexer/test/common/machineTint.test.ts
+@@ -9,6 +9,7 @@ import {
+ 	computeTintMixPercentages,
+ 	extractSshHostAlias,
+ 	normalizeHexColor,
++	normalizeSyncSource,
+ 	normalizeWorkspaceLookupKey,
+ 	parseSyncedMachineMetadata,
+ 	resolveTileVisualMetadata,
+@@ -17,9 +18,9 @@ import {
+ } from '../../common/machineTint.js';
+ 
+ suite('Multiplexer machine tint resolution', () => {
+-	const syncedAtlas: SyncedMachineMetadataPayload = {
++	const syncedHub: SyncedMachineMetadataPayload = {
+ 		version: 1,
+-		source: 'agentTrackerAtlas',
++		source: 'projectHub',
+ 		palette: 'Prism',
+ 		syncedAt: 1766160000000,
+ 		localMachine: 'itcupsws',
+@@ -55,7 +56,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 
+ 	const baseConfig: MachineTintConfig = {
+ 		enabled: true,
+-		syncSource: 'agentTrackerAtlas',
++		syncSource: normalizeSyncSource(undefined),
+ 		strength: 45,
+ 		showTags: true,
+ 		colors: {},
+@@ -91,7 +92,17 @@ suite('Multiplexer machine tint resolution', () => {
+ 		});
+ 	});
+ 
+-	test('resolves local tile from synced Atlas color and project metadata, with manual override & none opt-out', () => {
++	test('uses Hub colors for saved Atlas settings and preserves manual-only mode', () => {
++		const tile = { runtimeTarget: { id: 'local', label: 'vscodium', workspace: URI.parse('file:///r:/dev/personal/vscodium') } };
++		const migrated = resolveTileVisualMetadata(tile, { ...baseConfig, syncSource: normalizeSyncSource('agentTrackerAtlas') }, syncedHub);
++		assert.strictEqual(migrated.tintColor, '#35bca5');
++		assert.strictEqual(migrated.projectColor, '#4aa3df');
++		const off = { ...baseConfig, syncSource: normalizeSyncSource('off') };
++		assert.strictEqual(resolveTileVisualMetadata(tile, off, syncedHub).tintColor, undefined);
++		assert.strictEqual(resolveTileVisualMetadata(tile, { ...off, colors: { local: '#abc' } }, syncedHub).tintColor, '#aabbcc');
++	});
++
++	test('resolves local tile from synced Hub color and project metadata, with manual override & none opt-out', () => {
+ 		const tile = {
+ 			runtimeTarget: {
+ 				id: 'rt-1',
+@@ -99,7 +110,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 				workspace: URI.parse('file:///R%3A/Dev/Personal/vscodium/'),
+ 			},
+ 		};
+-		const syncedResult = resolveTileVisualMetadata(tile, baseConfig, syncedAtlas);
++		const syncedResult = resolveTileVisualMetadata(tile, baseConfig, syncedHub);
+ 		assert.strictEqual(syncedResult.machineKey, 'itcupsws');
+ 		assert.strictEqual(syncedResult.tintColor, '#35bca5');
+ 		assert.strictEqual(syncedResult.tintSource, 'synced');
+@@ -115,7 +126,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 		const canonicalOverride = resolveTileVisualMetadata(tile, {
+ 			...baseConfig,
+ 			colors: { local: '#111111', itcupsws: '#ff00aa' },
+-		}, syncedAtlas);
++		}, syncedHub);
+ 		assert.strictEqual(canonicalOverride.tintColor, '#ff00aa');
+ 		assert.strictEqual(canonicalOverride.tintSource, 'manual');
+ 
+@@ -123,7 +134,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 		const optedOut = resolveTileVisualMetadata(tile, {
+ 			...baseConfig,
+ 			colors: { local: 'none' },
+-		}, syncedAtlas);
++		}, syncedHub);
+ 		assert.strictEqual(optedOut.tintColor, undefined);
+ 	});
+ 
+@@ -137,7 +148,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 			},
+ 		};
+ 
+-		const syncedRes = resolveTileVisualMetadata(tile, baseConfig, syncedAtlas, '192.168.0.101');
++		const syncedRes = resolveTileVisualMetadata(tile, baseConfig, syncedHub, '192.168.0.101');
+ 		assert.strictEqual(syncedRes.machineKey, 'itcupsserver');
+ 		assert.strictEqual(syncedRes.tintColor, '#b78aed');
+ 		assert.strictEqual(syncedRes.projectIcon, '🗺');
+@@ -150,29 +161,29 @@ suite('Multiplexer machine tint resolution', () => {
+ 				homeserver: '#333333',
+ 				'ssh-remote+homeserver': '#444444',
+ 			},
+-		}, syncedAtlas, '192.168.0.101');
++		}, syncedHub, '192.168.0.101');
+ 		assert.strictEqual(byExact.tintColor, '#444444');
+ 
+ 		const byAlias = resolveTileVisualMetadata(tile, {
+ 			...baseConfig,
+ 			colors: { itcupsserver: '#222222', homeserver: '#333333' },
+-		}, syncedAtlas, '192.168.0.101');
++		}, syncedHub, '192.168.0.101');
+ 		assert.strictEqual(byAlias.tintColor, '#333333');
+ 
+ 		const byCanonical = resolveTileVisualMetadata(tile, {
+ 			...baseConfig,
+ 			colors: { '192.168.0.101': '#111111', itcupsserver: '#222222' },
+-		}, syncedAtlas, '192.168.0.101');
++		}, syncedHub, '192.168.0.101');
+ 		assert.strictEqual(byCanonical.tintColor, '#222222');
+ 
+ 		const byHostName = resolveTileVisualMetadata(tile, {
+ 			...baseConfig,
+ 			colors: { '192.168.0.101': '#111111' },
+-		}, syncedAtlas, '192.168.0.101');
++		}, syncedHub, '192.168.0.101');
+ 		assert.strictEqual(byHostName.tintColor, '#111111');
+ 	});
+ 
+-	test('leaves Atlas-unassigned machines untinted and prevents stale syncSource color bleed', () => {
++	test('leaves unassigned machines untinted and ignores stale Atlas colors', () => {
+ 		const unassignedTile = {
+ 			runtimeTarget: {
+ 				id: 'rt-3',
+@@ -181,7 +192,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 				remoteAuthority: 'ssh-remote+unassigned',
+ 			},
+ 		};
+-		const res = resolveTileVisualMetadata(unassignedTile, baseConfig, syncedAtlas);
++		const res = resolveTileVisualMetadata(unassignedTile, baseConfig, syncedHub);
+ 		assert.strictEqual(res.machineKey, 'unassigned');
+ 		assert.strictEqual(res.tintColor, undefined);
+ 
+@@ -192,7 +203,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 				label: 'vscodium',
+ 				workspace: URI.file('R:/Dev/Personal/vscodium'),
+ 			},
+-		}, { ...baseConfig, syncSource: 'projectHub' }, syncedAtlas);
++		}, baseConfig, { ...syncedHub, source: 'agentTrackerAtlas' });
+ 		assert.strictEqual(switched.tintColor, undefined);
+ 		assert.strictEqual(switched.projectName, 'vscodium');
+ 	});
+@@ -209,7 +220,7 @@ suite('Multiplexer machine tint resolution', () => {
+ 
+ 	test('parseSyncedMachineMetadata sanitizes valid payloads and rejects invalid versions/sources', () => {
+ 		const parsed = parseSyncedMachineMetadata({
+-			...syncedAtlas,
++			...syncedHub,
+ 			machines: {
+ 				ws: { color: '#35BCA5', icon: 'data:image/png;base64,abc', displayName: 'Workstation' },
+ 			},
+diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+@@ -136,15 +136,14 @@ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).regis
+ 		},
+ 		'multiplexer.machineTint.syncSource': {
+ 			type: 'string',
+-			enum: ['agentTrackerAtlas', 'projectHub', 'off'],
++			enum: ['projectHub', 'off'],
+ 			enumDescriptions: [
+-				localize('multiplexer.machineTint.syncSource.agentTrackerAtlas', "Sync per-machine colors from Agent Tracker Atlas's active theme palette (Prism, Cobalt, or Plum)."),
+ 				localize('multiplexer.machineTint.syncSource.projectHub', "Sync per-machine colors from Project Hub's canonical machine colors."),
+ 				localize('multiplexer.machineTint.syncSource.off', "Do not sync machine colors automatically; use only manual overrides in `multiplexer.machineTint.colors`.")
+ 			],
+-			default: 'agentTrackerAtlas',
++			default: 'projectHub',
+ 			scope: ConfigurationScope.APPLICATION,
+-			markdownDescription: localize('multiplexer.machineTint.syncSource', "Selects which external source the Project Hub extension syncs Working Area machine colors from.")
++			markdownDescription: localize('multiplexer.machineTint.syncSource', "Sync Working Area machine colors from Project Hub or use only manual overrides.")
+ 		},
+ 		'multiplexer.machineTint.strength': {
+ 			type: 'number',
+@@ -258,7 +257,7 @@ registerAction2(class extends Action2 {
+ 			await accessor.get(ICommandService).executeCommand('projectHub.syncMachineColors');
+ 			return;
+ 		}
+-		notifications.info('Install or enable the Project Hub extension to sync machine colors from Agent Tracker / Project Hub, or configure manual colors in multiplexer.machineTint.colors.');
++		notifications.info('Install or enable the Project Hub extension to sync machine colors, or configure manual colors in multiplexer.machineTint.colors.');
+ 	}
+ });
+ registerAction2(class extends Action2 {

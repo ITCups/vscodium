@@ -49,6 +49,8 @@ In this checkout, a new empty desktop window starts as a [Working Area](docs/usa
 
 Selecting Project Hub or Atlas keeps the last active project's files available in Explorer, whether the pages share a tile or are split.
 
+Working Area headers and tabs use Project Hub machine colors by default. See [machine tint settings](docs/usage.md#project-multiplexer) for manual overrides or to turn sync off.
+
 In a Working Area, **Ctrl+Tab** switches between recently visited files, terminal sessions and panels in the same project, including its separate tiles. Hold **Ctrl** to see the [recent-tabs row](docs/usage.md#project-multiplexer).
 
 In a Working Area, **New Terminal** opens an independent shell on the focused machine. **New Terminal Tab** and **Split Terminal** stay in the focused project or terminal panel. See [terminal commands](docs/usage.md#terminals-files-and-extension-views).
