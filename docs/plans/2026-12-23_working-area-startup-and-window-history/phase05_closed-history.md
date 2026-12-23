@@ -1,0 +1,21 @@
+# 05 — Closed-window history and Open Recent
+
+**Depends on 04.** Maintain a browser-style local list, distinct from recently opened files and workspaces. Wire the menu to the phase 06 reopen contract; expose it only when recovery is available.
+
+## Anchors
+
+Under `vscode/src/vs/`: `platform/windows/electron-main/windowsStateHandler.ts` (`lastClosedState`, `onBeforeCloseWindow`, `onBeforeShutdown`), `platform/workspaces/electron-main/workspacesHistoryMainService.ts` (`clearRecentlyOpened`), `platform/multiplexer/electron-main/multiplexerLayoutStore.ts` (state service pattern), `workbench/browser/actions/windowActions.ts` (`BaseOpenRecentAction`, `OpenRecentAction`), `workbench/browser/parts/titlebar/menubarControl.ts` (`getOpenRecentActions`), `workbench/electron-browser/parts/titlebar/menubarControl.ts` (`transformOpenRecentAction`) and `platform/menubar/electron-main/menubarMainService.ts`. Deliver through `patches/90-project-multiplexer.patch`.
+
+## Ordered work
+
+1. Add a main-process history store with its own versioned local state key, separate from `multiplexer.layouts.v2` and workspace MRU. Keep the latest ten eligible closed windows newest first across restarts. Serialize updates, deduplicate repeated lifecycle notifications by close generation, and use stable ordering for equal timestamps. Distinct closures of the same workspace remain distinct. Isolate records by profile and never sync them to other machines.
+2. Consume confirmed phase 04 snapshots. Count one top-level Working Area with projects or one standalone folder/workspace as one entry. Skip projectless windows, embedded renderers, reloads, vetoes and transfer sources. Treat quit/update closures as provisional until next startup reconciles the actual restored windows. Match by persisted window/close identity, not project name; suppress restored records, retain eligible unrestored ones. Reconcile before trimming so a quit cannot evict ten legitimate manual closures. Handle last-window close before shutdown as well as shutdown before close.
+3. Provide a narrow desktop service for sanitized summaries, change events, clear and reopen by opaque ID. Keep full snapshots in main. Reject stale, foreign-profile or already busy IDs. A successful reopen consumes only that entry; failure releases the reservation without deletion. Invalidate outdated reads and pending writes when clearing so late replies cannot resurrect entries.
+4. Add **Recently Closed Windows** under **File → Open Recent** for both custom and native desktop menus. Present newest first with project names, project count when truncated, disambiguating remote label where needed and localized close time. Escape mnemonic characters and provide accessible labels. Hide the section when empty. Keep ordinary recents and their modifiers intact. Use a typed action distinct from URI-based `IOpenRecentAction`; never synthesize file paths or place snapshot payloads in menu arguments. Refresh all open windows on change.
+5. Route confirmed **Clear Recently Opened** through the same clear operation. Cancellation retains both lists. Do not remove active layouts, backup data, terminal persistence or recovery journals. Ensure ordinary recently opened files and folders still work with no desktop history provider.
+
+## Pitfalls and checks
+
+- `lastClosedState` alone is not a history stack. Test separate window closes, repeated callbacks, quit with several hosts, startup with partial restore, last-window exit, interrupted reopen and two matching projects in distinct windows. Skip invalid records individually without dropping valid neighbors.
+- Add store/lifecycle tests under `platform/multiplexer/test/electron-main/`: 0, 1, 10 and 11 entries, eviction order across reload, clear during pending capture, profile isolation, stale selection and simultaneous reopen. Extend `workbench/test/browser/parts/titlebar/menubarControl.test.ts` and native menu serialization tests for labels, ordering, empty state, correct opaque IDs and unaffected recent folders.
+- In phase 06 inspect the real File menu before and after successful and failed recovery, including another already-open window. A menu click must reopen the snapshot, not merely the first project URI.

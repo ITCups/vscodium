@@ -1,0 +1,21 @@
+# 04 — Window and terminal snapshot capture
+
+**Depends on 01.** Capture a self-contained, validated description of an eligible window at close time. Changing the same project later must not change this record. Phase 05 owns retention; phase 06 owns replay.
+
+## Anchors
+
+Under `vscode/src/vs/`: `platform/windows/electron-main/windowsStateHandler.ts` (`onBeforeCloseWindow`, `onBeforeShutdown`), `platform/multiplexer/electron-main/{multiplexerWindow.ts,multiplexerLayoutStore.ts}`, `workbench/electron-browser/multiplexer/{projectEditorState.ts,projectTerminalHandoff.ts,workingAreaSurfaces.ts,tileWorkbenchLayout.ts}`, `workbench/contrib/terminal/browser/{terminalService.ts,terminalEditorService.ts,terminalAgentResume.ts}`. Add a shared snapshot codec under `platform/multiplexer/common/` and focused tests under `platform/multiplexer/test/common/`. Persist changes via `patches/90-project-multiplexer.patch`.
+
+## Ordered work
+
+1. Define a versioned immutable record: opaque entry ID, close generation, timestamp, window kind, profile, workspace/folder URI and remote authority per project instance, active project/leaf, and either a normalized Working Area tree or standalone workbench layout. Preserve group order, selection and detached placement. Map each project instance to its own terminal state, not just its workspace path. Retain safe reopenable editor resources, order and selection through existing serialization where supported; never copy dirty buffers or claim history owns backups.
+2. Define terminal records for native panel groups, project terminal tabs, split panes, editor terminals and promoted terminals. Store ordered topology, proportions, active pane, display name, owner, location, detected cwd with initial cwd fallback, and an opaque reconnect reference when available. Model promoted content as a reference to the same terminal, not a second launch. Keep remote paths under their original authority. Do not copy launch arguments, process environment, shell history, scrollback, transfer tokens or agent commands.
+3. Reuse cwd and identity handling from `ProjectTerminalHandoff.capture()` without calling the live transfer protocol. It rejects unsupported terminals and requires live process IDs; history must still capture ordinary siblings. Exclude transient tasks, custom PTYs and feature terminals from shell recreation. Reuse `sanitizePersistedBrowserUrl` where applicable and store Atlas as semantic intent only. Validate allowed resources, string lengths, unique ownership, bounded tree depth and serialized size before persistence.
+4. Capture while renderers still have state. Maintain a revisioned last-good snapshot on meaningful changes; coalesce updates and request a bounded final flush during the existing pre-unload handshake. Resolve each response against the expected host, renderer and project generation. Capture the host tree and children consistently. Do not wait for destroyed renderers or deadlock shutdown. Never write an incomplete tree as successful recovery state; report unavailable portions explicitly.
+5. Stage by close attempt. Discard on veto, reload, failed transfer or cancelled shutdown. Commit once on actual close in phase 05. Exclude tile destruction, Combine/Detach internals, projectless starter windows and crash recovery. Keep native backup and session persistence unchanged.
+
+## Pitfalls and checks
+
+- A saved host key or workspace storage pointer is mutable. Round-trip a snapshot through serialization, modify the same project elsewhere, and prove the prior split tree and cwd remain intact. Distinguish two instances of the same workspace and two identical paths on different machines.
+- Add codec tests for malformed trees, dangling terminal references, stale generations, oversized inputs and sensitive browser/terminal data. Extend `workbench/electron-browser/multiplexer/test/{projectTerminalHandoff.test.ts,workingAreaSurfaces.test.ts}` and `platform/multiplexer/test/electron-main/runtimeUnload.test.ts` for delayed replies, close veto, a transient terminal beside an ordinary shell and a promoted pane represented once.
+- Smoke capture from a standalone folder and a two-project host. Inspect only sanitized fixture data; verify closing does not start a transfer, spawn a shell, change hot-exit state or stall on an unavailable remote.
