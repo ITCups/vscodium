@@ -33,4 +33,10 @@ test('window menu takes clicks over a project header and returns them on dismiss
 	assert.equal(await hit(), 'New Terminal');
 	await page.locator('.menubar-menu-items-holder').evaluate(menu => menu.remove());
 	assert.equal(await hit(), 'Project');
+	const menu = page.locator('.menubar-menu-button');
+	await menu.evaluate(button => { button.style.visibility = 'visible'; });
+	await page.locator('body').evaluate(body => body.classList.add('multiplexer-compact'));
+	assert.equal(await menu.isVisible(), false, 'compact titlebar descendants must not cover the machine and project labels');
+	await page.locator('body').evaluate(body => body.classList.remove('multiplexer-compact'));
+	assert.equal(await menu.isVisible(), true);
 });

@@ -47,6 +47,8 @@ Download latest release here:
 
 In this checkout, a new empty desktop window starts as a [Working Area](docs/usage.md#project-multiplexer) with Project Hub and Atlas in one tile. Atlas loads on selection. Add independent local or SSH projects, files, terminals and extension views, or recover an entire project window from **File → Open Recent → Recently Closed Windows**. Direct project opens and session restore keep their existing routing. This feature is specific to builds from this checkout, not the upstream downloads above.
 
+Selecting Project Hub or Atlas keeps the last active project's files available in Explorer, whether the pages share a tile or are split.
+
 In a Working Area, **Ctrl+Tab** switches between recently visited files, terminal sessions and panels in the same project, including its separate tiles. Hold **Ctrl** to see the [recent-tabs row](docs/usage.md#project-multiplexer).
 
 In a Working Area, **New Terminal** opens an independent shell on the focused machine. **New Terminal Tab** and **Split Terminal** stay in the focused project or terminal panel. See [terminal commands](docs/usage.md#terminals-files-and-extension-views).

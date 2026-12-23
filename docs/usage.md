@@ -82,6 +82,8 @@ When there is no session to restore, launching the desktop app without a target 
 
 Drag a page tab to reorder it, drag it to an edge to split, or drop it on the other page’s header to regroup. **Split** and **Merge** do the same without dragging. Use the arrow keys to navigate, Alt+Arrow to reorder, and Delete to close a focused tab. Restoring a saved window respects its page order, splits, selection and closed pages. Use the Project Hub commands to open a closed page again.
 
+Use **+ Project** to choose project folders. When you select Project Hub or Atlas, Explorer continues to show the last active project. Focus another project to switch the file tree. Keyboard focus stays on a page tab after Alt+Arrow, so you can continue navigating without clicking.
+
 **File → Open Recent → Recently Closed Windows** keeps the last ten eligible windows locally per profile, newest first. It includes standalone projects and Working Areas containing projects, not empty windows or individual tile closes. Choosing a window restores its arrangement in a new window. Successful recovery removes the entry; failed recovery leaves it for retry. Automatic session restore removes matching entries. **Clear Recently Opened** also clears this history.
 
 Use **Open Project Multiplexer** from the Command Palette to select project folders, or launch explicitly:
