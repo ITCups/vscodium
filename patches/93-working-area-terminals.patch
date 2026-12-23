@@ -1,0 +1,720 @@
+diff --git a/src/vs/platform/multiplexer/common/multiplexerCommands.ts b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
+index 68525bc..f9ca4c7 100644
+--- a/src/vs/platform/multiplexer/common/multiplexerCommands.ts
++++ b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import type { RuntimeTarget, TileContent, TileDescriptor } from './multiplexer.js';
++import { isIndependentTerminal, type WorkingTerminalAction } from './terminalRouting.js';
+ import type { LayoutBounds, LayoutDirection, MultiplexerLayout } from './multiplexerLayout.js';
+ import type { DropTarget } from './splitTreeLayout.js';
+ import type { ProjectRestoreFailureCategory } from './projectRestore.js';
+@@ -37,6 +38,7 @@ export interface MultiplexerDragSession {
+ }
+ 
+ export type MultiplexerCommand =
++	| { readonly type: 'terminalAction'; readonly action: WorkingTerminalAction }
+ 	| { readonly type: 'projectWindows' }
+ 	| { readonly type: 'prepareProject'; readonly sourceWindowId: number; readonly processId: string; readonly detach?: boolean; readonly dropTarget?: DropTarget }
+ 	| { readonly type: 'commitProject'; readonly operationId: string; readonly confirmed: true; readonly dropTarget?: DropTarget; readonly recreateTerminals?: boolean }
+@@ -116,7 +118,11 @@ export function resolveTileBackupDescriptor(backup: RetainedTileBackup, command:
+ 	if (!backup.descriptor && !command.runtimeTarget) { throw new Error('Select the original workspace for this legacy tile backup.'); }
+ 	const source = backup.descriptor?.runtimeTarget ?? command.runtimeTarget!;
+ 	const target = { ...source, workspace: URI.revive(source.workspace) };
+-	if (typeof target.id !== 'string' || !target.id || typeof target.label !== 'string' || !target.workspace || !target.workspace.path.startsWith('/') || (target.remoteAuthority !== undefined && (typeof target.remoteAuthority !== 'string' || !target.remoteAuthority)) || (target.remoteAuthority ? target.workspace.scheme !== 'vscode-remote' || target.workspace.authority !== target.remoteAuthority : target.workspace.scheme !== 'file')) {
++	const independent = backup.descriptor && isIndependentTerminal({ ...backup.descriptor, runtimeTarget: target });
++	const validLocation = independent
++		? target.workspace.path === `/${backup.tileId}` && target.workspace.authority === (target.remoteAuthority ?? '')
++		: target.remoteAuthority ? target.workspace?.scheme === 'vscode-remote' && target.workspace.authority === target.remoteAuthority : target.workspace?.scheme === 'file';
++	if (typeof target.id !== 'string' || !target.id || typeof target.label !== 'string' || !target.workspace || !target.workspace.path.startsWith('/') || (target.remoteAuthority !== undefined && (typeof target.remoteAuthority !== 'string' || !target.remoteAuthority)) || !validLocation) {
+ 		throw new Error('The original workspace URI must match its runtime authority.');
+ 	}
+ 	if (backup.authorityKnown && target.remoteAuthority !== backup.remoteAuthority) {
+diff --git a/src/vs/platform/multiplexer/common/terminalRouting.ts b/src/vs/platform/multiplexer/common/terminalRouting.ts
+new file mode 100644
+index 0000000..2f4d617
+--- /dev/null
++++ b/src/vs/platform/multiplexer/common/terminalRouting.ts
+@@ -0,0 +1,37 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++import { URI } from '../../../base/common/uri.js';
++import type { TileDescriptor } from './multiplexer.js';
++
++export type WorkingTerminalAction = 'new' | 'tab' | 'split';
++
++export function terminalDestination(active: TileDescriptor | undefined, action: WorkingTerminalAction): string | undefined {
++	if (!active || action === 'new') { return undefined; }
++	return active.content.kind === 'terminal' || active.content.kind === 'project' ? active.id : active.ownerTileId;
++}
++
++export function independentTerminal(id: string, source?: TileDescriptor): TileDescriptor {
++	const remoteAuthority = source?.runtimeTarget.remoteAuthority;
++	// Identity for layout and backup matching only. Never open a folder from this URI.
++	const workspace = URI.from({ scheme: 'working-terminal', authority: remoteAuthority, path: `/${id}` });
++	return { id, profileId: source?.profileId, content: { kind: 'terminal' }, runtimeTarget: { id, label: 'Terminal', workspace, remoteAuthority } };
++}
++
++export function isIndependentTerminal(tile: TileDescriptor): boolean {
++	return tile.content.kind === 'terminal' && !tile.ownerTileId && tile.runtimeTarget.workspace.scheme === 'working-terminal';
++}
++
++export function largestPane<T extends { width: number; height: number }>(panes: readonly T[], active: T): T {
++	let best = active;
++	for (const pane of panes) {
++		if (pane.width * pane.height > best.width * best.height) { best = pane; }
++	}
++	return best;
++}
++
++export function terminalSplitDirection(terminal: { cols: number; rows: number }): 'right' | 'down' {
++	// Split along the axis with more spare capacity in 80-column × 24-row units.
++	return terminal.cols / 80 >= terminal.rows / 24 ? 'right' : 'down';
++}
+diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
+index 270c56b..d8d363d 100644
+--- a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
++++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
+@@ -20,6 +20,7 @@ import { join } from 'node:path';
+ import { isWindows } from '../../../base/common/platform.js';
+ import { SshRestoreHostIdentity } from './sshRestoreHostIdentity.js';
+ import type { RuntimeTarget, TileDescriptor } from '../common/multiplexer.js';
++import { independentTerminal, terminalDestination } from '../common/terminalRouting.js';
+ import type { MultiplexerCommand, MultiplexerRequest, MultiplexerSnapshot, TileRuntimeSnapshot } from '../common/multiplexerCommands.js';
+ import { appendProject, createLayout, dropTile, equalizeLayout, equalizeTreeBranch, insertTileAtDropTarget, resizeTreeSash, setActiveTile, splitActiveTile, swapTiles, type MultiplexerLayout } from '../common/multiplexerLayout.js';
+ import type { DropTarget } from '../common/splitTreeLayout.js';
+@@ -251,7 +252,7 @@ export class MultiplexerMainService extends Disposable implements IMultiplexerMa
+ 			const request = payload as Partial<MultiplexerRequest> | undefined;
+ 			if (request?.schemaVersion !== 1) { throw new Error('Unsupported multiplexer command schema'); }
+ 			const command = request.command;
+-			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'navigateBrowserSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles', 'setSyncedMachineMetadata', 'focusAttentionTerminal'].includes(command.type)) {
++			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'navigateBrowserSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles', 'setSyncedMachineMetadata', 'focusAttentionTerminal', 'terminalAction'].includes(command.type)) {
+ 				throw new Error('Invalid multiplexer command');
+ 			}
+ 			if (command.type === 'profiles' && Object.keys(command).some(key => key !== 'type')) { throw new Error('Invalid profiles command'); }
+@@ -677,6 +678,24 @@ export class MultiplexerMainService extends Disposable implements IMultiplexerMa
+ 		}
+ 		const layout = session.shell.layoutState;
+ 		switch (command.type) {
++			case 'terminalAction': {
++				if (!['new', 'tab', 'split'].includes(command.action)) { throw new Error('Invalid terminal action'); }
++				const source = layout?.tiles.find(tile => tile.id === layout.activeTileId);
++				const destination = terminalDestination(source, command.action);
++				if (!destination) {
++					const tile = independentTerminal(generateUuid(), source);
++					this.add(session, tile);
++					await session.operations.get(tile.id)?.result;
++					if (session.shell.layoutState?.activeTileId === tile.id) { session.shell.focusTile(tile.id); }
++					break;
++				}
++				const runtime = session.shell.getTile(source?.ownerTileId ?? destination);
++				if (!runtime?.isReady) { throw new Error('The terminal runtime is not ready. Retry the tile before opening a shell.'); }
++				session.shell.activate(destination);
++				session.shell.focusTile(destination);
++				runtime.send('vscode:workingAreaTerminalAction', { tileId: destination, action: command.action });
++				break;
++			}
+ 			case 'profiles':
+ 				return { ...this.snapshot(session, windowId), profiles: this.profilesService.profiles.map(({ id, name }) => ({ id, name })) };
+ 			case 'tileBackups': {
+diff --git a/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts b/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts
+index 8b73f94..4c5ff31 100644
+--- a/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts
++++ b/src/vs/platform/multiplexer/electron-main/tileWorkbenchView.ts
+@@ -18,6 +18,7 @@ import type { INativeWindowConfiguration } from '../../window/common/window.js';
+ import { reviveProfile, type IUserDataProfile } from '../../userDataProfile/common/userDataProfile.js';
+ import { LoadReason, NO_UNLOAD_PARTICIPANTS, type ICodeWindow, type ILoadEvent, type IWindowState } from '../../window/electron-main/window.js';
+ import type { TileWindowConfiguration, TileDescriptor, TilePresentation, TileStartupResult } from '../common/multiplexer.js';
++import { isIndependentTerminal } from '../common/terminalRouting.js';
+ 
+ /** One renderer's native-window identity; its BrowserWindow is only the physical host. */
+ export class TileWorkbenchView extends Disposable implements ICodeWindow {
+@@ -194,7 +195,8 @@ export class TileWorkbenchView extends Disposable implements ICodeWindow {
+ 		if (this.closed) { throw new CancellationError(); }
+ 		const workspace = configuration.workspace;
+ 		const target = workspace && ('uri' in workspace ? workspace.uri : workspace.configPath);
+-		if (!target || target.toString() !== this.descriptor.runtimeTarget.workspace.toString() || configuration.remoteAuthority !== this.descriptor.runtimeTarget.remoteAuthority) {
++		const matches = isIndependentTerminal(this.descriptor) ? !workspace : target?.toString() === this.descriptor.runtimeTarget.workspace.toString();
++		if (!matches || configuration.remoteAuthority !== this.descriptor.runtimeTarget.remoteAuthority) {
+ 			throw new Error('A tile cannot be loaded into an unrelated workspace. Open a new tile or native window.');
+ 		}
+ 		if (this.loaded) {
+diff --git a/src/vs/platform/multiplexer/test/common/terminalRouting.test.ts b/src/vs/platform/multiplexer/test/common/terminalRouting.test.ts
+new file mode 100644
+index 0000000..d6597bf
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/common/terminalRouting.test.ts
+@@ -0,0 +1,53 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++import assert from 'assert';
++import { URI } from '../../../../base/common/uri.js';
++import type { TileDescriptor } from '../../common/multiplexer.js';
++import { resolveTileBackupDescriptor } from '../../common/multiplexerCommands.js';
++import { createLayout, removeTile, reviveLayout, splitActiveTile } from '../../common/multiplexerLayout.js';
++import { independentTerminal, isIndependentTerminal, largestPane, terminalDestination, terminalSplitDirection } from '../../common/terminalRouting.js';
++
++suite('Working Area terminal routing', () => {
++	const remoteAuthority = 'ssh-remote+build';
++	const project: TileDescriptor = { id: 'project', profileId: 'profile', content: { kind: 'project' }, runtimeTarget: { id: 'runtime', label: 'app', remoteAuthority, workspace: URI.from({ scheme: 'vscode-remote', authority: remoteAuthority, path: '/app' }) } };
++	test('independent SSH tile survives source close, restore and backup recovery', () => {
++		const tile = independentTerminal('shell', project);
++		const saved = removeTile(splitActiveTile(createLayout(project), tile, 'right'), project.id)!;
++		const restored = reviveLayout(JSON.parse(JSON.stringify(saved))).tiles[0];
++		assert.ok(isIndependentTerminal(restored));
++		assert.strictEqual(restored.runtimeTarget.remoteAuthority, remoteAuthority);
++		assert.strictEqual(restored.profileId, 'profile');
++		assert.notStrictEqual(restored.runtimeTarget.id, project.runtimeTarget.id);
++		const backup = { tileId: tile.id, backupPath: '/backup', authorityKnown: true, remoteAuthority, descriptor: restored };
++		const command = { type: 'recoverTileBackup', tileId: tile.id } as const;
++		assert.strictEqual(resolveTileBackupDescriptor(backup, command).id, tile.id);
++		assert.throws(() => resolveTileBackupDescriptor({ ...backup, remoteAuthority: undefined }, command));
++	});
++	test('empty host uses local home runtime; ownerless files do not borrow another project', () => {
++		assert.strictEqual(independentTerminal('local').runtimeTarget.remoteAuthority, undefined);
++		assert.strictEqual(terminalDestination(undefined, 'split'), undefined);
++		assert.strictEqual(terminalDestination({ ...project, content: { kind: 'browser' } }, 'tab'), undefined);
++	});
++	test('tabs and splits stay in terminal panels but return from other panels to their project', () => {
++		const panel: TileDescriptor = { ...project, id: 'panel', ownerTileId: project.id, content: { kind: 'terminal' } };
++		for (const action of ['tab', 'split'] as const) {
++			assert.strictEqual(terminalDestination(project, action), project.id);
++			assert.strictEqual(terminalDestination(panel, action), panel.id);
++			assert.strictEqual(terminalDestination({ ...panel, content: { kind: 'browser' } }, action), project.id);
++			assert.strictEqual(terminalDestination(independentTerminal('other', project), action), 'other');
++		}
++		assert.strictEqual(terminalDestination(panel, 'new'), undefined);
++	});
++	test('largest visible area wins; ties prefer focus; split along the roomier grid axis', () => {
++		const active = { width: 400, height: 600 };
++		const other = { width: 800, height: 300 };
++		assert.strictEqual(largestPane([other, active], active), active);
++		other.height++;
++		assert.strictEqual(largestPane([active, other], active), other);
++		assert.strictEqual(terminalSplitDirection({ cols: 160, rows: 30 }), 'right');
++		assert.strictEqual(terminalSplitDirection({ cols: 110, rows: 48 }), 'down');
++		assert.strictEqual(terminalSplitDirection({ cols: 50, rows: 10 }), 'right');
++	});
++});
+diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/vs/platform/windows/electron-main/windowsMainService.ts
+index 308b4fe..9f2bec6 100644
+--- a/src/vs/platform/windows/electron-main/windowsMainService.ts
++++ b/src/vs/platform/windows/electron-main/windowsMainService.ts
+@@ -63,6 +63,7 @@ import { VSBuffer } from '../../../base/common/buffer.js';
+ import { resolveAgentsWindowFolder, sendAgentsWindowOpenIntent } from './agentsWindow.js';
+ import { TileWorkbenchView } from '../../multiplexer/electron-main/tileWorkbenchView.js';
+ import type { TileDescriptor, TileWindowConfiguration } from '../../multiplexer/common/multiplexer.js';
++import { isIndependentTerminal } from '../../multiplexer/common/terminalRouting.js';
+ import { MultiplexerWindow } from '../../multiplexer/electron-main/multiplexerWindow.js';
+ 
+ //#region Helper Interfaces
+@@ -1699,7 +1700,10 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+ 		}
+ 		const uri = descriptor.runtimeTarget.workspace;
+ 		let workspace: IWorkspaceIdentifier | ISingleFolderWorkspaceIdentifier | undefined;
+-		if (hasWorkspaceFileExtension(uri)) {
++		const independent = isIndependentTerminal(descriptor);
++		if (independent) {
++			if (uri.authority !== (descriptor.runtimeTarget.remoteAuthority ?? '') || uri.path !== `/${descriptor.id}`) { throw new Error('Invalid independent terminal identity'); }
++		} else if (hasWorkspaceFileExtension(uri)) {
+ 			workspace = getWorkspaceIdentifier(uri);
+ 		} else if (uri.scheme === Schemas.file) {
+ 			const stat = await fs.promises.stat(uri.fsPath);
+@@ -1709,17 +1713,18 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+ 			workspace = getSingleFolderWorkspaceIdentifier(uri);
+ 		}
+ 		if (token.isCancellationRequested) { throw new CancellationError(); }
+-		if (!workspace) {
++		if (!independent && !workspace) {
+ 			throw new Error('The tile workspace could not be resolved');
+ 		}
+ 		if (Array.from(this.embeddedWindows.values()).some(tile => tile.descriptor.id.toLowerCase() === descriptor.id.toLowerCase())) {
+ 			throw new Error('Duplicate tile backup identity');
+ 		}
+-		const canonicalProfile = this.userDataProfilesMainService.resolveProfileForTile(workspace, descriptor.profileId);
++		const id = `multiplexer-${descriptor.id}`;
++		const canonicalProfile = this.userDataProfilesMainService.resolveProfileForTile(workspace ?? { id }, descriptor.profileId);
+ 		const configuration: TileWindowConfiguration = {
+ 			...host.config,
+ 			windowId: this.nextEmbeddedWindowId++,
+-			workspace: { ...workspace, id: `multiplexer-${descriptor.id}` },
++			workspace: workspace && { ...workspace, id },
+ 			remoteAuthority: descriptor.runtimeTarget.remoteAuthority,
+ 			profiles: { ...host.config.profiles },
+ 			userEnv: { ...host.config.userEnv },
+@@ -1749,15 +1754,15 @@ export class WindowsMainService extends Disposable implements IWindowsMainServic
+ 			tileId => this.multiplexers.get(hostId)?.commitUnload(tileId),
+ 			(): IUserDataProfile => {
+ 				const current = tile.profile ?? canonicalProfile;
+-				this.userDataProfilesMainService.resolveProfileForTile(configuration.workspace!, current.id);
+-				return this.userDataProfilesMainService.getProfileForWorkspace(configuration.workspace!) ?? current;
++				this.userDataProfilesMainService.resolveProfileForTile(configuration.workspace ?? { id }, current.id);
++				return this.userDataProfilesMainService.getProfileForWorkspace(configuration.workspace ?? { id }) ?? current;
+ 			},
+ 			this.themeMainService.getBackgroundColor()
+ 		);
+ 		this.embeddedWindows.set(tile.id, tile);
+ 		const subscriptions = new DisposableStore();
+ 		subscriptions.add(this.userDataProfilesMainService.onDidChangeProfiles(() => {
+-			const profile = this.userDataProfilesMainService.getProfileForWorkspace(configuration.workspace!);
++			const profile = this.userDataProfilesMainService.getProfileForWorkspace(configuration.workspace ?? { id });
+ 			if (profile && profile.id !== tile.profile?.id) {
+ 				tile.setProfile(profile);
+ 				if (!configuration.extensionDevelopmentPath) {
+diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
+index 3070bc1..40ebeef 100644
+--- a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
++++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
+@@ -11,6 +11,7 @@ import { CancellationToken, CancellationTokenSource } from '../../../../base/com
+ import { isCancellationError } from '../../../../base/common/errors.js';
+ import { Emitter, Event as BaseEvent } from '../../../../base/common/event.js';
+ import { DisposableStore } from '../../../../base/common/lifecycle.js';
++import type { URI } from '../../../../base/common/uri.js';
+ import { localize } from '../../../../nls.js';
+ import { IEditorOptions } from '../../../../platform/editor/common/editor.js';
+ import { IInstantiationService } from '../../../../platform/instantiation/common/instantiation.js';
+@@ -228,6 +229,29 @@ export class ProjectAreaEditor extends EditorPane {
+ 		badge.hidden = false;
+ 	}
+ 
++	async runTerminalAction(action: 'tab' | 'split', root: URI | undefined): Promise<void> {
++		const input = this.input;
++		if (!(input instanceof ProjectAreaEditorInput) || input.isDisposed()) { return; }
++		// Mount before changing the utility so first reveal cannot auto-create a second shell.
++		const host = this.terminalHost(input);
++		if (!input.terminalInputs.length) {
++			await host.runTerminalAction(action, root);
++			return;
++		}
++		input.setActiveUtility('terminal');
++		await this.updates.queue(() => this.showActive(input));
++		if (input === this.input) { await host.runTerminalAction(action, root); }
++	}
++
++	private terminalHost(input: ProjectAreaEditorInput): TerminalUtilityEditor {
++		if (!this.terminal) {
++			const container = this.body.appendChild($('.project-area-terminal'));
++			container.hidden = true;
++			this.terminal = { container, host: this.session.add(this.instantiationService.createInstance(TerminalUtilityEditor, container, this.group, input)) };
++		}
++		return this.terminal.host;
++	}
++
+ 	async focusTerminalInput(target: TerminalEditorInput): Promise<boolean> {
+ 		const input = this.input instanceof ProjectAreaEditorInput ? this.input : undefined;
+ 		if (!input || input.isDisposed()) { return false; }
+@@ -503,12 +527,7 @@ export class ProjectAreaEditor extends EditorPane {
+ 			pane = await this.mountChildEditor(input, panel, () => input.activeUtility === 'panel' && input.activePanel === panel);
+ 			if (!pane) { return; }
+ 		} else if (utility === 'terminal') {
+-			if (!this.terminal) {
+-				const container = this.body.appendChild($('.project-area-terminal'));
+-				container.hidden = true;
+-				this.terminal = { container, host: this.session.add(this.instantiationService.createInstance(TerminalUtilityEditor, container, this.group, input)) };
+-			}
+-			const terminal = this.terminal.host;
++			const terminal = this.terminalHost(input);
+ 			await terminal.show(this.context, this.cancellation.token);
+ 			pane = terminal.pane;
+ 		} else if (utility !== 'files' && utility !== 'panel' && !this.panels.has(utility)) {
+diff --git a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
+index 822535a..3327d70 100644
+--- a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
++++ b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
+@@ -6,6 +6,8 @@
+ import { $, addDisposableListener, Dimension } from '../../../../base/browser/dom.js';
+ import { Action, Separator } from '../../../../base/common/actions.js';
+ import { Sequencer } from '../../../../base/common/async.js';
++import type { URI } from '../../../../base/common/uri.js';
++import { largestPane, terminalSplitDirection } from '../../../../platform/multiplexer/common/terminalRouting.js';
+ import { CancellationToken } from '../../../../base/common/cancellation.js';
+ import { Disposable, DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+ import { localize } from '../../../../nls.js';
+@@ -701,11 +703,31 @@ export class TerminalUtilityEditor extends Disposable {
+ 		return true;
+ 	}
+ 
+-	private async createTerminalInPane(paneId: string | undefined): Promise<void> {
++	async runTerminalAction(action: 'tab' | 'split', root: URI | undefined): Promise<void> {
++		const tree = this.input.terminalLayout;
++		if (!tree) {
++			await this.createTerminalInPane(undefined, root);
++			return;
++		}
++		const panes = computePaneBounds(tree, this.getGridRect());
++		const active = panes.find(pane => pane.paneId === tree.activePaneId)!;
++		const target = action === 'split' ? largestPane(panes, active) : active;
++		const input = this.input.getTerminalById(target.activeItemId);
++		const instance = input instanceof TerminalEditorInput ? input.terminalInstance : undefined;
++		const cwd = await instance?.getSpeculativeCwd() || root;
++		if (this.disposed || this.input.isDisposed()) { return; }
++		if (action === 'split' && instance) {
++			await this.createTerminalSplit(target.paneId, terminalSplitDirection(instance), cwd);
++		} else {
++			await this.createTerminalInPane(target.paneId, cwd);
++		}
++	}
++
++	private async createTerminalInPane(paneId: string | undefined, cwd?: string | URI): Promise<void> {
+ 		if (paneId && !this.disposed && !this.input.isDisposed()) {
+ 			this.input.focusTerminalPane(paneId);
+ 		}
+-		const instance = await this.terminalService.createTerminal({ location: { viewColumn: editorGroupToColumn(this.editorGroupsService, this.group) } });
++		const instance = await this.terminalService.createTerminal({ cwd, location: { viewColumn: editorGroupToColumn(this.editorGroupsService, this.group) } });
+ 		const termInput = this.terminalEditorService.getInputFromResource(this.terminalEditorService.resolveResource(instance));
+ 		if (!this.disposed && !this.input.isDisposed()) {
+ 			this.pendingFocus = true;
+@@ -714,8 +736,8 @@ export class TerminalUtilityEditor extends Disposable {
+ 		}
+ 	}
+ 
+-	private async createTerminalSplit(paneId: string, direction: SplitDirection): Promise<void> {
+-		const instance = await this.terminalService.createTerminal({ location: { viewColumn: editorGroupToColumn(this.editorGroupsService, this.group) } });
++	private async createTerminalSplit(paneId: string, direction: SplitDirection, cwd?: string | URI): Promise<void> {
++		const instance = await this.terminalService.createTerminal({ cwd, location: { viewColumn: editorGroupToColumn(this.editorGroupsService, this.group) } });
+ 		const termInput = this.terminalEditorService.getInputFromResource(this.terminalEditorService.resolveResource(instance));
+ 		if (!this.disposed && !this.input.isDisposed()) {
+ 			this.pendingFocus = true;
+diff --git a/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
+index cd64415..87899c8 100644
+--- a/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
++++ b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
+@@ -48,6 +48,8 @@ suite('TerminalUtilityEditor multi-pane split-tree host', () => {
+ 	function createTerminalInput(name: string, id: number): TerminalEditorInput {
+ 		const fakeInstance = {
+ 			instanceId: id,
++			cols: id === 1 ? 180 : 70, rows: 36,
++			getSpeculativeCwd: async () => `/shell/${id}`,
+ 			title: name,
+ 			resource: URI.parse(`vscode-terminal:/test/${id}`),
+ 			onTitleChanged: Event.None,
+@@ -83,6 +85,8 @@ suite('TerminalUtilityEditor multi-pane split-tree host', () => {
+ 		const instantiation = workbenchInstantiationService(undefined, store);
+ 		const createdEditors: FakeTerminalEditor[] = [];
+ 		const activeInstances: ITerminalInstance[] = [];
++		const launches: unknown[] = [];
++		const created = new Map<string, TerminalEditorInput>();
+ 		const attentionByInstance = new Map<number, ResolvedTerminalAttention>();
+ 		const onDidChangeAttention = store.add(new Emitter<void>());
+ 
+@@ -92,11 +96,16 @@ suite('TerminalUtilityEditor multi-pane split-tree host', () => {
+ 		});
+ 		instantiation.stub(ITerminalEditorService, {
+ 			setActiveInstance: (instance: ITerminalInstance) => { activeInstances.push(instance); },
+-			getInputFromResource: () => undefined as never,
++			getInputFromResource: (resource: URI) => created.get(resource.path)!,
+ 			resolveResource: (instance: ITerminalInstance) => instance.resource
+ 		});
+ 		instantiation.stub(ITerminalService, {
+-			createTerminal: async () => { throw new Error('unexpected createTerminal'); },
++			createTerminal: async (options?: { cwd?: string | URI }) => {
++				launches.push(options?.cwd);
++				const input = createTerminalInput('new', 100 + launches.length);
++				created.set(input.resource.path, input);
++				return input.terminalInstance!;
++			},
+ 			safeDisposeTerminal: async () => undefined
+ 		});
+ 
+@@ -126,9 +135,32 @@ suite('TerminalUtilityEditor multi-pane split-tree host', () => {
+ 		const editor = store.add(childInstantiation.createInstance(TerminalUtilityEditor, container, group, areaInput));
+ 		editor.layout(new Dimension(800, 400));
+ 
+-		return { container, areaInput, editor, createdEditors, activeInstances, attentionByInstance, onDidChangeAttention };
++		return { container, areaInput, editor, createdEditors, activeInstances, attentionByInstance, onDidChangeAttention, launches };
+ 	}
+ 
++	test('tab inherits the active pane; split inherits the largest pane and focuses its new shell', async () => {
++		const h = createHarness();
++		h.areaInput.setTerminalInput(createTerminalInput('wide', 1));
++		const first = h.areaInput.terminalLayout!.activePaneId;
++		h.areaInput.splitTerminalPane(first, 'right', createTerminalInput('second', 2));
++		h.areaInput.splitTerminalPane(h.areaInput.terminalLayout!.activePaneId, 'down', createTerminalInput('third', 3));
++		const third = h.areaInput.terminalLayout!.activePaneId;
++		await h.editor.runTerminalAction('tab', undefined);
++		assert.strictEqual(h.areaInput.terminalLayout!.activePaneId, third);
++		await h.editor.runTerminalAction('split', undefined);
++		assert.deepStrictEqual(h.launches, ['/shell/3', '/shell/1']);
++		assert.notStrictEqual(h.areaInput.terminalLayout!.activePaneId, third);
++		assert.strictEqual((h.areaInput.terminalInput as TerminalEditorInput).terminalInstance?.instanceId, 102);
++	});
++
++	test('split in an empty terminal creates only one shell at the project root', async () => {
++		const h = createHarness();
++		const root = URI.file('/workspace');
++		await h.editor.runTerminalAction('split', root);
++		assert.deepStrictEqual(h.launches, [root]);
++		assert.strictEqual(h.areaInput.terminalLayout?.root.kind, 'leaf');
++	});
++
+ 	test('mounts split panes in place without detaching surviving panes and activates clicked pane in capture phase', async () => {
+ 		const h = createHarness();
+ 		const t1 = createTerminalInput('bash-1', 1);
+diff --git a/src/vs/workbench/contrib/terminal/browser/terminalActions.ts b/src/vs/workbench/contrib/terminal/browser/terminalActions.ts
+index 4d881d9..1b407a9 100644
+--- a/src/vs/workbench/contrib/terminal/browser/terminalActions.ts
++++ b/src/vs/workbench/contrib/terminal/browser/terminalActions.ts
+@@ -27,7 +27,7 @@ import { CONTEXT_ACCESSIBILITY_MODE_ENABLED } from '../../../../platform/accessi
+ import { Action2, IAction2Options, MenuId, registerAction2 } from '../../../../platform/actions/common/actions.js';
+ import { ICommandService } from '../../../../platform/commands/common/commands.js';
+ import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+-import { ContextKeyExpr } from '../../../../platform/contextkey/common/contextkey.js';
++import { ContextKeyExpr, IContextKeyService } from '../../../../platform/contextkey/common/contextkey.js';
+ import { FileKind } from '../../../../platform/files/common/files.js';
+ import { ServicesAccessor } from '../../../../platform/instantiation/common/instantiation.js';
+ import { KeybindingWeight } from '../../../../platform/keybinding/common/keybindingsRegistry.js';
+@@ -89,6 +89,12 @@ export interface WorkspaceFolderCwdPair {
+ 	isOverridden: boolean;
+ }
+ 
++function isWorkingAreaTerminalCommand(accessor: ServicesAccessor, args: unknown): boolean {
++	// Native menus append a source marker. Explicit profile/location requests stay native.
++	return (!isObject(args) || ('from' in args && args.from === 'menu'))
++		&& !!accessor.get(IContextKeyService).getContextKeyValue('workingAreaTerminalRouting');
++}
++
+ export async function getCwdForSplit(
+ 	instance: ITerminalInstance,
+ 	folders: IWorkspaceFolder[] | undefined,
+@@ -1061,10 +1067,14 @@ export function registerTerminalActions() {
+ 				primary: KeyMod.CtrlCmd | KeyCode.Backslash,
+ 				secondary: [KeyMod.WinCtrl | KeyMod.Shift | KeyCode.Digit5]
+ 			},
+-			when: TerminalContextKeys.focus
++			when: ContextKeyExpr.or(TerminalContextKeys.focus, ContextKeyExpr.has('workingAreaTerminalRouting'))
+ 		},
+ 		icon: Codicon.splitHorizontal,
+ 		run: async (c, accessor, args) => {
++			if (isWorkingAreaTerminalCommand(accessor, args)) {
++				await accessor.get(ICommandService).executeCommand('_workingArea.splitTerminal');
++				return;
++			}
+ 			const optionsOrProfile = isObject(args) ? args as ICreateTerminalOptions | ITerminalProfile : undefined;
+ 			const commandService = accessor.get(ICommandService);
+ 			const workspaceContextService = accessor.get(IWorkspaceContextService);
+@@ -1093,7 +1103,7 @@ export function registerTerminalActions() {
+ 				secondary: [KeyMod.WinCtrl | KeyMod.Shift | KeyCode.Digit5]
+ 			},
+ 			weight: KeybindingWeight.WorkbenchContrib,
+-			when: TerminalContextKeys.tabsFocus
++			when: ContextKeyExpr.and(TerminalContextKeys.tabsFocus, ContextKeyExpr.not('workingAreaTerminalRouting'))
+ 		},
+ 		run: async (c, accessor) => {
+ 			const instances = getSelectedViewInstances(accessor);
+@@ -1221,6 +1231,10 @@ export function registerTerminalActions() {
+ 			weight: KeybindingWeight.WorkbenchContrib
+ 		},
+ 		run: async (c, accessor, args) => {
++			if (isWorkingAreaTerminalCommand(accessor, args)) {
++				await accessor.get(ICommandService).executeCommand('workbench.action.workingArea.newTerminalTile');
++				return;
++			}
+ 			let eventOrOptions = isObject(args) ? args as MouseEvent | ICreateTerminalOptions : undefined;
+ 			const workspaceContextService = accessor.get(IWorkspaceContextService);
+ 			const commandService = accessor.get(ICommandService);
+diff --git a/src/vs/workbench/contrib/terminal/browser/terminalMenus.ts b/src/vs/workbench/contrib/terminal/browser/terminalMenus.ts
+index 576424a..cf0c727 100644
+--- a/src/vs/workbench/contrib/terminal/browser/terminalMenus.ts
++++ b/src/vs/workbench/contrib/terminal/browser/terminalMenus.ts
+@@ -84,7 +84,7 @@ export function setupTerminalMenus(): void {
+ 					command: {
+ 						id: TerminalCommandId.Split,
+ 						title: localize({ key: 'miSplitTerminal', comment: ['&& denotes a mnemonic'] }, "&&Split Terminal"),
+-						precondition: ContextKeyExpr.has(TerminalContextKeyStrings.IsOpen)
++						precondition: ContextKeyExpr.or(TerminalContextKeys.isOpen, ContextKeyExpr.has('workingAreaTerminalRouting'))
+ 					},
+ 					order: 2,
+ 					when: TerminalContextKeys.processSupported
+diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+index b5faacf..acadd2a 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+@@ -12,6 +12,9 @@ import { Disposable, DisposableStore, toDisposable } from '../../../base/common/
+ import { basename } from '../../../base/common/resources.js';
+ import { URI } from '../../../base/common/uri.js';
+ import { generateUuid } from '../../../base/common/uuid.js';
++import { KeyChord, KeyCode, KeyMod } from '../../../base/common/keyCodes.js';
++import { KeybindingWeight } from '../../../platform/keybinding/common/keybindingsRegistry.js';
++import { IPathService } from '../../services/path/common/pathService.js';
+ import { ipcRenderer } from '../../../base/parts/sandbox/electron-browser/globals.js';
+ import { localize, localize2 } from '../../../nls.js';
+ import { Registry } from '../../../platform/registry/common/platform.js';
+@@ -50,7 +53,7 @@ import { IWorkspaceContextService } from '../../../platform/workspace/common/wor
+ import { IWorkspacesService } from '../../../platform/workspaces/common/workspaces.js';
+ import { IFileService } from '../../../platform/files/common/files.js';
+ import { INativeWorkbenchEnvironmentService } from '../../services/environment/electron-browser/environmentService.js';
+-import { IWorkingAreaSurfaces, WorkingAreaSurfaces, WorkingAreaProjectContext } from './workingAreaSurfaces.js';
++import { IWorkingAreaSurfaces, WorkingAreaSurfaces, WorkingAreaProjectContext, WorkingAreaTerminalContext } from './workingAreaSurfaces.js';
+ import { BrowserViewUri } from '../../../platform/browserView/common/browserViewUri.js';
+ import {
+ 	installWorkingAreaDocking,
+@@ -81,8 +84,25 @@ import { ITerminalAttentionService } from '../../contrib/terminal/browser/termin
+ import { observeHeaderTagOverflow, populateTileHeaderHandle, populateTileHeaderMicroRow } from './machineCapsule.js';
+ 
+ registerAction2(class extends Action2 {
+-	constructor() { super({ id: 'workbench.action.workingArea.newTerminalTile', title: localize2('newTerminalTile', "New Terminal Tile in Working Area"), f1: true, precondition: WorkingAreaProjectContext, menu: { id: MenuId.TerminalTabEmptyAreaContext, group: 'navigation', order: 20 } }); }
+-	async run(accessor: ServicesAccessor): Promise<void> { await accessor.get(IWorkingAreaSurfaces).create({ kind: 'terminal' }); }
++	constructor() { super({ id: 'workbench.action.workingArea.newTerminalTile', title: localize2('newTerminalTile', "New Terminal Tile in Working Area"), f1: true, precondition: WorkingAreaTerminalContext, menu: { id: MenuId.TerminalTabEmptyAreaContext, group: 'navigation', order: 20 } }); }
++	async run(): Promise<void> { await sendMultiplexerCommand({ type: 'terminalAction', action: 'new' }); }
++});
++
++CommandsRegistry.registerCommand('_workingArea.splitTerminal', async () => {
++	await sendMultiplexerCommand({ type: 'terminalAction', action: 'split' });
++});
++
++registerAction2(class extends Action2 {
++	constructor() {
++		super({
++			id: 'workbench.action.workingArea.newTerminalTab',
++			title: localize2('newWorkingTerminalTab', "New Terminal Tab"),
++			f1: true, precondition: WorkingAreaTerminalContext,
++			menu: { id: MenuId.MenubarTerminalMenu, group: '1_create', order: 1.5, when: WorkingAreaTerminalContext },
++			keybinding: { primary: KeyChord(KeyMod.CtrlCmd | KeyCode.KeyK, KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyT), weight: KeybindingWeight.WorkbenchContrib }
++		});
++	}
++	async run(): Promise<void> { await sendMultiplexerCommand({ type: 'terminalAction', action: 'tab' }); }
+ });
+ 
+ Registry.as<IConfigurationRegistry>(ConfigurationExtensions.Configuration).registerConfiguration({
+@@ -516,7 +536,7 @@ export class MultiplexerContribution extends Disposable {
+ 
+ 	private async openContent(content: TileContent): Promise<void> {
+ 		try {
+-			await this.remoteAgent.getRawEnvironment();
++			const remote = await this.remoteAgent.getRawEnvironment();
+ 			if (this.disposed) { return; }
+ 			switch (content.kind) {
+ 				case 'project':
+@@ -524,9 +544,18 @@ export class MultiplexerContribution extends Disposable {
+ 				case 'file': await this.editors.openEditor({ resource: URI.revive(content.resource), options: { pinned: true } }); break;
+ 				case 'browser': await this.editors.openEditor({ resource: BrowserViewUri.forId(generateUuid()), options: { pinned: true, viewState: content.url ? { url: content.url } : undefined } }); break;
+ 				case 'terminal': {
+-					const restored = this.groups.activeGroup.editors.find(input => input.typeId === 'workbench.editors.terminal');
+-					if (restored) { await this.editors.openEditor(restored, { pinned: true }); }
+-					else { await this.commands.executeCommand('workbench.action.createTerminalEditor'); }
++					if (this.environment.remoteAuthority && !remote) { throw new Error('Remote terminal connection unavailable. Retry the tile to reconnect.'); }
++					await this.groups.mainPart.whenRestored;
++					const group = this.groups.mainPart.activeGroup;
++					const restored = group.activeEditor?.typeId === 'workbench.editors.terminal' ? group.activeEditor
++						: this.groups.mainPart.groups.flatMap(group => group.editors).find(input => input.typeId === 'workbench.editors.terminal');
++					if (restored) { await this.editors.openEditor(restored, { pinned: true }, this.groups.mainPart.groups.find(group => group.contains(restored))?.id); }
++					else {
++						const terminals = this.instantiation.invokeFunction(accessor => accessor.get(ITerminalService));
++						const cwd = remote?.userHome ?? await this.instantiation.invokeFunction(accessor => accessor.get(IPathService).userHome());
++						const instance = await terminals.createTerminal({ cwd, location: { viewColumn: editorGroupToColumn(this.groups, group) } });
++						await terminals.focusInstance(instance);
++					}
+ 					break;
+ 				}
+ 				case 'utility': {
+@@ -874,7 +903,7 @@ export class MultiplexerContribution extends Disposable {
+ 	private async addTile(): Promise<void> {
+ 		const kind = await this.pickValue(['project', 'editors', 'file', 'view', 'terminal', 'utility', 'recover'] as const, 'Add tile'); if (!kind) { return; }
+ 		if (kind === 'recover') { await this.instantiation.invokeFunction(recoverRetainedTileBackup); return; }
+-		const targets = [...new Map(this.client.snapshot?.layout?.tiles.map(tile => [tile.runtimeTarget.id, tile.runtimeTarget] as const)).values()];
++		const targets = [...new Map(this.client.snapshot?.layout?.tiles.filter(tile => tile.content.kind === 'project').map(tile => [tile.runtimeTarget.id, tile.runtimeTarget] as const)).values()];
+ 		const choice = await this.quickInput.pick([...targets.map(target => ({ label: target.label, description: target.remoteAuthority ?? 'Local', target })), { label: 'Choose another project…', target: undefined }], { title: 'Tile runtime' }); if (!choice) { return; }
+ 		let runtimeTarget: RuntimeTarget | undefined = choice.target;
+ 		if (!runtimeTarget) {
+diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
+index fa3975f..bd766c8 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
+@@ -4,6 +4,10 @@
+  *--------------------------------------------------------------------------------------------*/
+ import { addDisposableListener } from '../../../base/browser/dom.js';
+ import { mainWindow } from '../../../base/browser/window.js';
++import { Sequencer } from '../../../base/common/async.js';
++import { largestPane, terminalSplitDirection } from '../../../platform/multiplexer/common/terminalRouting.js';
++import { IWorkspaceContextService } from '../../../platform/workspace/common/workspace.js';
++import { IPathService } from '../../services/path/common/pathService.js';
+ import { Disposable, DisposableStore, MutableDisposable, toDisposable } from '../../../base/common/lifecycle.js';
+ import { URI } from '../../../base/common/uri.js';
+ import { generateUuid } from '../../../base/common/uuid.js';
+@@ -21,7 +25,7 @@ import { RuntimeTarget, TileContent, TILE_HEADER_HEIGHT } from '../../../platfor
+ import { LayoutTile, LayoutDirection } from '../../../platform/multiplexer/common/multiplexerLayout.js';
+ import type { DropTarget } from '../../../platform/multiplexer/common/splitTreeLayout.js';
+ import { detailGlyph, detailLabel, detailToFamily } from '../../../platform/multiplexer/common/terminalAttention.js';
+-import { IEditorGroupsService, IAuxiliaryEditorPart, IEditorGroup, IEditorPart } from '../../services/editor/common/editorGroupsService.js';
++import { GroupDirection, IEditorGroupsService, IAuxiliaryEditorPart, IEditorGroup, IEditorPart } from '../../services/editor/common/editorGroupsService.js';
+ import { IEditorService } from '../../services/editor/common/editorService.js';
+ import { IAuxiliaryWindowService, IAuxiliaryWindowOpenOptions } from '../../services/auxiliaryWindow/browser/auxiliaryWindowService.js';
+ import { IExtensionService } from '../../services/extensions/common/extensions.js';
+@@ -61,6 +65,7 @@ export interface ProjectSurfaceState {
+ interface PendingInput { readonly input: EditorInput; readonly source: IEditorGroup }
+ export const IWorkingAreaSurfaces = createDecorator<WorkingAreaSurfaces>('workingAreaSurfaces');
+ export const WorkingAreaProjectContext = new RawContextKey<boolean>('workingAreaProject', false);
++export const WorkingAreaTerminalContext = new RawContextKey<boolean>('workingAreaTerminalRouting', false);
+ export const SURFACE_TERMINALS_STORAGE_KEY = 'multiplexer.surfaceTerminals.v1';
+ 
+ /**
+@@ -369,8 +374,17 @@ export class WorkingAreaSurfaces extends Disposable {
+ 		super();
+ 		this._register(this.storage.onWillSaveState(() => this.persistSurfaceTerminals()));
+ 		const projectContext = WorkingAreaProjectContext.bindTo(this.contextKeys);
++		const terminalContext = WorkingAreaTerminalContext.bindTo(this.contextKeys);
++		const queue = new Sequencer();
++		const onTerminalAction = (_event: unknown, payload: unknown) => {
++			const { tileId, action } = payload as { tileId: string; action: 'tab' | 'split' };
++			void queue.queue(() => this.runTerminalAction(tileId, action)).catch(error => this.notifications.error(error));
++		};
++		ipcRenderer.on('vscode:workingAreaTerminalAction', onTerminalAction);
++		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:workingAreaTerminalAction', onTerminalAction)));
+ 		this._register(this.client.onDidChangeSnapshot(snapshot => {
+-			projectContext.set(!!snapshot.tileId);
++			terminalContext.set(snapshot.enabled);
++			projectContext.set(!!snapshot.tileId && snapshot.layout?.tiles.find(tile => tile.id === snapshot.tileId)?.content.kind === 'project');
+ 			if (!snapshot.tileId) { return; }
+ 			for (const id of this.failed) { if (!snapshot.layout?.tiles.some(tile => tile.id === id)) { this.failed.delete(id); this.pendingInputs.delete(id); this.pendingBrowserUrls.delete(id); this.pendingTerminals.delete(id); } }
+ 			for (const tile of snapshot.layout?.tiles ?? []) {
+@@ -447,6 +461,45 @@ export class WorkingAreaSurfaces extends Disposable {
+ 		}));
+ 	}
+ 
++	private async runTerminalAction(tileId: string, action: 'tab' | 'split'): Promise<void> {
++		await this.creating.get(tileId);
++		const snapshot = this.client.snapshot;
++		const tile = snapshot?.layout?.tiles.find(candidate => candidate.id === tileId);
++		if (!tile || (tile.ownerTileId ?? tile.id) !== snapshot?.tileId) { throw new Error('Terminal destination closed'); }
++		const root = this.instantiation.invokeFunction(accessor => accessor.get(IWorkspaceContextService).getWorkspace().folders[0]?.uri);
++		if (tile.content.kind === 'project') {
++			const group = this.groups.mainPart.activeGroup;
++			const area = group.editors.find(editor => editor instanceof ProjectAreaEditorInput);
++			if (!area) {
++				const input = this.instantiation.createInstance(ProjectAreaEditorInput);
++				input.setActiveUtility('files');
++				await group.openEditor(input, { pinned: true });
++			} else if (group.activeEditor !== area) { await group.openEditor(area, { pinned: true }); }
++			if (!(group.activeEditorPane instanceof ProjectAreaEditor)) { throw new Error('Project Area is not ready'); }
++			await group.activeEditorPane.runTerminalAction(action, root);
++			return;
++		}
++		const part = tile.ownerTileId ? this.entries.get(tileId)?.part : this.groups.mainPart;
++		if (!part) { throw new Error('Terminal panel is not ready'); }
++		const panes = part.groups.map(group => {
++			const editor = group.activeEditor instanceof TerminalEditorInput ? group.activeEditor : group.editors.find(editor => editor instanceof TerminalEditorInput);
++			return { group, instance: editor?.terminalInstance, ...part.getSize(group) };
++		});
++		const active = panes.find(pane => pane.group === part.activeGroup)!;
++		const populated = panes.filter(pane => pane.instance);
++		const target = action === 'split' && populated.length ? largestPane(populated, active.instance ? active : populated[0]) : active;
++		const cwd = await target.instance?.getSpeculativeCwd() || root || await this.instantiation.invokeFunction(accessor => accessor.get(IPathService).userHome());
++		const split = action === 'split' && target.instance;
++		const group = split ? part.addGroup(target.group, terminalSplitDirection(split) === 'right' ? GroupDirection.RIGHT : GroupDirection.DOWN) : target.group;
++		try {
++			const instance = await this.terminals.createTerminal({ cwd, location: { viewColumn: editorGroupToColumn(this.groups, group) } });
++			await this.terminals.focusInstance(instance);
++		} catch (error) {
++			if (split && !group.count && part.groups.includes(group)) { part.removeGroup(group); }
++			throw error;
++		}
++	}
++
+ 	/** Create an empty editor destination; never create a replacement terminal shell. */
+ 	async restorePart(saved: ProjectSurfaceState): Promise<IAuxiliaryEditorPart> {
+ 		const id = generateUuid();

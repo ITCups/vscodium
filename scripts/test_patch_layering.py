@@ -31,6 +31,7 @@ TEMPLATE_VARS = {
 CUSTOM_PATCHES = [
     PATCHES_DIR / "90-project-multiplexer.patch",
     PATCHES_DIR / "91-vscodium-internal-links.patch",
+    PATCHES_DIR / "93-working-area-terminals.patch",
     PATCHES_DIR / "windows" / "92-build-nls-bounded-reads.patch",
 ]
 

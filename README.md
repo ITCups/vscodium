@@ -47,6 +47,8 @@ Download latest release here:
 
 This checkout adds an opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): independent local/SSH project, file, extension-view, terminal and utility tiles with spanning/resizable layouts and nested file tabs. Existing terminals can move into the working area; explicitly confirmed project recreation supports combine/detach with verified dirty buffers and original native terminal processes. Ordinary windows keep their existing behavior. This feature is specific to builds from this checkout, not the upstream download links above.
 
+In a Working Area, **New Terminal** opens an independent shell on the focused machine. **New Terminal Tab** and **Split Terminal** stay in the focused project or terminal panel. See [terminal commands](docs/usage.md#terminals-files-and-extension-views).
+
 In a project's **Files** tab, use **+ New File** when empty or **+** beside open tabs to start an untitled file.
 
 Trust dialogs and Quick Pick temporarily cover the working window without neighboring tiles obscuring them. Ordinary project windows expose their draggable **Project** handle in the status bar; tile headers provide the equivalent handle inside the working area.
