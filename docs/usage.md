@@ -84,7 +84,9 @@ Drag a page tab to reorder it, drag it to an edge to split, or drop it on the ot
 
 Use **+ Project** to choose project folders. When you select Project Hub or Atlas, Explorer continues to show the last active project. Focus another project to switch the file tree. Keyboard focus stays on a page tab after Alt+Arrow, so you can continue navigating without clicking.
 
-**File → Open Recent → Recently Closed Windows** keeps the last ten eligible windows locally per profile, newest first. It includes standalone projects and Working Areas containing projects, not empty windows or individual tile closes. Choosing a window restores its arrangement in a new window. Successful recovery removes the entry; failed recovery leaves it for retry. Automatic session restore removes matching entries. **Clear Recently Opened** also clears this history.
+**File → Open Recent** and the **Open Recent** picker separate **Recently Closed Working Areas** from **Recently Closed Standalone Windows**. Each list keeps its own ten most recent windows per profile. Even a one-project Working Area stays in the first list. Entries show the close time; a Working Area shows its project count, up to three names and how many more it contained. Search the picker for any project name, including those beyond the preview. Independent terminals and extra views do not count as projects.
+
+Empty windows and individual tile closes are excluded. Choosing a window restores its arrangement in a new window. Successful recovery removes the entry; failed recovery leaves it for retry. Automatic session restore removes matching entries. **Clear Recently Opened** also clears both lists.
 
 Use **Open Project Multiplexer** from the Command Palette to select project folders, or launch explicitly:
 

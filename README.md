@@ -45,7 +45,7 @@ Download latest release here:
 [More info / helpful tips are here.](https://github.com/VSCodium/vscodium/blob/master/docs/index.md)
 ### Custom desktop project layout
 
-In this checkout, a new empty desktop window starts as a [Working Area](docs/usage.md#project-multiplexer) with Project Hub and Atlas in one tile. Atlas loads on selection. Add independent local or SSH projects, files, terminals and extension views, or recover an entire project window from **File → Open Recent → Recently Closed Windows**. Direct project opens and session restore keep their existing routing. This feature is specific to builds from this checkout, not the upstream downloads above.
+In this checkout, a new empty desktop window starts as a [Working Area](docs/usage.md#project-multiplexer) with Project Hub and Atlas in one tile. Atlas loads on selection. Add independent local or SSH projects, files, terminals and extension views. **File → Open Recent** lists recently closed Working Areas separately from standalone windows, with project names and counts. Direct project opens and session restore keep their existing routing. This feature is specific to builds from this checkout, not the upstream downloads above.
 
 Selecting Project Hub or Atlas keeps the last active project's files available in Explorer, whether the pages share a tile or are split.
 

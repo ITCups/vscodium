@@ -1,0 +1,489 @@
+diff --git a/src/vs/base/browser/ui/menu/menu.ts b/src/vs/base/browser/ui/menu/menu.ts
+--- a/src/vs/base/browser/ui/menu/menu.ts
++++ b/src/vs/base/browser/ui/menu/menu.ts
+@@ -912,15 +912,8 @@
+ 		// Start with horizontal
+ 		ret.left = layout(windowDimensions.width, submenu.width, { position: expandDirection.horizontal === HorizontalDirection.Right ? LayoutAnchorPosition.Before : LayoutAnchorPosition.After, offset: entry.left, size: entry.width }).position;
+ 
+-		// We don't have enough room to layout the menu fully, so we are overlapping the menu
+-		if (ret.left >= entry.left && ret.left < entry.left + entry.width) {
+-			if (entry.left + 10 + submenu.width <= windowDimensions.width) {
+-				ret.left = entry.left + 10;
+-			}
+-
+-			entry.top += 10;
+-			entry.height = 0;
+-		}
++		// When neither side fits, layout already pins the submenu to the viewport edge.
++		// Moving it back over the parent would hide adjacent items from the pointer.
+ 
+ 		// Now that we have a horizontal position, try layout vertically
+ 		ret.top = layout(windowDimensions.height, submenu.height, { position: LayoutAnchorPosition.Before, offset: entry.top, size: 0 }).position;
+diff --git a/src/vs/base/test/browser/ui/menu/menu.test.ts b/src/vs/base/test/browser/ui/menu/menu.test.ts
+--- a/src/vs/base/test/browser/ui/menu/menu.test.ts
++++ b/src/vs/base/test/browser/ui/menu/menu.test.ts
+@@ -20,6 +20,27 @@
+ 	teardown(() => {
+ 		sinon.restore();
+ 		ModifierKeyEmitter.getInstance().resetKeyStatus();
++	});
++
++	test('a wide submenu leaves the neighboring parent labels reachable when neither side fits', () => {
++		const host = append(document.body, $('div'));
++		disposables.add(toDisposable(() => host.remove()));
++		const child = toAction({ id: 'restore', label: 'Restore', run: () => undefined });
++		const menu = disposables.add(new Menu(host, [
++			new SubmenuAction('areas', 'Working Areas', [child]),
++			new SubmenuAction('standalone', 'Standalone Windows', [child])
++		], {}, unthemedMenuStyles));
++		const width = getWindow(host).innerWidth;
++		const original = HTMLElement.prototype.getBoundingClientRect;
++		sinon.stub(HTMLElement.prototype, 'getBoundingClientRect').callsFake(function (this: HTMLElement) {
++			if (this.classList.contains('monaco-submenu')) { return new DOMRect(0, 0, width * 0.4, 60); }
++			if (this.classList.contains('action-item')) { return new DOMRect(width * 0.25, 100, width * 0.45, 24); }
++			return original.call(this);
++		});
++		menu.focus(true);
++		menu.trigger(0);
++		const submenu = host.querySelector<HTMLElement>('.monaco-submenu')!;
++		assert.ok(parseFloat(submenu.style.left) >= width * 0.59, 'submenu should only overlap the right edge, not the parent labels');
+ 	});
+ 
+ 	for (const submenu of [false, true]) {
+diff --git a/src/vs/platform/menubar/common/menubar.ts b/src/vs/platform/menubar/common/menubar.ts
+--- a/src/vs/platform/menubar/common/menubar.ts
++++ b/src/vs/platform/menubar/common/menubar.ts
+@@ -62,7 +62,7 @@
+ 	let changed: MenubarMenuItem[] | undefined;
+ 	for (let i = 0; i < menu.items.length; i++) {
+ 		const item = menu.items[i];
+-		if (item.id === 'recentlyClosedWindows' || 'entryId' in item) {
++		if (item.id === 'recentlyClosedWindows' || item.id === 'recentlyClosedWorkingAreas' || 'entryId' in item) {
+ 			changed ??= menu.items.slice(0, i);
+ 			if (menu.items[i + 1]?.id === 'vscode.menubar.separator') { i++; }
+ 			continue;
+diff --git a/src/vs/platform/menubar/electron-main/menubar.ts b/src/vs/platform/menubar/electron-main/menubar.ts
+--- a/src/vs/platform/menubar/electron-main/menubar.ts
++++ b/src/vs/platform/menubar/electron-main/menubar.ts
+@@ -512,7 +512,7 @@
+ 			if (isMenubarMenuItemSeparator(item)) {
+ 				menu.append(__separator__());
+ 			} else if (isMenubarMenuItemSubmenu(item)) {
+-				if (item.id === 'recentlyClosedWindows' && (this.noActiveMainWindow || !this.windowsMainService.getWindowCount())) { return; }
++				if ((item.id === 'recentlyClosedWindows' || item.id === 'recentlyClosedWorkingAreas') && (this.noActiveMainWindow || !this.windowsMainService.getWindowCount())) { return; }
+ 				const submenu = new Menu();
+ 				const submenuItem = new MenuItem({ label: this.mnemonicLabel(item.label), submenu });
+ 				this.setMenu(submenu, item.submenu.items);
+diff --git a/src/vs/platform/multiplexer/common/closedWindows.ts b/src/vs/platform/multiplexer/common/closedWindows.ts
+--- a/src/vs/platform/multiplexer/common/closedWindows.ts
++++ b/src/vs/platform/multiplexer/common/closedWindows.ts
+@@ -89,7 +89,7 @@
+ }
+ 
+ export function closedWindowSummary(record: ClosedWindowRecord): IClosedWindowSummary {
+-	return { id: record.id, closedAt: record.closedAt, projects: record.projects.filter(p => p.kind !== 'terminal').map(p => {
++	return { id: record.id, kind: record.layout ? 'workingArea' : 'standalone', closedAt: record.closedAt, projects: record.projects.filter(p => p.kind !== 'terminal').map(p => {
+ 		const uri = URI.parse(p.uri);
+ 		const name = basename(uri) || uri.path;
+ 		return p.state.remoteAuthority ? `${name} [${p.state.remoteAuthority}]` : name;
+diff --git a/src/vs/platform/multiplexer/electron-main/closedWindowsStore.ts b/src/vs/platform/multiplexer/electron-main/closedWindowsStore.ts
+--- a/src/vs/platform/multiplexer/electron-main/closedWindowsStore.ts
++++ b/src/vs/platform/multiplexer/electron-main/closedWindowsStore.ts
+@@ -8,6 +8,17 @@
+ import { closedWindowSummary, parseClosedWindow, type ClosedWindowRecord } from '../common/closedWindows.js';
+ 
+ const key = 'multiplexer.closedWindows.v1';
++// Separate quotas also apply when provisional closes are visible before reconciliation.
++function recentByKind(entries: ClosedWindowRecord[]): ClosedWindowRecord[] {
++	const counts = new Map<string, number>();
++	return entries.sort((a, b) => b.closedAt - a.closedAt).filter(entry => {
++		const key = (entry.layout ? 'area:' : 'standalone:') + entry.profileId;
++		const count = counts.get(key) ?? 0;
++		counts.set(key, count + 1);
++		return count < 10;
++	});
++}
++
+ export class ClosedWindowsStore extends Disposable {
+ 	private entries: ClosedWindowRecord[] = [];
+ 	private provisional: ClosedWindowRecord[] = [];
+@@ -38,8 +49,7 @@
+ 	list(profile: string) {
+ 		// On macOS a last-window close may not quit. It remains selectable in another
+ 		// window this session, but cannot evict older manual closes before next startup.
+-		return [...this.provisional.filter(e => !this.startup.has(e.id)), ...this.entries].filter(e => e.profileId === profile)
+-			.sort((a, b) => b.closedAt - a.closedAt).slice(0, 10).map(closedWindowSummary);
++		return recentByKind([...this.provisional.filter(e => !this.startup.has(e.id)), ...this.entries].filter(e => e.profileId === profile)).map(closedWindowSummary);
+ 	}
+ 
+ 	commit(record: ClosedWindowRecord, provisional: boolean, generation: string): void {
+@@ -88,12 +98,7 @@
+ 	}
+ 
+ 	private trim(): void {
+-		const counts = new Map<string, number>();
+-		this.entries = this.entries.sort((a, b) => b.closedAt - a.closedAt).filter(e => {
+-			const count = counts.get(e.profileId) ?? 0;
+-			counts.set(e.profileId, count + 1);
+-			return count < 10;
+-		});
++		this.entries = recentByKind(this.entries);
+ 	}
+ 	private persist(): void {
+ 		if (this.entries.length || this.provisional.length) { this.storage.setItem(key, { entries: this.entries, provisional: this.provisional }); }
+diff --git a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts b/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
+--- a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
++++ b/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
+@@ -33,6 +33,19 @@
+ }
+ suite('Recently closed windows', () => {
+ 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
++	test('a single-project Working Area survives ten newer standalone closes and restart', () => {
++		const storage = disk();
++		const store = disposables.add(new ClosedWindowsStore(storage));
++		const area = snapshot(1);
++		const layout = createLayout({ id: 'project', content: { kind: 'project' }, runtimeTarget: { id: 'runtime', label: 'project', workspace: uri } });
++		const generation = store.generation('default');
++		store.commit({ ...area, layout }, false, generation);
++		for (let i = 2; i <= 12; i++) { store.commit(snapshot(i), false, generation); }
++		const entries = disposables.add(new ClosedWindowsStore(storage)).list('default');
++		assert.deepStrictEqual(entries.filter(e => e.kind === 'standalone').map(e => e.closedAt), [12, 11, 10, 9, 8, 7, 6, 5, 4, 3]);
++		assert.deepStrictEqual(entries.filter(e => e.kind === 'workingArea'), [{ id: area.id, closedAt: 1, kind: 'workingArea', projects: ['proj'] }]);
++	});
++
+ 	test('reconciles exact restored window identities before evicting manual closes and isolates profiles', () => {
+ 		const storage = disk();
+ 		const store = disposables.add(new ClosedWindowsStore(storage));
+diff --git a/src/vs/platform/workspaces/common/workspaces.ts b/src/vs/platform/workspaces/common/workspaces.ts
+--- a/src/vs/platform/workspaces/common/workspaces.ts
++++ b/src/vs/platform/workspaces/common/workspaces.ts
+@@ -53,6 +53,7 @@
+ }
+ 
+ export interface IClosedWindowSummary {
++	readonly kind: 'workingArea' | 'standalone';
+ 	readonly id: string;
+ 	readonly closedAt: number;
+ 	readonly projects: readonly string[];
+diff --git a/src/vs/workbench/browser/actions/windowActions.ts b/src/vs/workbench/browser/actions/windowActions.ts
+--- a/src/vs/workbench/browser/actions/windowActions.ts
++++ b/src/vs/workbench/browser/actions/windowActions.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { localize, localize2 } from '../../../nls.js';
++import { truncateMiddle } from '../../../base/common/strings.js';
+ import { IWindowOpenable } from '../../../platform/window/common/window.js';
+ import { IDialogService } from '../../../platform/dialogs/common/dialogs.js';
+ import { MenuRegistry, MenuId, Action2, registerAction2 } from '../../../platform/actions/common/actions.js';
+@@ -40,10 +41,25 @@
+ 
+ export const inRecentFilesPickerContextKey = 'inRecentFilesPicker';
+ 
+-export function formatClosedWindowLabel(entry: IClosedWindowSummary): string {
+-	const names = entry.projects.slice(0, 3).join(', ');
+-	const projects = entry.projects.length > 3 ? localize('closedWindowProjects', "{0} ({1} projects)", names, entry.projects.length) : names;
+-	return localize('closedWindowLabel', "{0} — {1}", projects, new Date(entry.closedAt).toLocaleString());
++export function closedWindowGroups(entries: readonly IClosedWindowSummary[]) {
++	return [
++		{ id: 'recentlyClosedWorkingAreas', label: localize('recentlyClosedWorkingAreas', "Recently Closed Working Areas"), entries: entries.filter(e => e.kind === 'workingArea') },
++		{ id: 'recentlyClosedWindows', label: localize('recentlyClosedWindows', "Recently Closed Standalone Windows"), entries: entries.filter(e => e.kind === 'standalone') }
++	].filter(group => group.entries.length);
++}
++
++export function formatClosedWindowLabel(entry: IClosedWindowSummary, compact = false): string {
++	const count = entry.projects.length;
++	// Long third-level menus can cover both history groups instead of opening alongside them.
++	const limit = compact && entry.projects.slice(0, 3).join(', ').length > 24 ? 2 : 3;
++	const names = entry.projects.slice(0, limit).map(name => compact ? truncateMiddle(name, count === 1 ? 30 : 12) : name).join(', ');
++	const preview = count > limit ? localize('moreClosedProjects', "{0} +{1} more", names, count - limit) : names;
++	const projects = entry.kind === 'standalone' ? names : count === 1
++		? localize('closedAreaProject', "1 project: {0}", preview)
++		: localize('closedAreaProjects', "{0} projects: {1}", count, preview);
++	if (!compact) { return projects; }
++	const time = new Date(entry.closedAt).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'short' });
++	return localize('closedWindowLabel', "{0} — {1}", projects, time);
+ }
+ 
+ interface IClosedWindowPick extends IQuickPickItem { readonly entryId: string }
+@@ -185,7 +201,15 @@
+ 		const fileSeparator: IQuickPickSeparator = { type: 'separator', label: localize('files', "files") };
+ 		const picks: (IRecentlyOpenedPick | IClosedWindowPick | IQuickPickSeparator)[] = [workspaceSeparator, ...workspacePicks, fileSeparator, ...filePicks];
+ 		if (recentlyOpened.closedWindows?.length && workspacesService.reopenClosedWindow) {
+-			picks.push({ type: 'separator', label: localize('recentlyClosedWindows', "Recently Closed Windows") }, ...recentlyOpened.closedWindows.map(entry => ({ label: formatClosedWindowLabel(entry), entryId: entry.id })));
++			for (const group of closedWindowGroups(recentlyOpened.closedWindows)) {
++				picks.push({ type: 'separator', label: group.label });
++				for (const entry of group.entries) {
++					const time = new Date(entry.closedAt).toLocaleString();
++					const names = entry.projects.join(', ');
++					const detail = entry.projects.length > 3 ? localize('closedWindowDetails', "{0} — {1}", time, entry.projects.slice(3).join(', ')) : time;
++					picks.push({ label: formatClosedWindowLabel(entry), detail, tooltip: names, entryId: entry.id });
++				}
++			}
+ 		}
+ 
+ 		const pick = await quickInputService.pick<IRecentlyOpenedPick | IClosedWindowPick>(picks, {
+@@ -193,6 +217,7 @@
+ 			activeItem: [...workspacePicks, ...filePicks][autoFocusSecondEntry ? 1 : 0],
+ 			placeHolder: isMacintosh ? localize('openRecentPlaceholderMac', "Select to open (hold Cmd-key to force new window or Option-key for same window)") : localize('openRecentPlaceholder', "Select to open (hold Ctrl-key to force new window or Alt-key for same window)"),
+ 			matchOnDescription: true,
++			matchOnDetail: true,
+ 			sortByLabel: false,
+ 			onKeyMods: mods => keyMods = mods,
+ 			quickNavigate: this.isQuickNavigate() ? { keybindings: keybindingService.lookupKeybindings(this.desc.id) } : undefined,
+diff --git a/src/vs/workbench/browser/parts/titlebar/menubarControl.ts b/src/vs/workbench/browser/parts/titlebar/menubarControl.ts
+--- a/src/vs/workbench/browser/parts/titlebar/menubarControl.ts
++++ b/src/vs/workbench/browser/parts/titlebar/menubarControl.ts
+@@ -36,7 +36,7 @@
+ import { IsWebContext } from '../../../../platform/contextkey/common/contextkeys.js';
+ import { ICommandService } from '../../../../platform/commands/common/commands.js';
+ import { ITelemetryService } from '../../../../platform/telemetry/common/telemetry.js';
+-import { formatClosedWindowLabel, OpenRecentAction } from '../../actions/windowActions.js';
++import { closedWindowGroups, formatClosedWindowLabel, OpenRecentAction } from '../../actions/windowActions.js';
+ import { isICommandActionToggleInfo } from '../../../../platform/action/common/action.js';
+ import { getFlatContextMenuActions } from '../../../../platform/actions/browser/menuEntryActionViewItem.js';
+ import { defaultMenuStyles } from '../../../../platform/theme/browser/defaultStyles.js';
+@@ -48,8 +48,8 @@
+ export type IClosedWindowAction = IAction & { readonly entryId: string };
+ 
+ export class ClosedWindowSubmenu extends SubmenuAction {
+-	constructor(readonly entries: readonly IClosedWindowAction[]) {
+-		super('recentlyClosedWindows', localize('recentlyClosedWindows', "Recently Closed Windows"), entries);
++	constructor(id: string, label: string, readonly entries: readonly IClosedWindowAction[]) {
++		super(id, label, entries);
+ 	}
+ }
+ 
+@@ -187,10 +187,13 @@
+ 
+ 		const result = [];
+ 		if (this.recentlyOpened.closedWindows?.length && this.workspacesService.reopenClosedWindow) {
+-			result.push(new ClosedWindowSubmenu(this.recentlyOpened.closedWindows.map(entry => {
+-				const label = unmnemonicLabel(formatClosedWindowLabel(entry));
+-				return Object.assign(toAction({ id: 'reopenClosedWindow', label, run: () => this.workspacesService.reopenClosedWindow!(entry.id).catch(error => this.notificationService.error(error)) }), { entryId: entry.id });
+-			})), new Separator());
++			for (const group of closedWindowGroups(this.recentlyOpened.closedWindows)) {
++				result.push(new ClosedWindowSubmenu(group.id, group.label, group.entries.map(entry => {
++					const label = unmnemonicLabel(formatClosedWindowLabel(entry, true));
++					return Object.assign(toAction({ id: 'reopenClosedWindow', label, run: () => this.workspacesService.reopenClosedWindow!(entry.id).catch(error => this.notificationService.error(error)) }), { entryId: entry.id });
++				})));
++			}
++			result.push(new Separator());
+ 		}
+ 
+ 		if (workspaces.length > 0) {
+diff --git a/src/vs/workbench/contrib/projectArea/browser/buttonPress.ts b/src/vs/workbench/contrib/projectArea/browser/buttonPress.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/workbench/contrib/projectArea/browser/buttonPress.ts
+@@ -0,0 +1,46 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) Microsoft Corporation. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { addDisposableListener, getWindow, isHTMLElement } from '../../../../base/browser/dom.js';
++import { RunOnceScheduler } from '../../../../base/common/async.js';
++import { Disposable, DisposableStore } from '../../../../base/common/lifecycle.js';
++
++/** A refresh must not replace the pressed button between pointerdown and the browser's click. */
++export class ButtonPress extends Disposable {
++	private readonly gesture = this._register(new DisposableStore());
++	private pressed = false;
++	private pending = false;
++
++	constructor(root: HTMLElement, refresh: () => void) {
++		super();
++		const release = this._register(new RunOnceScheduler(() => {
++			this.gesture.clear();
++			this.pressed = false;
++			if (this.pending) {
++				this.pending = false;
++				refresh();
++			}
++		}, 0));
++		this._register(addDisposableListener(root, 'pointerdown', event => {
++			if (event.button !== 0 || !event.isPrimary || !isHTMLElement(event.target) || !event.target.closest('button')) { return; }
++			release.cancel();
++			this.gesture.clear();
++			this.pressed = true;
++			const win = getWindow(root);
++			const end = () => release.schedule();
++			this.gesture.add(addDisposableListener(win, 'pointerup', e => { if (e.pointerId === event.pointerId) { end(); } }, true));
++			this.gesture.add(addDisposableListener(win, 'pointercancel', end, true));
++			this.gesture.add(addDisposableListener(win, 'blur', end));
++			this.gesture.add(addDisposableListener(win, 'dragstart', end, true));
++			this.gesture.add(addDisposableListener(win, 'pointermove', e => { if (!e.buttons) { end(); } }, true));
++		}, true));
++	}
++
++	deferRefresh(): boolean {
++		if (!this.pressed) { return false; }
++		this.pending = true;
++		return true;
++	}
++}
+diff --git a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
+--- a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
++++ b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { $, addDisposableListener, Dimension } from '../../../../base/browser/dom.js';
++import { ButtonPress } from './buttonPress.js';
+ import { Action, Separator } from '../../../../base/common/actions.js';
+ import { Sequencer } from '../../../../base/common/async.js';
+ import type { URI } from '../../../../base/common/uri.js';
+@@ -77,6 +78,7 @@
+ export class TerminalUtilityEditor extends Disposable {
+ 	private readonly gridContainer: HTMLElement;
+ 	private readonly panesLayer: HTMLElement;
++	private readonly tabPress: ButtonPress;
+ 	private readonly sashesLayer: HTMLElement;
+ 	private readonly emptyState: HTMLElement;
+ 	private readonly previewOverlay: SplitTreePreviewOverlay;
+@@ -121,6 +123,9 @@
+ 		this.container.setAttribute('data-split-tree-inner-host', 'terminal');
+ 		this.gridContainer = this.container.appendChild($('.project-area-terminal-grid'));
+ 		this.panesLayer = this.gridContainer.appendChild($('.project-area-terminal-panes'));
++		this.tabPress = this._register(new ButtonPress(this.panesLayer, () => {
++			if (!this.input.isDisposed()) { this.refreshAllPaneTabs(); }
++		}));
+ 		this.sashesLayer = this.gridContainer.appendChild($('.project-area-terminal-sashes'));
+ 		this.emptyState = this.gridContainer.appendChild($('.project-area-terminal-empty'));
+ 		this.emptyState.hidden = true;
+@@ -413,6 +418,7 @@
+ 	}
+ 
+ 	private renderPaneTabs(host: TerminalPaneHost, itemIds: readonly string[], activeItemId: string): void {
++		if (host.tabsContainer.childElementCount && this.tabPress.deferRefresh()) { return; }
+ 		host.tabListeners.clear();
+ 		host.tabsContainer.replaceChildren();
+ 		if (this.input.isDisposed()) { return; }
+@@ -483,9 +489,10 @@
+ 
+ 			host.tabListeners.add(addDisposableListener(closeButton, 'click', event => {
+ 				event.stopPropagation();
++				if (this.input.isDisposed() || this.input.getTerminalById(terminalId) !== terminal) { return; }
+ 				if (terminal instanceof TerminalEditorInput && terminal.terminalInstance) {
+ 					void this.terminalService.safeDisposeTerminal(terminal.terminalInstance).catch(error => this.notificationService.error(error));
+-				} else if (!this.input.isDisposed()) {
++				} else {
+ 					this.input.removeTerminal(terminal);
+ 				}
+ 			}));
+diff --git a/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
+--- a/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
++++ b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
+@@ -85,6 +85,7 @@
+ 		const instantiation = workbenchInstantiationService(undefined, store);
+ 		const createdEditors: FakeTerminalEditor[] = [];
+ 		const activeInstances: ITerminalInstance[] = [];
++		const closed: ITerminalInstance[] = [];
+ 		const launches: unknown[] = [];
+ 		const created = new Map<string, TerminalEditorInput>();
+ 		const attentionByInstance = new Map<number, ResolvedTerminalAttention>();
+@@ -106,7 +107,7 @@
+ 				created.set(input.resource.path, input);
+ 				return input.terminalInstance!;
+ 			},
+-			safeDisposeTerminal: async () => undefined
++			safeDisposeTerminal: async (instance: ITerminalInstance) => { closed.push(instance); }
+ 		});
+ 
+ 		const realCreateInstance = instantiation.createInstance.bind(instantiation);
+@@ -135,8 +136,26 @@
+ 		const editor = store.add(childInstantiation.createInstance(TerminalUtilityEditor, container, group, areaInput));
+ 		editor.layout(new Dimension(800, 400));
+ 
+-		return { container, areaInput, editor, createdEditors, activeInstances, attentionByInstance, onDidChangeAttention, launches };
++		return { container, areaInput, editor, createdEditors, activeInstances, attentionByInstance, onDidChangeAttention, launches, closed };
+ 	}
++
++	test('attention refresh between press and release preserves the inactive terminal close target', async () => {
++		const h = createHarness();
++		const first = createTerminalInput('first', 1);
++		h.areaInput.setTerminalInput(first);
++		h.areaInput.setTerminalInput(createTerminalInput('second', 2));
++		await h.editor.show({}, CancellationToken.None);
++		const selector = '.project-area-terminal-tab-close';
++		const button = h.container.querySelector<HTMLButtonElement>(selector)!;
++		button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, isPrimary: true }));
++		h.onDidChangeAttention.fire();
++		await h.editor.show({}, CancellationToken.None);
++		assert.strictEqual(h.container.querySelector(selector), button);
++		assert.deepStrictEqual(h.closed, []);
++		button.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, isPrimary: true }));
++		button.click();
++		assert.deepStrictEqual(h.closed, [first.terminalInstance]);
++	});
+ 
+ 	test('tab inherits the active pane; split inherits the largest pane and focuses its new shell', async () => {
+ 		const h = createHarness();
+diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+@@ -37,6 +37,7 @@
+ import { registerWorkbenchContribution2, WorkbenchPhase } from '../../common/contributions.js';
+ import { IViewDescriptorService } from '../../common/views.js';
+ import { enableProjectArea } from '../../contrib/projectArea/browser/projectArea.contribution.js';
++import { ButtonPress } from '../../contrib/projectArea/browser/buttonPress.js';
+ import { ProjectAreaEditorInput } from '../../contrib/projectArea/common/projectAreaEditorInput.js';
+ import { IEditorService } from '../../services/editor/common/editorService.js';
+ import { IEditorGroupsService } from '../../services/editor/common/editorGroupsService.js';
+@@ -380,6 +381,7 @@
+ 	private readonly client = this._register(new MultiplexerClient());
+ 	private readonly rendered = this._register(new DisposableStore());
+ 	private readonly root = mainWindow.document.createElement('div');
++	private readonly headerPress = this._register(new ButtonPress(this.root, () => this.render()));
+ 	private presentation: TilePresentation | undefined;
+ 	private started = false;
+ 	private disposed = false;
+@@ -724,6 +726,7 @@
+ 	private render(): void {
+ 		if (this.disposed) { return; }
+ 		if (this.dragging) { this.deferredRender = true; return; }
++		if (this.headerPress.deferRefresh()) { return; }
+ 		this.rendered.clear(); this.root.replaceChildren();
+ 		const snapshot = this.client.snapshot;
+ 		if (!snapshot?.enabled) { this.clearDocumentTint(); this.root.remove(); return; }
+diff --git a/src/vs/workbench/test/browser/parts/titlebar/menubarControl.test.ts b/src/vs/workbench/test/browser/parts/titlebar/menubarControl.test.ts
+--- a/src/vs/workbench/test/browser/parts/titlebar/menubarControl.test.ts
++++ b/src/vs/workbench/test/browser/parts/titlebar/menubarControl.test.ts
+@@ -65,7 +65,7 @@
+ 
+ 	closedMenu(recentlyOpened: IRecentlyOpened) {
+ 		this.recentlyOpened = recentlyOpened;
+-		return this.getOpenRecentActions().find((action): action is ClosedWindowSubmenu => action instanceof ClosedWindowSubmenu);
++		return this.getOpenRecentActions().filter((action): action is ClosedWindowSubmenu => action instanceof ClosedWindowSubmenu);
+ 	}
+ }
+ 
+@@ -87,12 +87,21 @@
+ 		});
+ 		const control = disposables.add(instantiationService.createInstance(TestMenubarControl));
+ 		const recent: IRecentlyOpened = { workspaces: [{ folderUri: URI.file('ordinary') }], files: [] };
+-		assert.strictEqual(control.closedMenu(recent), undefined);
+-		const menu = control.closedMenu({ ...recent, closedWindows: [{ id: 'newest', closedAt: 2, projects: ['A&B', 'B', 'C', 'D'] }, { id: 'previous', closedAt: 1, projects: ['D'] }] })!;
+-		assert.deepStrictEqual(menu.entries.map(e => e.entryId), ['newest', 'previous']);
+-		assert.match(menu.entries[0].label, /A&&B.*4 projects/);
+-		await menu.entries[1].run();
+-		assert.deepStrictEqual(opened, ['previous']);
++		assert.deepStrictEqual(control.closedMenu(recent), []);
++		const [areas, standalone] = control.closedMenu({ ...recent, closedWindows: [
++			{ id: 'newest', kind: 'workingArea', closedAt: 3, projects: ['A&B', 'B', 'C', 'D'] },
++			{ id: 'single', kind: 'standalone', closedAt: 2, projects: ['D'] },
++			{ id: 'previous', kind: 'workingArea', closedAt: 1, projects: ['D'] },
++			{ id: 'many', kind: 'workingArea', closedAt: 0, projects: ['ClickLab-02', 'ClickLab-03', 'ClickLab-04', 'ClickLab-05', 'ClickLab-06', 'ClickLab-07'] }
++		] });
++		assert.deepStrictEqual(areas.entries.map(e => e.entryId), ['newest', 'previous', 'many']);
++		assert.match(areas.entries[2].label, /6 projects: ClickLab-02, ClickLab-03 \+4 more/);
++		assert.match(areas.entries[0].label, /4 projects: A&&B, B, C \+1 more/);
++		assert.match(areas.entries[1].label, /1 project: D/);
++		assert.deepStrictEqual(standalone.entries.map(e => e.entryId), ['single']);
++		await areas.entries[1].run();
++		await standalone.entries[0].run();
++		assert.deepStrictEqual(opened, ['previous', 'single']);
+ 	});
+ 
+ 	test('bounds open recent menu labels without splitting surrogate pairs', () => {
