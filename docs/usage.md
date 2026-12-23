@@ -78,7 +78,13 @@ When the archive `VSCodium-linux-<arch>-<version>.tar.gz` is extracted, the main
 
 ## <a id="project-multiplexer"></a>Project Multiplexer
 
-In desktop builds from this checkout, run **Open Project Multiplexer** from the Command Palette and select project folders. Alternatively:
+When there is no session to restore, launching the desktop app without a target or choosing **New Window** opens a Working Area. **Project Hub** is selected; **Atlas** shares the tile but does not request access until selected. Opening a project from the Start Page adds a project tile without replacing the pages. Direct file, folder, workspace and link opens do not add starter pages.
+
+Drag a page tab to reorder it, drag it to an edge to split, or drop it on the other page’s header to regroup. **Split** and **Merge** do the same without dragging. Use the arrow keys to navigate, Alt+Arrow to reorder, and Delete to close a focused tab. Restoring a saved window respects its page order, splits, selection and closed pages. Use the Project Hub commands to open a closed page again.
+
+**File → Open Recent → Recently Closed Windows** keeps the last ten eligible windows locally per profile, newest first. It includes standalone projects and Working Areas containing projects, not empty windows or individual tile closes. Choosing a window restores its arrangement in a new window. Successful recovery removes the entry; failed recovery leaves it for retry. Automatic session restore removes matching entries. **Clear Recently Opened** also clears this history.
+
+Use **Open Project Multiplexer** from the Command Palette to select project folders, or launch explicitly:
 
 ```sh
 codium --project-multiplexer /path/to/project-a /path/to/project-b
@@ -121,7 +127,7 @@ Inside a working-area project:
 - **New Terminal Tab** (`Ctrl+K Ctrl+Shift+T`, `Cmd+K Cmd+Shift+T` on macOS) adds a tab to the last active pane. **Split Terminal** splits the largest pane, preferring the active pane on ties. The new shell goes right or below according to available columns and rows relative to 80×24. An empty view gets one shell. Both commands reveal Terminal and inherit the destination shell’s directory, falling back to the project root or independent account’s home.
 - These Terminal menu, Command Palette and keyboard actions use the current Working Area’s last focused tile. A separate nonterminal panel routes tabs and splits to its owner; without an owner they open an independent tile. An empty Working Area uses the local account. Standalone windows keep their native commands.
 - The project's **Terminal** tab uses the same native terminal service and persists its multi-pane split layout, working directories, and scrollback across reloads, VSCodium restarts (closing a Working Area window, quitting, or restarting for updates), and Combine/Detach. Tracked `agy` and `omp` sessions (via OSC 6337) can also resume automatically in their revived tabs via `multiplexer.terminalPersistence.resumeAgents` (`"auto"` default: staggered, deduplicated `agy --resume <id>` / `omp --resume=<id>`, `"prompt"`: one-click Resume notification, or `"off"`). Agent launch menus offer **Default terminal location** or **Project Terminal**; the latter opens as a new tab in the active pane of the project's nested Terminal tab.
-- **Open Active Editor as Working Tile** (and dragging file or upper-level panel tabs onto Working Area tile edges) promotes live files, terminals, Integrated Browser tabs, and extension panels into Working Area tiles. **Return to Project** returns its contents before removing the surface, while **Close** closes the tile directly. Opening **Atlas** via the Project Hub extension from inside a Working Area automatically opens or focuses a dedicated **Atlas** browser tile in the Working Area rather than opening inside the active project's Files tab.
+- **Open Active Editor as Working Tile** (and dragging file or upper-level panel tabs onto Working Area tile edges) promotes live files, terminals, Integrated Browser tabs, and extension panels into Working Area tiles. **Return to Project** returns its contents before removing the surface, while **Close** closes the tile directly. **Open Atlas** focuses its existing page wherever you placed it.
 - **Move View to Working Area** selects a native or extension-contributed view. When the interface must be recreated, the warning explains the state risk; Cancel leaves it in place. The owning extension host is retained.
 
 ### Hub Notifier terminal attention & click-to-jump

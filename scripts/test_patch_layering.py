@@ -33,6 +33,7 @@ CUSTOM_PATCHES = [
     PATCHES_DIR / "91-vscodium-internal-links.patch",
     PATCHES_DIR / "93-working-area-terminals.patch",
     PATCHES_DIR / "94-working-area-ctrl-tab.patch",
+    PATCHES_DIR / "95-working-area-startup-history.patch",
     PATCHES_DIR / "windows" / "92-build-nls-bounded-reads.patch",
 ]
 

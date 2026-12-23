@@ -187,6 +187,9 @@ Some users report Windows Defender detecting the VSCodium installer as `Cinjo` o
 
 ## <a id="project-multiplexer"></a>Project Multiplexer
 
+- **Project Hub or Atlas unavailable:** enable the Project Hub extension in this profile. For Atlas, check the configured authentication service and sign in, then choose **Retry**. You can still add a project or close the unavailable page.
+- **Recently closed window failed to reopen:** check the original profile, project paths, remote connection and trust, then retry from **Open Recent**. Terminal recovery preserves the arrangement, names and available working directories. A session must still be available and match the original ownership to reconnect; otherwise expect a fresh shell. History does not replay commands or keep a separate scrollback archive.
+
 - **Tile stays connecting or fails:** inspect its original error and resolver output. Manual **Retry** starts a fresh operation; restarting VSCodium does not repair authentication, trust or missing resolver/server prerequisites. Remote resolver extensions may perform internal retries in addition to the multiplexer’s three-attempt transient budget.
 - **SSH aliases use the same machine:** scheduling reads literal SSH configuration without executing `Match exec` or making discovery connections. Keep canonical `HostName` values consistent. Dynamic identity or DNS canonicalization is rejected rather than guessed.
 - **Custom SSH client/home:** identity discovery uses the native user SSH home and `remote.SSH.configFile`. For MSYS or another client with different home/Include syntax, select an explicit matching configuration with literal `HostName` entries; those alternate path semantics are not inferred. Use the same scheduling configuration for participating tile profiles.

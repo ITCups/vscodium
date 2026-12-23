@@ -45,7 +45,7 @@ Download latest release here:
 [More info / helpful tips are here.](https://github.com/VSCodium/vscodium/blob/master/docs/index.md)
 ### Custom desktop project layout
 
-This checkout adds an opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): independent local/SSH project, file, extension-view, terminal and utility tiles with spanning/resizable layouts and nested file tabs. Existing terminals can move into the working area; explicitly confirmed project recreation supports combine/detach with verified dirty buffers and original native terminal processes. Ordinary windows keep their existing behavior. This feature is specific to builds from this checkout, not the upstream download links above.
+In this checkout, a new empty desktop window starts as a [Working Area](docs/usage.md#project-multiplexer) with Project Hub and Atlas in one tile. Atlas loads on selection. Add independent local or SSH projects, files, terminals and extension views, or recover an entire project window from **File → Open Recent → Recently Closed Windows**. Direct project opens and session restore keep their existing routing. This feature is specific to builds from this checkout, not the upstream downloads above.
 
 In a Working Area, **Ctrl+Tab** switches between recently visited files, terminal sessions and panels in the same project, including its separate tiles. Hold **Ctrl** to see the [recent-tabs row](docs/usage.md#project-multiplexer).
 

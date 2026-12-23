@@ -21,18 +21,18 @@ Make every genuinely new, empty desktop window useful before a project opens. Gi
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [Project-independent surface groups and persistence](phase01_surface-groups.md) | pending |
-| 02 | [Live subtabs, docking and lazy Atlas](phase02_live-subtabs.md) | pending |
-| 03 | [Fresh-window startup and session restore](phase03_window-startup.md) | pending |
-| 04 | [Window and terminal snapshot capture](phase04_window-snapshots.md) | pending |
-| 05 | [Closed-window history and Open Recent](phase05_closed-history.md) | pending |
-| 06 | [Transactional reopen and terminal recovery](phase06_window-reopen.md) | pending |
+| 01 | [Project-independent surface groups and persistence](%5BCOMPLETED%5D_phase01_surface-groups.md) | done |
+| 02 | [Live subtabs, docking and lazy Atlas](%5BCOMPLETED%5D_phase02_live-subtabs.md) | done |
+| 03 | [Fresh-window startup and session restore](%5BCOMPLETED%5D_phase03_window-startup.md) | done |
+| 04 | [Window and terminal snapshot capture](%5BCOMPLETED%5D_phase04_window-snapshots.md) | done |
+| 05 | [Closed-window history and Open Recent](%5BCOMPLETED%5D_phase05_closed-history.md) | done |
+| 06 | [Transactional reopen and terminal recovery](%5BCOMPLETED%5D_phase06_window-reopen.md) | done |
 
 01 → 02 → 03 delivers startup. 04 depends on the persisted model in 01; 05 builds on 04. Integrate both paths in 06. Keep menu activation gated on the real reopen handler, never ship a dead menu item.
 
 ## Cross-phase constraints
 
-- Source paths below refer to the prepared `vscode/src/vs/` tree relative to this repository. Persist product and test changes in `patches/90-project-multiplexer.patch`, not only the prepared checkout. Preserve adjacent patch layers and concurrent changes. Check clean application with `scripts/test_patch_layering.py` after patch refresh; run the named focused TypeScript tests against the prepared sources, not just patch text.
+- Source paths below refer to the prepared `vscode/src/vs/` tree relative to this repository. Product and test changes live in `patches/95-working-area-startup-history.patch` after the terminal and Ctrl+Tab layers, rather than rewriting the shared base patch 90. Check clean application with `scripts/test_patch_layering.py` after patch refresh; run the focused TypeScript tests against the prepared sources, not just patch text.
 - Existing hosted surfaces depend on a real project renderer. The starter group must outlive removal of any project. Use the empty host workbench as its owner, distinct from project-owned surfaces. Prove this before building the full UI. No dummy folder, synthetic project in Recents, or relaxed renderer ownership checks.
 - Window restore, manual closed-window history and normal recent projects are separate. A window close is not an app quit, a tile close, a transfer, or a renderer reload. History is an immutable local snapshot, not a pointer to a mutable workspace or backup. Keep platform hot exit and unsaved recovery authoritative.
 - Recover terminal tabs, split order and sizes, names, active pane and working directories. Reconnect only verified available sessions; otherwise launch fresh ordinary shells. No extra scrollback archive, command replay, secret-bearing bootstrap URLs, cookies, environment dumps or promise to resurrect dead processes. Existing normal restart and agent-resume policies remain intact.
