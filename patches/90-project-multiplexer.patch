@@ -23796,7 +23796,7 @@ index 0000000..cd64415
 +		assert.strictEqual(tabs.length, 2);
 +		assert.strictEqual(tabs[0].dataset.attentionState, 'waiting');
 +		assert.strictEqual(tabs[0].dataset.attentionDetail, 'waiting_bg');
-+		assert.strictEqual(tabs[0].querySelector('.project-area-terminal-status-icon.waiting_bg')?.textContent, '◷');
++		assert.strictEqual(tabs[0].querySelector('.project-area-terminal-status-icon.waiting_bg')?.textContent, '◌');
 +		assert.ok(tabs[0].querySelector('button.project-area-terminal-tab-label')?.getAttribute('title')?.includes('1 subagent · 1 cmd'));
 +
 +		assert.strictEqual(tabs[1].dataset.attentionState, 'input');
