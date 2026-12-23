@@ -51,7 +51,7 @@ In a Working Area, **New Terminal** opens an independent shell on the focused ma
 
 In a project's **Files** tab, use **+ New File** when empty or **+** beside open tabs to start an untitled file.
 
-Trust dialogs and Quick Pick temporarily cover the working window without neighboring tiles obscuring them. Ordinary project windows expose their draggable **Project** handle in the status bar; tile headers provide the equivalent handle inside the working area.
+Window menus open above project headers. Trust dialogs and Quick Pick temporarily cover the working window without neighboring tiles obscuring them. Ordinary project windows expose their draggable **Project** handle in the status bar; tile headers provide the equivalent handle inside the working area.
 
 Custom builds need a matching remote server; upstream URLs may not contain it. The **VSCodium Working Area Server** companion packages the Linux x64 server for local transfer whenever a remote host lacks it. Its VSIX uses Project Hub's private release store; remote binaries, extensions and data live separately under `~/.vscodium-working-area-server`. See [offline Remote SSH setup and supported targets](docs/troubleshooting.md#custom-build-remote-ssh).
 

@@ -28734,12 +28734,12 @@ index 0000000..b5faacf
 +registerWorkbenchContribution2('workbench.contrib.nativeMultiplexer', MultiplexerContribution, WorkbenchPhase.BlockRestore);
 diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.css b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
 new file mode 100644
-index 0000000..606b649
+index 0000000..fffa553
 --- /dev/null
 +++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.css
 @@ -0,0 +1,262 @@
-+/* Native tile chrome stays above editor content without replacing shared workbench parts. */
-+.native-multiplexer { position: fixed; inset: 0; z-index: 2530; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
++/* Keep tile chrome above editors but below the titlebar menubar's stacking context (2500). */
++.native-multiplexer { position: fixed; inset: 0; z-index: 2499; pointer-events: none; font: var(--vscode-font-size) var(--vscode-font-family); color: var(--vscode-foreground); }
 +.multiplexer-overlay .native-multiplexer, .multiplexer-overlay .native-multiplexer * { pointer-events: none !important; }
 +body.multiplexer-tile-anchored-toasts .monaco-workbench > .notifications-toasts {
 +	right: var(--multiplexer-toast-right, 3px);
