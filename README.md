@@ -46,6 +46,9 @@ Download latest release here:
 ### Custom desktop project layout
 
 This checkout adds an opt-in [Project Multiplexer](docs/usage.md#project-multiplexer): independent local/SSH project, file, extension-view, terminal and utility tiles with spanning/resizable layouts and nested file tabs. Existing terminals can move into the working area; explicitly confirmed project recreation supports combine/detach with verified dirty buffers and original native terminal processes. Ordinary windows keep their existing behavior. This feature is specific to builds from this checkout, not the upstream download links above.
+
+In a project's **Files** tab, use **+ New File** when empty or **+** beside open tabs to start an untitled file.
+
 Trust dialogs and Quick Pick temporarily cover the working window without neighboring tiles obscuring them. Ordinary project windows expose their draggable **Project** handle in the status bar; tile headers provide the equivalent handle inside the working area.
 
 Custom builds need a matching remote server; upstream URLs may not contain it. The **VSCodium Working Area Server** companion packages the Linux x64 server for local transfer whenever a remote host lacks it. Its VSIX uses Project Hub's private release store; remote binaries, extensions and data live separately under `~/.vscodium-working-area-server`. See [offline Remote SSH setup and supported targets](docs/troubleshooting.md#custom-build-remote-ssh).

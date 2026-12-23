@@ -19202,10 +19202,10 @@ index b14fcb7..faa0452 100644
  			}
 diff --git a/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
 new file mode 100644
-index 0000000..f6e5248
+index 0000000..48b77c3
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
-@@ -0,0 +1,527 @@
+@@ -0,0 +1,539 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19268,7 +19268,8 @@ index 0000000..f6e5248
 +.project-area-files[hidden],
 +.project-area-utilities[hidden],
 +.project-area-body > [hidden] { display: none !important; }
-+.project-area-empty { padding: 24px; color: var(--vscode-descriptionForeground); }
++.project-area-file-tabs { display: flex; overflow-x: auto; }
++.project-area-file-add { flex: 0 0 auto; }
 +
 +/* Multi-pane split-tree nested Terminal layout */
 +.project-area-terminal-grid {
@@ -19336,6 +19337,7 @@ index 0000000..f6e5248
 +
 +.project-area-terminal-tab-label,
 +.project-area-terminal-tab-close,
++.project-area-file-add,
 +.project-area-terminal-action {
 +	font: inherit;
 +	font-size: 12px;
@@ -19374,12 +19376,15 @@ index 0000000..f6e5248
 +}
 +
 +.project-area-terminal-tab:hover,
++.project-area-file-add:hover,
 +.project-area-terminal-action:hover {
 +	background: var(--vscode-tab-hoverBackground);
 +}
 +
 +.project-area-terminal-tab-label:focus-visible,
 +.project-area-terminal-tab-close:focus-visible,
++.project-area-file-add:focus-visible,
++.project-area-empty-add:focus-visible,
 +.project-area-terminal-action:focus-visible {
 +	outline: 1px solid var(--vscode-focusBorder);
 +	outline-offset: -2px;
@@ -19392,6 +19397,7 @@ index 0000000..f6e5248
 +	padding: 0 2px;
 +}
 +
++.project-area-file-add,
 +.project-area-terminal-action {
 +	display: inline-flex;
 +	align-items: center;
@@ -19406,12 +19412,16 @@ index 0000000..f6e5248
 +	overflow: hidden;
 +}
 +
++.project-area-empty,
 +.project-area-terminal-empty {
 +	position: absolute;
 +	inset: 0;
 +	display: flex;
 +	align-items: center;
 +	justify-content: center;
++}
++
++.project-area-terminal-empty {
 +	background: var(--vscode-terminal-background, var(--vscode-editor-background));
 +}
 +
@@ -19419,6 +19429,7 @@ index 0000000..f6e5248
 +	display: none !important;
 +}
 +
++.project-area-empty-add,
 +.project-area-terminal-empty-add {
 +	font: inherit;
 +	padding: 6px 14px;
@@ -19429,6 +19440,7 @@ index 0000000..f6e5248
 +	border: 1px solid var(--vscode-button-border, transparent);
 +}
 +
++.project-area-empty-add:hover,
 +.project-area-terminal-empty-add:hover {
 +	background: var(--vscode-button-hoverBackground);
 +}
@@ -19974,10 +19986,10 @@ index 0000000..4c46b85
 +});
 diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
 new file mode 100644
-index 0000000..c461936
+index 0000000..3070bc1
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
-@@ -0,0 +1,614 @@
+@@ -0,0 +1,637 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -20010,6 +20022,7 @@ index 0000000..c461936
 +import { EditorExtensions, EditorInputCapabilities, IEditorControl, IEditorOpenContext, IVisibleEditorPane } from '../../../common/editor.js';
 +import { EditorInput } from '../../../common/editor/editorInput.js';
 +import { IEditorGroup } from '../../../services/editor/common/editorGroupsService.js';
++import { ITextEditorService } from '../../../services/textfile/common/textEditorService.js';
 +import { ProjectAreaBaseUtility, ProjectAreaEditorInput } from '../common/projectAreaEditorInput.js';
 +import { TerminalEditorInput } from '../../terminal/browser/terminalEditorInput.js';
 +import { PanelUtility, PanelUtilityEditor } from './panelUtilityEditors.js';
@@ -20047,6 +20060,7 @@ index 0000000..c461936
 +	private cancellation = new CancellationTokenSource();
 +	private terminal: { host: TerminalUtilityEditor; container: HTMLElement } | undefined;
 +	private utilityBar!: HTMLElement;
++	private fileBar!: HTMLElement;
 +	private fileTabs!: HTMLElement;
 +	private body!: HTMLElement;
 +	private empty!: HTMLElement;
@@ -20121,7 +20135,8 @@ index 0000000..c461936
 +				: [];
 +			this.navigateTabs(event, [...this.utilities.values(), ...panelButtons]);
 +		}));
-+		this.fileTabs = parent.appendChild($('.project-area-files', { role: 'tablist', 'aria-label': localize('openFiles', "Open Files") }));
++		this.fileBar = parent.appendChild($('.project-area-files'));
++		this.fileTabs = this.fileBar.appendChild($('.project-area-file-tabs', { role: 'tablist', 'aria-label': localize('openFiles', "Open Files") }));
 +		this._register(addDisposableListener(this.fileTabs, 'keydown', event => {
 +			if (!(this.input instanceof ProjectAreaEditorInput)) { return; }
 +			if (event.altKey && event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
@@ -20137,7 +20152,27 @@ index 0000000..c461936
 +		}));
 +		this.body = parent.appendChild($('.project-area-body', { role: 'tabpanel' }));
 +		this.body.id = `project-area-${this.group.id}-body`;
-+		this.empty = this.body.appendChild($('.project-area-empty', {}, localize('emptyFiles', "Open a file to begin editing.")));
++		this.empty = this.body.appendChild($('.project-area-empty'));
++		const title = localize('newFile', "New File");
++		const emptyButton = this.empty.appendChild($('button.project-area-empty-add', {
++			type: 'button', 'aria-label': title
++		}, localize('newFileEmptyAction', "+ New File")));
++		const addButton = this.fileBar.appendChild($('button.project-area-file-add', {
++			type: 'button', title, 'aria-label': title
++		}, $('span.codicon.codicon-add', { 'aria-hidden': 'true' })));
++		const createFile = () => this.createFile().catch(error => this.notificationService.error(error));
++		this._register(addDisposableListener(emptyButton, 'click', createFile));
++		this._register(addDisposableListener(addButton, 'click', createFile));
++	}
++
++	private async createFile(): Promise<void> {
++		const input = this.input;
++		if (!(input instanceof ProjectAreaEditorInput) || input.activeUtility !== 'files') { return; }
++		const child = input.openFile(this.instantiationService.invokeFunction(accessor =>
++			accessor.get(ITextEditorService).createTextEditor({ resource: undefined })));
++		await this.updates.queue(async () => {
++			if (this.input === input && this.isVisible() && input.activeChild === child) { this.focus(); }
++		});
 +	}
 +
 +	private updateTerminalAttentionBadge(): void {
@@ -20381,7 +20416,7 @@ index 0000000..c461936
 +			tab.close.setAttribute('aria-label', localize('closePanel', "Close {0}", panel.getName()));
 +		}
 +		this.utilityBar.hidden = !!input.standaloneUtility;
-+		this.fileTabs.hidden = input.activeUtility !== 'files';
++		this.fileBar.hidden = input.activeUtility !== 'files' || input.files.length === 0;
 +	}
 +
 +	private async mountChildEditor(input: ProjectAreaEditorInput, child: EditorInput, isStillActive: () => boolean): Promise<EditorPane | undefined> {
@@ -20558,7 +20593,7 @@ index 0000000..c461936
 +	layout(dimension: Dimension, position?: IDomPosition): void {
 +		this.dimension = dimension;
 +		if (position) { this.position = position; }
-+		const headerHeight = (this.input instanceof ProjectAreaEditorInput && this.input.standaloneUtility ? 0 : 35) + (this.fileTabs.hidden ? 0 : 35);
++		const headerHeight = (this.input instanceof ProjectAreaEditorInput && this.input.standaloneUtility ? 0 : 35) + (this.fileBar.hidden ? 0 : 35);
 +		const height = Math.max(0, dimension.height - headerHeight);
 +		this.body.style.height = `${height}px`;
 +		const content = new Dimension(dimension.width, height);
@@ -22652,10 +22687,10 @@ index 0000000..4315c8e
 +}
 diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts
 new file mode 100644
-index 0000000..730056f
+index 0000000..08cbae8
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditor.test.ts
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,302 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -22665,6 +22700,7 @@ index 0000000..730056f
 +import { Dimension, IDomPosition } from '../../../../../base/browser/dom.js';
 +import { IBoundarySashes } from '../../../../../base/browser/ui/sash/sash.js';
 +import { CancellationToken } from '../../../../../base/common/cancellation.js';
++import { Event } from '../../../../../base/common/event.js';
 +import { toDisposable } from '../../../../../base/common/lifecycle.js';
 +import { URI } from '../../../../../base/common/uri.js';
 +import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../../base/test/common/utils.js';
@@ -22681,6 +22717,7 @@ index 0000000..730056f
 +import { EditorExtensions, EditorInputCapabilities, IEditorOpenContext } from '../../../../common/editor.js';
 +import { EditorInput } from '../../../../common/editor/editorInput.js';
 +import { IEditorGroup } from '../../../../services/editor/common/editorGroupsService.js';
++import { UntitledTextEditorInput } from '../../../../services/untitled/common/untitledTextEditorInput.js';
 +import { TestEditorGroupView, workbenchInstantiationService } from '../../../../test/browser/workbenchTestServices.js';
 +import { enableProjectArea } from '../../browser/projectArea.contribution.js';
 +import { ProjectAreaEditor } from '../../browser/projectAreaEditor.js';
@@ -22718,7 +22755,12 @@ index 0000000..730056f
 +		super(StubChildPane.ID, group, telemetryService, themeService, storageService);
 +	}
 +
-+	protected createEditor(_parent: HTMLElement): void { }
++	private field!: HTMLTextAreaElement;
++	protected createEditor(parent: HTMLElement): void {
++		this.field = parent.appendChild(document.createElement('textarea'));
++	}
++
++	override focus(): void { this.field.focus(); }
 +
 +	override async setInput(input: EditorInput, options: IEditorOptions | undefined, context: IEditorOpenContext, token: CancellationToken): Promise<void> {
 +		if (input instanceof StubChildInput && input.shouldFail) {
@@ -22748,6 +22790,52 @@ index 0000000..730056f
 +			[new SyncDescriptor(StubChildInput)]
 +		));
 +	}
++
++	test('Files switches between New File and the tab action and focuses each new untitled editor', async () => {
++		const registry = Registry.as<IEditorPaneRegistry>(EditorExtensions.EditorPane);
++		store.add(registry.registerEditorPane(
++			EditorPaneDescriptor.create(StubChildPane, StubChildPane.ID, 'Stub Child Pane'),
++			[new SyncDescriptor(UntitledTextEditorInput)]
++		));
++		const instantiation = workbenchInstantiationService(undefined, store);
++		const group = new TestEditorGroupView(1);
++		const editor = store.add(instantiation.createInstance(ProjectAreaEditor, group));
++		const area = store.add(instantiation.createInstance(ProjectAreaEditorInput));
++		const host = document.body.appendChild(document.createElement('div'));
++		store.add(toDisposable(() => host.remove()));
++		editor.create(host);
++		editor.setVisible(true);
++		editor.layout(new Dimension(600, 500));
++		await editor.setInput(area, undefined, Object.create(null), CancellationToken.None);
++
++		const bar = host.querySelector<HTMLElement>('.project-area-files')!;
++		const empty = host.querySelector<HTMLElement>('.project-area-empty')!;
++		const body = host.querySelector<HTMLElement>('.project-area-body')!;
++		assert.ok(bar.hidden && !empty.hidden);
++		assert.strictEqual(body.style.height, '465px');
++		for (const container of [empty, bar]) {
++			const { promise: focused, resolve } = Promise.withResolvers<void>();
++			host.addEventListener('focusin', () => resolve(), { once: true });
++			container.querySelector<HTMLButtonElement>('button[aria-label="New File"]')!.click();
++			const child = store.add(area.activeFile!);
++			assert.ok(child instanceof UntitledTextEditorInput);
++			assert.ok(!child.isDirty());
++			await focused;
++			assert.strictEqual(editor.activeChildPane?.input, child);
++			assert.ok(host.querySelector('.project-area-child:not([hidden])')?.contains(document.activeElement));
++			assert.ok(!bar.hidden && empty.hidden);
++			assert.strictEqual(body.style.height, '430px');
++		}
++		assert.strictEqual(area.files.length, 2);
++		assert.notStrictEqual(area.files[0].resource?.toString(), area.files[1].resource?.toString());
++		assert.ok(await area.closeFile(area.files[1], group.id));
++		assert.ok(!bar.hidden);
++		const closed = Event.toPromise(Event.filter(editor.onDidChangeActiveChildPane, () => !editor.activeChildPane));
++		assert.ok(await area.closeFile(area.files[0], group.id));
++		await closed;
++		assert.ok(bar.hidden && !empty.hidden);
++		assert.strictEqual(body.style.height, '465px');
++	});
 +
 +	test('exposes activeChildPane and forwards layout position and boundary sashes', async () => {
 +		registerStubPane();
