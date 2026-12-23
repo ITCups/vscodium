@@ -1,6 +1,6 @@
 # Route shortcuts and activate exact targets
 
-Use phase 1's live project history. Deliver one cancellable gesture per Working Area window, without transferring focus until selection is committed. Edit patches/90-project-multiplexer.patch; paths below refer to its patched tree.
+Use phase 1's live project history. Deliver one cancellable gesture per Working Area window, without transferring focus until selection is committed. Edit patches/94-working-area-ctrl-tab.patch; paths below refer to its patched tree.
 
 ## Implementation order and anchors
 

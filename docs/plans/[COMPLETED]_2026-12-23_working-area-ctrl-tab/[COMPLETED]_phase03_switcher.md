@@ -1,6 +1,6 @@
 # Show the recent-tabs row and verify desktop behavior
 
-Render phase 2's selection without taking focus. Keep all source and regression tests in patches/90-project-multiplexer.patch; src/vs/ paths refer to that patch. Update [usage](../../usage.md) after verifying the behavior.
+Render phase 2's selection without taking focus. Keep all source and regression tests in patches/94-working-area-ctrl-tab.patch; src/vs/ paths refer to that patch. Update [usage](../../usage.md) after verifying the behavior.
 
 ## Implementation order and anchors
 

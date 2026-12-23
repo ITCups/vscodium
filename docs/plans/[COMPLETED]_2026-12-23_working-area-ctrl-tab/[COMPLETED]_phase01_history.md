@@ -1,6 +1,6 @@
 # Record visits and restore history
 
-Deliver a project-local history model independent of keyboard handling. The durable change belongs in patches/90-project-multiplexer.patch. Paths below are relative to its patched VS Code tree.
+Deliver a project-local history model independent of keyboard handling. The durable change belongs in patches/94-working-area-ctrl-tab.patch. Paths below are relative to its patched VS Code tree.
 
 ## Implementation order and anchors
 

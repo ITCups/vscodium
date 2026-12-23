@@ -1,0 +1,2370 @@
+diff --git a/src/vs/platform/browserView/electron-main/browserView.ts b/src/vs/platform/browserView/electron-main/browserView.ts
+index a4ed31d..137a47b 100644
+--- a/src/vs/platform/browserView/electron-main/browserView.ts
++++ b/src/vs/platform/browserView/electron-main/browserView.ts
+@@ -501,6 +501,7 @@ export class BrowserView extends Disposable {
+ 		});
+ 
+ 		const onCommandKeydown = (_event: unknown, keyEvent: IBrowserViewKeyDownEvent) => {
++			if (this._multiplexerShell && keyEvent.key === 'Tab' && keyEvent.ctrlKey && !keyEvent.altKey && !keyEvent.metaKey) { return; }
+ 			this._onDidKeyCommand.fire(keyEvent);
+ 		};
+ 
+@@ -514,7 +515,7 @@ export class BrowserView extends Disposable {
+ 
+ 		// If the page won't be able to handle events, forward key down events directly.
+ 		webContents.on('before-input-event', (event, input) => {
+-			if (input.type !== 'keyDown') {
++			if (event.defaultPrevented || input.type !== 'keyDown' || (this._multiplexerShell && input.key === 'Tab' && input.control && !input.alt && !input.meta)) {
+ 				return;
+ 			}
+ 
+diff --git a/src/vs/platform/multiplexer/common/multiplexerCommands.ts b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
+index f9ca4c7..d214b5d 100644
+--- a/src/vs/platform/multiplexer/common/multiplexerCommands.ts
++++ b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
+@@ -85,6 +85,7 @@ export interface TileRuntimeSnapshot {
+ export interface MultiplexerSnapshot {
+ 	readonly schemaVersion: 1;
+ 	readonly processId?: string;
++	readonly recentTabsHostKey?: string;
+ 	readonly projectWindows?: readonly { readonly windowId: number; readonly label: string; readonly processId: string; readonly tileId?: string }[];
+ 	readonly projectTransfer?: { readonly operationId: string; readonly status: 'prepared' | 'cancelled' | 'closed' | 'pending' | 'recoveryRequired' | 'unsupportedRemoteTerminals'; readonly message?: string; readonly remoteAuthority?: string };
+ 	readonly projectRecoveries?: readonly { readonly operationId: string; readonly state: string; readonly message?: string }[];
+diff --git a/src/vs/platform/multiplexer/common/recentTabHistory.ts b/src/vs/platform/multiplexer/common/recentTabHistory.ts
+new file mode 100644
+index 0000000..b058b28
+--- /dev/null
++++ b/src/vs/platform/multiplexer/common/recentTabHistory.ts
+@@ -0,0 +1,85 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++export interface RecentTabDescriptor { readonly tileId: string; readonly id: string }
++interface HistoryLocation { readonly key: string; readonly descriptor?: RecentTabDescriptor }
++type Slot = { key: string } | { pending: RecentTabDescriptor };
++
++export function recentTabStorageKey(host: string, project: string): string {
++	return `multiplexer.recentTabs.v1.${JSON.stringify([host, project])}`;
++}
++
++/** A pending slot retains its original rank until that tile finishes restoring. It is never selectable. */
++export class RecentTabHistory {
++	private slots: Slot[] = [];
++
++	restore(raw: string | undefined): void {
++		if (!raw) { return; }
++		let saved: unknown;
++		try { saved = JSON.parse(raw); } catch { return; }
++		if (!saved || typeof saved !== 'object' || !('version' in saved) || saved.version !== 1 || !('entries' in saved) || !Array.isArray(saved.entries)) { return; }
++		const seen = new Set<string>();
++		const pending: Slot[] = [];
++		for (const item of saved.entries) {
++			if (!item || typeof item.tileId !== 'string' || !item.tileId || typeof item.id !== 'string' || !item.id) { return; }
++			const token = JSON.stringify([item.tileId, item.id]);
++			if (!seen.has(token)) { pending.push({ pending: { tileId: item.tileId, id: item.id } }); seen.add(token); }
++		}
++		this.slots = this.slots.concat(pending);
++	}
++
++	prunePending(owned: ReadonlySet<string>): void {
++		this.slots = this.slots.filter(slot => !('pending' in slot) || owned.has(slot.pending.tileId));
++	}
++
++	reconcile(tileId: string, live: readonly HistoryLocation[]): void {
++		const matches = new Map<string, string | undefined>();
++		for (const { key, descriptor } of live) {
++			if (descriptor?.tileId === tileId) { matches.set(descriptor.id, matches.has(descriptor.id) ? undefined : key); }
++		}
++		const used = new Set(this.snapshot());
++		this.slots = this.slots.flatMap((slot): Slot[] => {
++			if (!('pending' in slot) || slot.pending.tileId !== tileId) { return [slot]; }
++			const key = matches.get(slot.pending.id);
++			if (!key || used.has(key)) { return []; }
++			used.add(key);
++			return [{ key }];
++		});
++	}
++
++	visit(key: string): void {
++		if (this.slots[0] && 'key' in this.slots[0] && this.slots[0].key === key) { return; }
++		this.remove(key);
++		this.slots.unshift({ key });
++	}
++
++	remove(key: string): void {
++		const index = this.slots.findIndex(slot => 'key' in slot && slot.key === key);
++		if (index >= 0) { this.slots.splice(index, 1); }
++	}
++
++	relocate(from: string, to: string): void {
++		if (from === to) { return; }
++		const source = this.slots.find(slot => 'key' in slot && slot.key === from);
++		if (!source || !('key' in source)) { return; }
++		if (this.slots.some(slot => 'key' in slot && slot.key === to)) {
++			// Both ends were visible during a transfer. Keep the more recent rank.
++			const first = this.slots.find(slot => 'key' in slot && (slot.key === from || slot.key === to));
++			this.remove(first === source ? to : from);
++		}
++		source.key = to;
++	}
++
++	snapshot(): string[] { return this.slots.flatMap(slot => 'key' in slot ? [slot.key] : []); }
++
++	serialize(live: ReadonlyMap<string, HistoryLocation>): string {
++		const entries: RecentTabDescriptor[] = [];
++		for (const slot of this.slots) {
++			const descriptor = 'pending' in slot ? slot.pending : live.get(slot.key)?.descriptor;
++			if (descriptor) { entries.push(descriptor); }
++		}
++		return JSON.stringify({ version: 1, entries });
++	}
++}
+diff --git a/src/vs/platform/multiplexer/common/recentTabSwitcher.ts b/src/vs/platform/multiplexer/common/recentTabSwitcher.ts
+new file mode 100644
+index 0000000..e05d3f6
+--- /dev/null
++++ b/src/vs/platform/multiplexer/common/recentTabSwitcher.ts
+@@ -0,0 +1,112 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { IDisposable, toDisposable } from '../../../base/common/lifecycle.js';
++
++export interface RecentTab {
++	readonly key: string;
++	readonly tileId: string;
++	readonly label: string;
++	readonly detail?: string;
++	readonly icon: string;
++}
++
++export interface RecentTabsInput {
++	readonly type: 'next' | 'previous' | 'release' | 'cancel';
++	readonly id: number;
++}
++
++export interface RecentTabsRow {
++	readonly id: number;
++	readonly project: string;
++	readonly tabs: readonly RecentTab[];
++	readonly selected: number;
++	readonly colors: Record<string, string>;
++}
++
++interface Selection {
++	readonly id: number;
++	readonly order: readonly string[];
++	index: number;
++	timer?: IDisposable;
++}
++
++/** Navigation never changes focus. Only releasing Ctrl can return a key to activate. */
++export class RecentTabSwitcher implements IDisposable {
++	private current: Selection | undefined;
++	private lastId = -1;
++
++	constructor(
++		private readonly snapshot: () => readonly RecentTab[],
++		private readonly show: (id: number, tabs: readonly RecentTab[], selected: number) => void,
++		private readonly hide: (id: number) => void,
++		private readonly schedule: (fn: () => void, delay: number) => IDisposable = (fn, delay) => {
++			const timer = setTimeout(fn, delay);
++			return toDisposable(() => clearTimeout(timer));
++		}
++	) { }
++
++	accept({ id, type }: RecentTabsInput): string | undefined {
++		if (id < this.lastId) { return; }
++		const first = id > this.lastId;
++		if (first) {
++			this.cancel();
++			this.lastId = id;
++			if (type === 'cancel' || type === 'release') { return; }
++			const order = this.snapshot().map(tab => tab.key);
++			if (order.length < 2) { return; }
++			this.current = { id, order, index: 0 };
++		}
++		const state = this.current;
++		if (!state) { return; }
++		if (type === 'release' || type === 'cancel') {
++			const key = state.order[state.index];
++			this.cancel();
++			return type === 'release' && state.index !== 0 && this.snapshot().some(tab => tab.key === key) ? key : undefined;
++		}
++		const step = type === 'previous' ? -1 : 1;
++		const live = first ? undefined : new Set(this.snapshot().map(tab => tab.key));
++		if (live && !live.has(state.order[state.index])) { this.cancel(); return; }
++		do {
++			state.index = (state.index + step + state.order.length) % state.order.length;
++		} while (live && !live.has(state.order[state.index]));
++		if (first) {
++			state.timer = this.schedule(() => {
++				if (this.current !== state || !state.timer) { return; }
++				state.timer.dispose();
++				state.timer = undefined;
++				this.reveal(state);
++			}, 200);
++		} else {
++			state.timer?.dispose();
++			state.timer = undefined;
++			this.reveal(state);
++		}
++		return undefined;
++	}
++
++	private reveal(state: Selection): void {
++		const live = new Map(this.snapshot().map(tab => [tab.key, tab]));
++		const tabs: RecentTab[] = [];
++		let selected = -1;
++		for (const key of state.order) {
++			const tab = live.get(key);
++			if (!tab) { continue; }
++			if (key === state.order[state.index]) { selected = tabs.length; }
++			tabs.push(tab);
++		}
++		if (selected < 0 || tabs.length < 2) { this.cancel(); return; }
++		this.show(state.id, tabs, selected);
++	}
++
++	private cancel(): void {
++		const state = this.current;
++		if (!state) { return; }
++		this.current = undefined;
++		if (state.timer) { state.timer.dispose(); } else { this.hide(state.id); }
++	}
++
++	dispose(): void { this.cancel(); }
++}
+diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
+index d8d363d..a4f4dd1 100644
+--- a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
++++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
+@@ -1606,7 +1606,7 @@ export class MultiplexerMainService extends Disposable implements IMultiplexerMa
+ 			const surface = session.shell.getHostedSurfaceState(tile.id);
+ 			return { tileId: tile.id, status: surface?.status ?? (owner?.status === 'failed' ? 'failed' : 'waiting'), attempt: owner?.attempt ?? 0, failureCategory: owner?.failureCategory, message: surface?.message ?? owner?.message };
+ 		});
+-		return { schemaVersion: 1, processId: this.combinations.processId, enabled: true, tileId, layout: session.shell.layoutState, contentBounds: session.shell.contentBounds, runtimes: [...session.states.values(), ...surfaces], machineTint: this.buildMachineTintSnapshot(session), terminalAttention: this.buildTerminalAttentionSnapshot(session) };
++		return { schemaVersion: 1, processId: this.combinations.processId, enabled: true, tileId, recentTabsHostKey: session.shell.host.backupPath?.trim() || 'default', layout: session.shell.layoutState, contentBounds: session.shell.contentBounds, runtimes: [...session.states.values(), ...surfaces], machineTint: this.buildMachineTintSnapshot(session), terminalAttention: this.buildTerminalAttentionSnapshot(session) };
+ 	}
+ 
+ 	private broadcast(session: ShellSession): void {
+diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
+index 88d06a7..839becf 100644
+--- a/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
++++ b/src/vs/platform/multiplexer/electron-main/multiplexerWindow.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { WebContentsView, type NativeImage, type Rectangle, type WebContents, type Input, type Event as ElectronEvent, type WebContentsViewConstructorOptions } from 'electron';
++import { onUnexpectedError } from '../../../base/common/errors.js';
+ import { Emitter, Event } from '../../../base/common/event.js';
+ import { Disposable, DisposableStore, toDisposable, type IDisposable } from '../../../base/common/lifecycle.js';
+ import { validatedIpcMain } from '../../../base/parts/ipc/electron-main/ipcMain.js';
+@@ -13,6 +14,8 @@ import type { MultiplexerDragPreview, MultiplexerDragSession } from '../common/m
+ import type { IDialogMainService } from '../../dialogs/electron-main/dialogMainService.js';
+ import { localize } from '../../../nls.js';
+ import { TileWorkbenchView } from './tileWorkbenchView.js';
++import { RecentTabsOverlay, readRecentTabsRow } from './recentTabsOverlay.js';
++import type { RecentTabsInput, RecentTabsRow } from '../common/recentTabSwitcher.js';
+ import { RuntimeUnloadTransaction } from '../../lifecycle/electron-main/runtimeUnload.js';
+ 
+ import { HostedSurface, getHostedSurface } from './hostedSurface.js';
+@@ -147,7 +150,11 @@ export class MultiplexerWindow extends Disposable {
+ 	// Flat child WebContentsViews (e.g. Integrated BrowserView) hosted directly on host.win.contentView
+ 	// rather than nested inside a tile/surface WebContentsView, preventing Windows Aura/Views hit-test
+ 	// and z-order inversion when syncViewOrder re-stacks parent WebContentsViews.
+-	private readonly embeddedViews = new Map<Electron.View, { ownerView: object; localBounds: Rectangle | undefined; wantsVisible: boolean }>();
++	private readonly embeddedViews = new Map<Electron.View, { ownerView: object; localBounds: Rectangle | undefined; wantsVisible: boolean; input?: IDisposable }>();
++	private readonly recentOverlay: Pick<RecentTabsOverlay, 'render' | 'hide' | 'reposition'>;
++	private readonly recentBlocked = new Set<TileWorkbenchView>();
++	private recentId = 0;
++	private recentGesture: { readonly id: number; readonly owner: TileWorkbenchView; readonly source: WebContents; dismissed?: boolean } | undefined;
+ 	private readonly changeEmitter = this._register(new Emitter<MultiplexerLayout | undefined>());
+ 	readonly onDidChangeLayout = this.changeEmitter.event;
+ 	private state: MultiplexerLayout | undefined;
+@@ -197,7 +204,8 @@ export class MultiplexerWindow extends Disposable {
+ 		readonly host: ICodeWindow,
+ 		private readonly dialogs: IDialogMainService,
+ 		initialBackgroundColor?: string,
+-		coverFactory?: () => ITransitionCover | undefined
++		coverFactory?: () => ITransitionCover | undefined,
++		recentOverlay?: Pick<RecentTabsOverlay, 'render' | 'hide' | 'reposition'>
+ 	) {
+ 		super();
+ 		this.backgroundColor = initialBackgroundColor;
+@@ -221,11 +229,41 @@ export class MultiplexerWindow extends Disposable {
+ 				}
+ 			)
+ 			: undefined);
+-		this._register(Event.fromNodeEventEmitter(native, 'resize')(() => { this.cancelPendingActivation(); this.layout(); }));
+-		this._register(Event.fromNodeEventEmitter(native, 'blur')(() => this.clearDragPreview(true)));
++		this.recentOverlay = recentOverlay ?? new RecentTabsOverlay(native);
++		this._register(Event.fromNodeEventEmitter(native, 'move')(() => this.recentOverlay.reposition()));
++		this._register(Event.fromNodeEventEmitter(native, 'resize')(() => { this.recentOverlay.reposition(); this.cancelPendingActivation(); this.layout(); }));
++		this._register(Event.fromNodeEventEmitter(native, 'blur')(() => { this.endRecentGesture('cancel'); this.clearDragPreview(true); }));
+ 		this._register(host.onDidClose(() => this.dispose()));
+ 		const contents = host.getWebContents();
+-		if (contents) { this.registerNavigation(contents); }
++		if (contents) {
++			this._register(this.registerRecentNavigation(contents, () => this.activeTile));
++			this.registerNavigation(contents);
++		}
++		const recentRow = (event: Electron.IpcMainEvent, payload: unknown) => {
++			const gesture = this.recentGesture;
++			if (!gesture || gesture.owner.getWebContents() !== event.sender || event.sender.isDestroyed() || event.sender.isCrashed() || event.senderFrame !== event.sender.mainFrame || !payload || typeof payload !== 'object') { return; }
++			const value = payload as Partial<RecentTabsRow> & { hide?: unknown };
++			if (value.id !== gesture.id || gesture.dismissed) { return; }
++			if (value.hide === true) {
++				gesture.dismissed = true;
++				this.recentOverlay.hide();
++				return;
++			}
++			const ownerId = gesture.owner.descriptor.id;
++			const row = readRecentTabsRow(value, id => id === ownerId || this.surfaces.get(id)?.descriptor.ownerTileId === ownerId);
++			if (row) { void this.recentOverlay.render(row).catch(onUnexpectedError); }
++		};
++		const recentBlocked = (event: Electron.IpcMainEvent, blocked: unknown) => {
++			if (typeof blocked !== 'boolean' || event.sender.isDestroyed() || event.senderFrame !== event.sender.mainFrame) { return; }
++			const owner = this.fromSender(event.sender);
++			if (!owner || owner.getWebContents() !== event.sender) { return; }
++			if (blocked) {
++				this.recentBlocked.add(owner);
++				this.endRecentGesture('cancel');
++			} else { this.recentBlocked.delete(owner); }
++		};
++		validatedIpcMain.on('vscode:recentTabsRow', recentRow);
++		validatedIpcMain.on('vscode:recentTabsBlocked', recentBlocked);
+ 		const activate = (event: { sender: WebContents }) => {
+ 			const tile = this.fromSender(event.sender);
+ 			if (tile) { this.activate(getHostedSurface(event.sender)?.descriptor.id ?? tile.descriptor.id); }
+@@ -298,6 +336,7 @@ export class MultiplexerWindow extends Disposable {
+ 			if (!changed) { return; }
+ 			if (visible) {
+ 				this.overlayOwners.set(tile, surfaceId);
++				this.endRecentGesture('cancel');
+ 				this.clearDragPreview(true);
+ 			} else {
+ 				this.overlayOwners.delete(tile);
+@@ -373,6 +412,8 @@ export class MultiplexerWindow extends Disposable {
+ 		validatedIpcMain.on('vscode:multiplexerDragStart', dragStart);
+ 		validatedIpcMain.on('vscode:multiplexerDragPreview', dragPreview);
+ 		this._register(toDisposable(() => {
++			validatedIpcMain.removeListener('vscode:recentTabsRow', recentRow);
++			validatedIpcMain.removeListener('vscode:recentTabsBlocked', recentBlocked);
+ 			validatedIpcMain.removeListener('vscode:multiplexerActivate', activate);
+ 			validatedIpcMain.removeListener('vscode:multiplexerChrome', chrome);
+ 			validatedIpcMain.removeListener('vscode:workingAreaSurfaceState', surfaceState);
+@@ -411,7 +452,9 @@ export class MultiplexerWindow extends Disposable {
+ 	setEmbeddedView(childView: Electron.View, ownerView: object, localBounds: Rectangle | undefined, wantsVisible: boolean): void {
+ 		if (this.closed) { return; }
+ 		const existing = this.embeddedViews.get(childView);
++		const contents = (childView as Partial<Electron.WebContentsView>).webContents;
+ 		if (existing) {
++			if (contents && this.recentGesture?.source === contents && (existing.ownerView !== ownerView || !wantsVisible)) { this.endRecentGesture('cancel'); }
+ 			existing.ownerView = ownerView;
+ 			if (localBounds !== undefined) {
+ 				existing.localBounds = { x: localBounds.x, y: localBounds.y, width: localBounds.width, height: localBounds.height };
+@@ -421,13 +464,21 @@ export class MultiplexerWindow extends Disposable {
+ 			this.embeddedViews.set(childView, {
+ 				ownerView,
+ 				localBounds: localBounds ? { x: localBounds.x, y: localBounds.y, width: localBounds.width, height: localBounds.height } : undefined,
+-				wantsVisible
++				wantsVisible,
++				input: contents ? this.registerRecentNavigation(contents, () => {
++					const entry = this.embeddedViews.get(childView);
++					if (!entry?.wantsVisible) { return undefined; }
++					for (const tile of this.tiles.values()) { if (entry.ownerView === tile.view) { return tile; } }
++					for (const surface of this.surfaces.values()) { if (entry.ownerView === surface.view) { return this.tiles.get(surface.descriptor.ownerTileId!); } }
++					return undefined;
++				}) : undefined
+ 			});
+ 		}
+ 		this.layout();
+ 	}
+ 
+ 	removeEmbeddedView(childView: Electron.View): void {
++		this.embeddedViews.get(childView)?.input?.dispose();
+ 		if (!this.embeddedViews.delete(childView)) { return; }
+ 		if (!this.closed && !this.host.win?.isDestroyed()) {
+ 			try { this.host.win?.contentView.removeChildView(childView); } catch { /* view may already be detached */ }
+@@ -510,6 +561,7 @@ export class MultiplexerWindow extends Disposable {
+ 		}, this.backgroundColor);
+ 		this.surfaceStates.set(descriptor.id, { status: 'connecting' });
+ 		this.surfaces.set(descriptor.id, surface);
++		surface.lifetime.add(this.registerRecentNavigation(surface.contents, () => this.tiles.get(descriptor.ownerTileId!)));
+ 		this.registerNavigation(surface.contents, surface.lifetime);
+ 		this.layout();
+ 		this.changeEmitter.fire(this.state);
+@@ -542,6 +594,7 @@ export class MultiplexerWindow extends Disposable {
+ 		// Committed failed reloads keep their old leases while a fresh recovery/close
+ 		// preflight runs; vetoing that preflight cannot reopen provider admission.
+ 		const transaction = new RuntimeUnloadTransaction([]);
++		this.endRecentGesture('cancel');
+ 		this.unloadTransactions.set(tileId, transaction);
+ 		transaction.add(toDisposable(() => {
+ 			if (this.unloadTransactions.get(tileId) === transaction) { this.unloadTransactions.delete(tileId); }
+@@ -572,6 +625,48 @@ export class MultiplexerWindow extends Disposable {
+ 		return false;
+ 	}
+ 
++	private endRecentGesture(type: 'cancel' | 'release'): void {
++		const gesture = this.recentGesture;
++		if (!gesture) { return; }
++		this.recentGesture = undefined;
++		this.recentOverlay.hide();
++		const target = gesture.owner.getWebContents();
++		if (!target.isDestroyed() && !target.isCrashed()) { target.send('vscode:recentTabsInput', { type, id: gesture.id } satisfies RecentTabsInput); }
++	}
++
++	private registerRecentNavigation(source: WebContents, resolveOwner: () => TileWorkbenchView | undefined): IDisposable {
++		const cancel = () => { if (this.recentGesture?.source === source) { this.endRecentGesture('cancel'); } };
++		const inputListener = (event: ElectronEvent, input: Input) => {
++			const gesture = this.recentGesture;
++			if (gesture?.source === source) {
++				if (input.type === 'keyUp' && input.key === 'Control') { this.endRecentGesture('release'); return; }
++				if (input.type === 'keyDown' && input.key === 'Escape') { event.preventDefault(); this.endRecentGesture('cancel'); return; }
++			}
++			if (input.type !== 'keyDown' || input.key !== 'Tab' || !input.control || input.alt || input.meta || input.isComposing
++				|| this.closed || this.isUnloading || this.overlayOwners.size || this.recentBlocked.size) { return; }
++			const owner = resolveOwner();
++			if (!owner || owner.descriptor.content.kind !== 'project' || !this.state?.tiles.some(tile => tile.id === owner.descriptor.id)) { return; }
++			const target = owner.getWebContents();
++			if (target.isDestroyed() || target.isCrashed()) { return; }
++			// Chromium suppresses subsequent key-ups when raw Tab-down is cancelled here.
++			// Consume Tab in the renderer so this observer still receives Control-up.
++			if (gesture && (gesture.source !== source || gesture.owner !== owner)) { this.endRecentGesture('cancel'); }
++			const current = this.recentGesture ??= { id: ++this.recentId, owner, source };
++			target.send('vscode:recentTabsInput', { type: input.shift ? 'previous' : 'next', id: current.id } satisfies RecentTabsInput);
++		};
++		source.prependListener('before-input-event', inputListener);
++		source.on('blur', cancel);
++		source.on('destroyed', cancel);
++		source.on('render-process-gone', cancel);
++		return toDisposable(() => {
++			cancel();
++			source.removeListener('before-input-event', inputListener);
++			source.removeListener('blur', cancel);
++			source.removeListener('destroyed', cancel);
++			source.removeListener('render-process-gone', cancel);
++		});
++	}
++
+ 	private registerNavigation(contents: WebContents, subscriptions?: DisposableStore): void {
+ 		const listener = (event: ElectronEvent, input: Input) => {
+ 			if (input.type !== 'keyDown' || !input.control || !input.alt || input.shift || input.meta || !this.state) { return; }
+@@ -602,7 +697,7 @@ export class MultiplexerWindow extends Disposable {
+ 
+ 	private fromSender(sender: WebContents): TileWorkbenchView | undefined {
+ 		const surface = getHostedSurface(sender);
+-		if (surface) { return this.tiles.get(surface.descriptor.ownerTileId!); }
++		if (surface) { return this.surfaces.get(surface.descriptor.id) === surface ? this.tiles.get(surface.descriptor.ownerTileId!) : undefined; }
+ 		if (sender.isDestroyed()) { return undefined; }
+ 		for (const tile of this.tiles.values()) { if (tile.matches(sender)) { return tile; } }
+ 		return undefined;
+@@ -616,8 +711,11 @@ export class MultiplexerWindow extends Disposable {
+ 					: splitActiveTile(this.state, tile.descriptor, 'right');
+ 		this.tiles.set(tile.descriptor.id, tile);
+ 		const subscriptions = new DisposableStore();
++		subscriptions.add(this.registerRecentNavigation(tile.getWebContents(), () => tile));
+ 		this.registerNavigation(tile.getWebContents(), subscriptions);
+ 		const releaseOverlay = () => {
++			if (this.recentGesture?.owner === tile) { this.endRecentGesture('cancel'); }
++			this.recentBlocked.delete(tile);
+ 			let needsLayout = false;
+ 			if (this.pendingActivation && (this.pendingActivation.from === tile || this.pendingActivation.to === tile)) {
+ 				this.cancelPendingActivation();
+@@ -733,7 +831,12 @@ export class MultiplexerWindow extends Disposable {
+ 
+ 	setLayout(state: MultiplexerLayout | undefined): void {
+ 		this.clearDragPreview(false);
++		const gesture = this.recentGesture;
++		if (gesture && (state?.activeTileId !== this.state?.activeTileId || !state?.tiles.some(tile => tile.id === gesture.owner.descriptor.id))) { this.endRecentGesture('cancel'); }
+ 		this.state = state;
++		for (const tile of this.recentBlocked) {
++			if (!state?.tiles.some(item => item.id === tile.descriptor.id)) { this.recentBlocked.delete(tile); }
++		}
+ 		for (const tile of this.overlayOwners.keys()) {
+ 			if (!state?.tiles.some(item => item.id === tile.descriptor.id)) {
+ 				this.overlayOwners.delete(tile);
+@@ -1242,6 +1345,8 @@ export class MultiplexerWindow extends Disposable {
+ 	override dispose(): void {
+ 		if (this.closed) { return; }
+ 		this.closed = true;
++		this.endRecentGesture('cancel');
++		this.recentBlocked.clear();
+ 		if (this.dragPreviewClearTimer !== undefined) {
+ 			clearTimeout(this.dragPreviewClearTimer);
+ 			this.dragPreviewClearTimer = undefined;
+@@ -1257,6 +1362,7 @@ export class MultiplexerWindow extends Disposable {
+ 		this.coverPoolFrom = undefined;
+ 		this.presentedActiveTile = undefined;
+ 		this.viewOrder = [];
++		for (const view of this.embeddedViews.values()) { view.input?.dispose(); }
+ 		this.embeddedViews.clear();
+ 		this.overlayOwners.clear();
+ 		for (const surface of this.surfaces.values()) { surface.dispose(); }
+diff --git a/src/vs/platform/multiplexer/electron-main/recentTabsDocument.ts b/src/vs/platform/multiplexer/electron-main/recentTabsDocument.ts
+new file mode 100644
+index 0000000..5dfd3e9
+--- /dev/null
++++ b/src/vs/platform/multiplexer/electron-main/recentTabsDocument.ts
+@@ -0,0 +1,77 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++/** Sandboxed overlay. Workspace data only enters through textContent, never markup. */
++export const recentTabsDocument = `<!doctype html>
++<meta charset="utf-8">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
++<style>
++* { box-sizing: border-box; }
++body { margin: 0; height: 100vh; display: grid; place-items: center; overflow: hidden; font: 13px 'Segoe UI', sans-serif; user-select: none; pointer-events: none; }
++main { min-width: 0; max-width: calc(100vw - 20px); padding: 8px; border-radius: 7px; background: var(--quickInput-background,#252526); color: var(--quickInput-foreground,#ddd); border: 1px solid var(--contrastBorder,var(--widget-border,#80808070)); box-shadow: 0 3px 10px #0005; }
++header { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 5px 6px; font-size: 12px; }
++strong { font-weight: 600; }
++small { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; }
++section { display: flex; gap: 4px; padding: 2px; overflow: hidden; }
++article { display: flex; flex: none; align-items: center; gap: 8px; height: 43px; padding: 0 12px; max-width: min(218px,calc(100vw - 46px)); border-radius: 4px; }
++article[aria-selected=true] { outline: 1px solid var(--contrastBorder,var(--focusBorder,#3794ff)); outline-offset: -2px; background: var(--quickInputList-focusBackground,#04395e); color: var(--quickInputList-focusForeground,#fff); }
++svg { flex: none; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.25; stroke-linejoin: round; stroke-linecap: round; }
++div { min-width: 0; }
++strong, span, em { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
++em { font-size: 11px; font-style: normal; opacity: .85; }
++@media (forced-colors: active) { article[aria-selected=true] { outline: 2px solid Highlight; } }
++</style>
++<main><header><strong></strong><small></small></header><section role="listbox"></section></main>
++<script>
++const paths = new Map(Object.entries({
++	file: 'M3 1.5h6L13 5v9.5H3z M9 2v3h3',
++	terminal: 'M1 2h14v12H1z M4 5l3 3-3 3 M9 11h3',
++	output: 'M1 2h14v12H1z M4 5h8 M4 8h6 M4 11h4',
++	'radio-tower': 'M5 14l3-7 3 7 M6 12h4 M5 4q-3 3 0 6 M11 4q3 3 0 6 M3 2q-5 5 0 10 M13 2q5 5 0 10 M8 6v1',
++	warning: 'M8 1.5L15 14H1z M8 6v4 M8 12v.1',
++	'settings-gear': 'M2 4h3m3 0h6M2 8h7m3 0h2M2 12h3m3 0h6 M5 3h3v2H5z M9 7h3v2H9z M5 11h3v2H5z',
++	globe: 'M1 8a7 7 0 1 0 14 0a7 7 0 1 0-14 0 M1 8h14 M8 1q-6 7 0 14q6-7 0-14',
++	extensions: 'M1 3h5v5H1z M1 10h5v5H1z M8 10h5v5H8z M8 4l3-3 4 4-3 3z',
++	'layout-panel': 'M1 2h14v12H1z M1 9h14'
++}));
++const strip = document.querySelector('section');
++function reveal() {
++	strip.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
++}
++window.addEventListener('resize', reveal);
++globalThis.renderRecentTabs = ({ project, tabs, selected, colors }) => {
++	for (const [name, value] of Object.entries(colors)) {
++		document.body.style.setProperty('--' + name, CSS.supports('color', value) ? value : '');
++	}
++	document.querySelector('strong').textContent = project;
++	document.querySelector('small').textContent = (selected + 1) + ' / ' + tabs.length;
++	strip.setAttribute('aria-label', project);
++	const scroll = strip.scrollLeft;
++	const items = tabs.map((tab, index) => {
++		const item = document.createElement('article');
++		item.setAttribute('role', 'option');
++		item.setAttribute('aria-selected', String(index === selected));
++		const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
++		svg.setAttribute('viewBox', '0 0 16 16');
++		const path = document.createElementNS(svg.namespaceURI, 'path');
++		path.setAttribute('d', paths.get(tab.icon) || paths.get('file'));
++		svg.append(path);
++		const text = document.createElement('div');
++		const title = document.createElement('span');
++		title.textContent = tab.label;
++		text.append(title);
++		if (tab.detail) {
++			const detail = document.createElement('em');
++			detail.textContent = tab.detail;
++			text.append(detail);
++		}
++		item.append(svg, text);
++		return item;
++	});
++	strip.replaceChildren(...items);
++	strip.scrollLeft = scroll;
++	reveal();
++};
++</script>`;
+diff --git a/src/vs/platform/multiplexer/electron-main/recentTabsOverlay.ts b/src/vs/platform/multiplexer/electron-main/recentTabsOverlay.ts
+new file mode 100644
+index 0000000..7373276
+--- /dev/null
++++ b/src/vs/platform/multiplexer/electron-main/recentTabsOverlay.ts
+@@ -0,0 +1,87 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { BrowserWindow, type Rectangle } from 'electron';
++import type { RecentTab, RecentTabsRow } from '../common/recentTabSwitcher.js';
++import { recentTabsDocument } from './recentTabsDocument.js';
++
++let documentURL: string | undefined;
++
++function isText(value: unknown): value is string {
++	return typeof value === 'string' && value.length <= 32768;
++}
++
++/** Copy only display fields across the boundary; never evaluate or transport arbitrary renderer objects. */
++export function readRecentTabsRow(value: Partial<RecentTabsRow>, ownsTile: (id: string) => boolean): RecentTabsRow | undefined {
++	if (!Number.isSafeInteger(value.id) || !isText(value.project) || !Array.isArray(value.tabs) || value.tabs.length < 2 || value.tabs.length > 4096
++		|| !Number.isInteger(value.selected) || value.selected! < 0 || value.selected! >= value.tabs.length
++		|| !value.colors || typeof value.colors !== 'object' || Array.isArray(value.colors)) { return undefined; }
++	const tabs: RecentTab[] = [];
++	for (const tab of value.tabs) {
++		if (!tab || !isText(tab.key) || !isText(tab.label) || (tab.detail !== undefined && !isText(tab.detail)) || !isText(tab.icon) || !isText(tab.tileId) || !ownsTile(tab.tileId)) { return undefined; }
++		tabs.push({ key: tab.key, label: tab.label, detail: tab.detail, icon: tab.icon, tileId: tab.tileId });
++	}
++	const entries = Object.entries(value.colors);
++	if (entries.length > 64 || !entries.every(([key, color]) => key.length <= 128 && typeof color === 'string' && color.length <= 256)) { return undefined; }
++	return { id: value.id!, project: value.project, tabs, selected: value.selected!, colors: Object.fromEntries(entries) };
++}
++
++function overlayBounds(parent: BrowserWindow): Rectangle {
++	const bounds = parent.getContentBounds();
++	const width = Math.max(1, Math.min(980, bounds.width - 32));
++	const height = Math.max(1, Math.min(110, bounds.height));
++	return { x: bounds.x + Math.floor((bounds.width - width) / 2), y: bounds.y + Math.floor((bounds.height - height) / 2), width, height };
++}
++
++/** A frameless native child paints above sibling WebContentsViews without joining their focus/activation order. */
++export class RecentTabsOverlay {
++	private child: BrowserWindow | undefined;
++	private loaded: Promise<void> | undefined;
++	private revision = 0;
++
++	constructor(
++		private readonly parent: BrowserWindow,
++		private readonly createWindow: (options: Electron.BrowserWindowConstructorOptions) => BrowserWindow = options => new BrowserWindow(options)
++	) { }
++
++	async render(row: RecentTabsRow): Promise<void> {
++		const revision = ++this.revision;
++		if (this.parent.isDestroyed()) { return; }
++		if (!this.child || this.child.isDestroyed()) {
++			this.child = this.createWindow({
++				parent: this.parent, ...overlayBounds(this.parent), show: false, frame: false, transparent: true,
++				focusable: false, skipTaskbar: true, hasShadow: false, fullscreenable: false, resizable: false,
++				backgroundColor: '#00000000', webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, devTools: false }
++			});
++			this.child.setIgnoreMouseEvents(true);
++			this.child.setMenu(null);
++			this.child.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
++			this.loaded = this.child.loadURL(documentURL ??= 'data:text/html;charset=utf-8,' + encodeURIComponent(recentTabsDocument));
++		}
++		const child = this.child;
++		try {
++			await this.loaded;
++			if (revision !== this.revision || child.isDestroyed()) { return; }
++			// Parse a quoted JSON string, rather than interpolating labels as code or an HTML literal.
++			await child.webContents.executeJavaScript(`globalThis.renderRecentTabs(JSON.parse(${JSON.stringify(JSON.stringify(row))}))`);
++			if (revision === this.revision && !child.isDestroyed() && !child.isVisible()) { child.showInactive(); }
++		} catch (error) {
++			// Closing a gesture while loading/painting rejects pending Electron calls.
++			if (revision === this.revision && !child.isDestroyed()) { this.hide(); throw error; }
++		}
++	}
++
++	reposition(): void {
++		if (this.child && !this.child.isDestroyed() && !this.parent.isDestroyed()) { this.child.setBounds(overlayBounds(this.parent)); }
++	}
++
++	hide(): void {
++		++this.revision;
++		const child = this.child;
++		this.child = undefined;
++		this.loaded = undefined;
++		if (child && !child.isDestroyed()) { child.hide(); child.destroy(); }
++	}
++}
+diff --git a/src/vs/platform/multiplexer/test/common/recentTabHistory.test.ts b/src/vs/platform/multiplexer/test/common/recentTabHistory.test.ts
+new file mode 100644
+index 0000000..d5bf9b9
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/common/recentTabHistory.test.ts
+@@ -0,0 +1,44 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++import assert from 'assert';
++import { RecentTabHistory, recentTabStorageKey } from '../../common/recentTabHistory.js';
++
++suite('Working Area recent tab history', () => {
++	test('visits exact leaves, revisits, moves and closes without adding background opens', () => {
++		const h = new RecentTabHistory();
++		for (const key of ['app', 'config', 'shell 1', 'shell 2', 'Ports']) { h.visit(key); }
++		assert.deepStrictEqual(h.snapshot(), ['Ports', 'shell 2', 'shell 1', 'config', 'app']);
++		h.relocate('shell 2', 'promoted'); h.relocate('background', 'never visited');
++		h.visit('config'); h.visit('config'); h.remove('app');
++		assert.deepStrictEqual(h.snapshot(), ['config', 'Ports', 'promoted', 'shell 1']);
++		h.visit('returned'); h.relocate('promoted', 'returned');
++		assert.deepStrictEqual(h.snapshot(), ['returned', 'config', 'Ports', 'shell 1']);
++	});
++
++	test('reconciles once per restored surface, preserving interleaved order and later visits', () => {
++		const location = (tileId: string, id: string, key = id) => ({ key, descriptor: { tileId, id } });
++		const old = [location('parent', 'file'), location('surface', 'session'), location('surface', 'missing'), location('parent', 'ports'), location('parent', 'ambiguous')];
++		const original = new RecentTabHistory();
++		for (const entry of [...old].reverse()) { original.visit(entry.key); }
++		original.visit('no-restore-token');
++		const raw = original.serialize(new Map(old.map(e => [e.key, e])));
++		const h = new RecentTabHistory(); h.restore(raw);
++		h.reconcile('surface', [location('surface', 'session', 'revived')]);
++		assert.deepStrictEqual(h.snapshot(), ['revived']);
++		h.visit('new'); h.visit('revived');
++		h.reconcile('parent', [location('parent', 'ports'), location('parent', 'file'), location('parent', 'never visited'), location('parent', 'ambiguous', 'a'), location('parent', 'ambiguous', 'b')]);
++		assert.deepStrictEqual(h.snapshot(), ['revived', 'new', 'file', 'ports']);
++		h.reconcile('surface', [location('surface', 'missing')]);
++		assert.deepStrictEqual(h.snapshot(), ['revived', 'new', 'file', 'ports']);
++	});
++
++	test('partitions by host and project independently and ignores unsupported or malformed order', () => {
++		assert.strictEqual(new Set(['host:1', 'host:2'].flatMap(host => ['same-folder-a', 'same-folder-b'].map(project => recentTabStorageKey(host, project)))).size, 4);
++		const h = new RecentTabHistory();
++		for (const raw of ['{', '{"version":2,"entries":[]}', '{"version":1,"entries":[{"tileId":"t","id":"a"},null]}']) { h.restore(raw); }
++		h.reconcile('t', [{ key: 'a', descriptor: { tileId: 't', id: 'a' } }]);
++		assert.deepStrictEqual(h.snapshot(), []);
++	});
++});
+diff --git a/src/vs/platform/multiplexer/test/common/recentTabSwitcher.test.ts b/src/vs/platform/multiplexer/test/common/recentTabSwitcher.test.ts
+new file mode 100644
+index 0000000..60093ed
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/common/recentTabSwitcher.test.ts
+@@ -0,0 +1,91 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
++import { RecentTabSwitcher, type RecentTabsInput } from '../../common/recentTabSwitcher.js';
++
++suite('Working Area recent tab selection', () => {
++	const store = ensureNoDisposablesAreLeakedInTestSuite();
++	function harness(keys = ['Ports', 'shell 2', 'shell 1', 'app.ts']) {
++		const visible: string[] = [];
++		const timers = new Map<number, () => void>();
++		const switcher = store.add(new RecentTabSwitcher(
++			() => keys.map(key => ({ key, label: key, icon: 'file', tileId: 'owner' })),
++			(_, tabs, selected) => visible.push(tabs[selected].key),
++			() => visible.push('hidden'),
++			(fn, delay) => {
++				timers.set(delay, fn);
++				return { dispose: () => timers.delete(delay) };
++			}
++		));
++		const input = (type: RecentTabsInput['type'], id = 1) => switcher.accept({ type, id });
++		return { keys, switcher, visible, timers, input };
++	}
++
++	test('tap commits once without painting; repeated taps return to the origin', () => {
++		const h = harness();
++		h.input('next');
++		const stale = h.timers.get(200)!;
++		assert.strictEqual(h.input('release'), 'shell 2');
++		assert.strictEqual(h.input('release'), undefined);
++		h.keys.unshift(h.keys.splice(1, 1)[0]);
++		h.input('next', 2);
++		stale();
++		assert.strictEqual(h.input('release', 2), 'Ports');
++		assert.deepStrictEqual(h.visible, []);
++		assert.strictEqual(h.timers.size, 0);
++	});
++
++	test('hold reveals at 200 ms, reverse wraps, cancellation never activates', () => {
++		const h = harness();
++		h.input('next');
++		assert.deepStrictEqual(h.visible, []);
++		h.timers.get(200)!();
++		assert.strictEqual(h.timers.size, 0);
++		h.input('previous');
++		h.input('previous');
++		assert.strictEqual(h.input('cancel'), undefined);
++		assert.strictEqual(h.input('release'), undefined);
++		assert.deepStrictEqual(h.visible, ['shell 2', 'Ports', 'app.ts', 'hidden']);
++	});
++
++	test('second press reveals immediately, skipping closed targets in the original order', () => {
++		const h = harness();
++		h.input('next');
++		h.keys.splice(2, 1, 'new');
++		h.keys.reverse();
++		h.input('next');
++		assert.deepStrictEqual(h.visible, ['app.ts']);
++		assert.strictEqual(h.timers.size, 0);
++		h.input('previous');
++		assert.strictEqual(h.input('release'), 'shell 2');
++	});
++
++	test('closed selection, lost key-up, stale input and teardown never redirect focus', () => {
++		const h = harness();
++		h.input('previous');
++		h.keys.pop();
++		assert.strictEqual(h.input('release'), undefined);
++		h.input('next', 2);
++		h.input('next', 3);
++		assert.strictEqual(h.input('release', 2), undefined);
++		h.switcher.dispose();
++		assert.strictEqual(h.input('release', 3), undefined);
++		assert.strictEqual(h.timers.size, 0);
++		assert.deepStrictEqual(h.visible, []);
++	});
++
++	test('no previous item and wrapping to the origin do not refocus', () => {
++		const h = harness(['only']);
++		h.input('next');
++		assert.strictEqual(h.input('release'), undefined);
++		assert.strictEqual(h.timers.size, 0);
++		h.keys.push('second');
++		h.input('next', 2);
++		h.input('next', 2);
++		assert.strictEqual(h.input('release', 2), undefined);
++	});
++});
+diff --git a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
+index ebfcf71..104f4e4 100644
+--- a/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
++++ b/src/vs/platform/multiplexer/test/electron-main/multiplexerOverlay.test.ts
+@@ -5,7 +5,7 @@
+ 
+ import assert from 'assert';
+ import { EventEmitter } from 'events';
+-import { ipcMain, type Rectangle, type WebContents } from 'electron';
++import { app, BrowserWindow, ipcMain, type Rectangle, type WebContents } from 'electron';
+ import { Emitter, Event } from '../../../../base/common/event.js';
+ import { URI } from '../../../../base/common/uri.js';
+ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+@@ -13,13 +13,17 @@ import type { IDialogMainService } from '../../../dialogs/electron-main/dialogMa
+ import type { ICodeWindow, ILoadEvent } from '../../../window/electron-main/window.js';
+ import type { TilePresentation } from '../../common/multiplexer.js';
+ import { MultiplexerWindow, type ITransitionCover } from '../../electron-main/multiplexerWindow.js';
++import { RecentTabsOverlay } from '../../electron-main/recentTabsOverlay.js';
++import { getHostedSurface } from '../../electron-main/hostedSurface.js';
++import { splitActiveTile } from '../../common/multiplexerLayout.js';
++import type { RecentTabsInput, RecentTabsRow } from '../../common/recentTabSwitcher.js';
+ import { BrowserView } from '../../../browserView/electron-main/browserView.js';
+ import type { TileWorkbenchView } from '../../electron-main/tileWorkbenchView.js';
+ 
+ suite('Multiplexer workbench overlays', () => {
+ 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+ 
+-	function fixture() {
++	function fixture(presenter?: Pick<RecentTabsOverlay, 'render' | 'hide' | 'reposition'>) {
+ 		const order: object[] = [];
+ 		const native = Object.assign(new EventEmitter(), {
+ 			isDestroyed: () => false,
+@@ -30,7 +34,7 @@ suite('Multiplexer workbench overlays', () => {
+ 			}
+ 		});
+ 		const host = { win: native, onDidClose: Event.None, getWebContents: () => undefined } as unknown as ICodeWindow;
+-		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService));
++		const window = store.add(new MultiplexerWindow(host, {} as IDialogMainService, undefined, undefined, presenter));
+ 		const tile = (id: string) => {
+ 			const close = store.add(new Emitter<void>());
+ 			const destroy = store.add(new Emitter<void>());
+@@ -56,6 +60,179 @@ suite('Multiplexer workbench overlays', () => {
+ 		return { window, first, second, order, overlay };
+ 	}
+ 
++	function key(source: WebContents, type: 'keyDown' | 'keyUp', key: string, modifiers: Partial<Electron.Input> = {}): boolean {
++		let consumed = false;
++		source.emit('before-input-event', { preventDefault: () => { consumed = true; } }, { type, key, control: true, ...modifiers });
++		return consumed;
++	}
++
++	function observeInput(source: WebContents): RecentTabsInput[] {
++		const inputs: RecentTabsInput[] = [];
++		source.send = (channel, payload) => { if (channel === 'vscode:recentTabsInput') { inputs.push(payload); } };
++		return inputs;
++	}
++
++	function row(id: number, tileId: string): RecentTabsRow {
++		return { id, selected: 1, project: 'project', colors: {}, tabs: ['a', 'b'].map(key => ({ key, label: key, icon: 'file', tileId })) };
++	}
++
++	test('commits only on Ctrl-up and never presents a late or foreign row', () => {
++		let displayed: RecentTabsRow | undefined;
++		const { window, first, second } = fixture({ render: async row => { displayed = row; }, hide: () => { displayed = undefined; }, reposition: () => { } });
++		const inputs = observeInput(first.contents);
++		const secondInputs = observeInput(second.contents);
++		const show = (sender: WebContents, row: RecentTabsRow) => ipcMain.emit('vscode:recentTabsRow', { sender }, row);
++		assert.strictEqual(key(first.contents, 'keyDown', 'Tab', { alt: true }), false);
++		// Native cancellation loses Control-up in Chromium; the document consumes Tab.
++		assert.strictEqual(key(first.contents, 'keyDown', 'Tab'), false);
++		const firstId = inputs[0].id;
++		assert.strictEqual(key(first.contents, 'keyUp', 'Tab'), false);
++		assert.strictEqual(key(first.contents, 'keyDown', 'Tab', { shift: true }), false);
++		assert.deepStrictEqual(inputs, [{ type: 'next', id: firstId }, { type: 'previous', id: firstId }]);
++		show(second.contents, row(firstId, 'second'));
++		show(first.contents, row(firstId, 'second'));
++		assert.strictEqual(displayed, undefined);
++		const valid = row(firstId, 'first');
++		show(first.contents, valid);
++		assert.strictEqual((displayed as RecentTabsRow | undefined)?.id, firstId);
++		assert.strictEqual(window.layoutState?.activeTileId, 'first');
++		assert.deepStrictEqual(secondInputs, []);
++		assert.strictEqual(key(first.contents, 'keyUp', 'Control', { control: false }), false);
++		assert.deepStrictEqual(inputs.at(-1), { type: 'release', id: firstId });
++		assert.strictEqual(displayed, undefined);
++		show(first.contents, valid);
++		assert.strictEqual(displayed, undefined);
++		key(first.contents, 'keyDown', 'Tab');
++		show(first.contents, valid);
++		assert.notStrictEqual(inputs.at(-1)?.id, firstId);
++		assert.strictEqual(displayed, undefined);
++	});
++
++	test('embedded browser routes to its project; modal, blur, detach and Escape cancel without changing the active tile', () => {
++		const { window, first, second, overlay } = fixture();
++		const a = observeInput(first.contents);
++		const b = observeInput(second.contents);
++		const browser = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
++		const view = { webContents: browser, setVisible() { }, setBounds() { } } as unknown as Electron.View;
++		window.setEmbeddedView(view, second.view, { x: 0, y: 0, width: 100, height: 100 }, true);
++		assert.strictEqual(key(browser, 'keyDown', 'Tab'), false);
++		assert.strictEqual(b.at(-1)?.type, 'next');
++		assert.deepStrictEqual(a, []);
++		assert.strictEqual(window.layoutState?.activeTileId, 'first');
++		overlay(first.contents, true);
++		assert.strictEqual(b.at(-1)?.type, 'cancel');
++		assert.strictEqual(key(browser, 'keyUp', 'Control'), false);
++		assert.strictEqual(key(first.contents, 'keyDown', 'Tab'), false);
++		overlay(first.contents, false);
++		key(browser, 'keyDown', 'Tab');
++		window.host.win!.emit('blur');
++		assert.strictEqual(b.at(-1)?.type, 'cancel');
++		key(browser, 'keyDown', 'Tab');
++		assert.strictEqual(key(browser, 'keyDown', 'Escape'), true);
++		assert.strictEqual(b.at(-1)?.type, 'cancel');
++		key(browser, 'keyDown', 'Tab');
++		window.removeEmbeddedView(view);
++		assert.strictEqual(b.at(-1)?.type, 'cancel');
++		assert.strictEqual(key(browser, 'keyDown', 'Tab'), false);
++		ipcMain.emit('vscode:recentTabsBlocked', { sender: second.contents }, true);
++		assert.strictEqual(key(second.contents, 'keyDown', 'Tab'), false);
++		ipcMain.emit('vscode:recentTabsBlocked', { sender: second.contents }, false);
++		assert.strictEqual(key(second.contents, 'keyDown', 'Tab'), false);
++		assert.strictEqual(b.at(-1)?.type, 'next');
++		second.load.fire({} as ILoadEvent);
++		assert.strictEqual(b.at(-1)?.type, 'cancel');
++	});
++
++	(process.type === 'browser' ? test : test.skip)('promoted contents and their embedded browser keep the opening project as input owner', async () => {
++		await app.whenReady();
++		const { window, first, second } = fixture();
++		const a = observeInput(first.contents);
++		const b = observeInput(second.contents);
++		const descriptor = { ...second.runtime.descriptor, id: 'terminal-surface', ownerTileId: 'second', content: { kind: 'terminal' } as const };
++		window.setLayout(splitActiveTile(window.layoutState!, descriptor, 'right'));
++		const opener = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
++		let surfaceContents: WebContents | undefined;
++		try {
++			opener.webContents.setWindowOpenHandler(() => ({
++				action: 'allow', createWindow: options => surfaceContents = window.createHostedSurface(descriptor, options)
++			}));
++			await opener.loadURL('about:blank');
++			await opener.webContents.executeJavaScript('Boolean(window.open("about:blank"))', true);
++			assert.ok(surfaceContents);
++			const active = window.layoutState?.activeTileId;
++			assert.strictEqual(key(surfaceContents, 'keyDown', 'Tab'), false);
++			assert.strictEqual(key(surfaceContents, 'keyUp', 'Control'), false);
++			const id = b[0].id;
++			assert.deepStrictEqual(b, [{ id, type: 'next' }, { id, type: 'release' }]);
++			const browser = new EventEmitter() as unknown as WebContents;
++			const view = { webContents: browser, setVisible() { }, setBounds() { } } as unknown as Electron.View;
++			window.setEmbeddedView(view, getHostedSurface(surfaceContents)!.view, { x: 0, y: 0, width: 100, height: 100 }, true);
++			assert.strictEqual(key(browser, 'keyDown', 'Tab', { shift: true }), false);
++			assert.strictEqual(b.at(-1)?.type, 'previous');
++			assert.strictEqual(window.layoutState?.activeTileId, active);
++			assert.deepStrictEqual(a, []);
++			window.removeEmbeddedView(view);
++		} finally {
++			window.dispose();
++			opener.destroy();
++		}
++	});
++
++	test('delayed child paint cannot flash after release; repeated steps retain one nonactivating child over the host rectangle', async () => {
++		const hostBounds = { x: 50, y: 100, width: 1200, height: 700 };
++		const parent = { isDestroyed: () => false, getContentBounds: () => hostBounds } as Electron.BrowserWindow;
++		let load!: PromiseWithResolvers<void>;
++		let paint!: PromiseWithResolvers<void>;
++		let shows = 0, paints = 0, children = 0, closes = 0;
++		let bounds: Rectangle | undefined;
++		const overlay = new RecentTabsOverlay(parent, options => {
++			children++;
++			assert.strictEqual(options.parent, parent);
++			assert.strictEqual(options.focusable, false);
++			assert.strictEqual(options.show, false);
++			assert.strictEqual(options.transparent, true);
++			assert.strictEqual(options.webPreferences?.sandbox, true);
++			assert.deepStrictEqual([options.x, options.y, options.width, options.height], [160, 395, 980, 110]);
++			let visible = false, destroyed = false;
++			return {
++				setIgnoreMouseEvents: (ignore: boolean) => assert.strictEqual(ignore, true),
++				setMenu() { }, loadURL: () => { load = Promise.withResolvers<void>(); return load.promise; },
++				webContents: { setWindowOpenHandler() { }, executeJavaScript: () => { paints++; paint = Promise.withResolvers<void>(); return paint.promise; } },
++				isDestroyed: () => destroyed, isVisible: () => visible,
++				showInactive: () => { shows++; visible = true; }, hide: () => { visible = false; }, destroy: () => { closes++; destroyed = true; },
++				setBounds: (value: Rectangle) => { bounds = value; }
++			} as unknown as Electron.BrowserWindow;
++		});
++		const first = overlay.render(row(1, 'a'));
++		overlay.hide();
++		load.resolve();
++		await first;
++		assert.strictEqual(paints, 0);
++		assert.strictEqual(shows, 0);
++		const second = overlay.render(row(2, 'a'));
++		load.resolve();
++		await Promise.resolve();
++		paint.resolve();
++		await second;
++		assert.strictEqual(shows, 1);
++		hostBounds.width = 600;
++		overlay.reposition();
++		assert.deepStrictEqual(bounds, { x: 66, y: 395, width: 568, height: 110 });
++		const step = overlay.render({ ...row(2, 'a'), selected: 0 });
++		await Promise.resolve();
++		paint.resolve();
++		await step;
++		assert.strictEqual(shows, 1);
++		const last = overlay.render(row(2, 'a'));
++		await Promise.resolve();
++		overlay.hide();
++		paint.resolve();
++		await last;
++		assert.strictEqual(shows, 1);
++		assert.strictEqual(children, 2);
++		assert.strictEqual(closes, 2);
++	});
++
+ 	test('background sender owns the full transparent overlay above visible sibling tiles without changing active selection, then restores tiling', () => {
+ 		const { window, first, second, order, overlay } = fixture();
+ 		const before = { ...second.state.bounds };
+diff --git a/src/vs/platform/multiplexer/test/electron-main/recentTabsOverlay.electron.test.ts b/src/vs/platform/multiplexer/test/electron-main/recentTabsOverlay.electron.test.ts
+new file mode 100644
+index 0000000..c2a2cc7
+--- /dev/null
++++ b/src/vs/platform/multiplexer/test/electron-main/recentTabsOverlay.electron.test.ts
+@@ -0,0 +1,76 @@
++/*---------------------------------------------------------------------------------------------
++ *  Copyright (c) VSCodium. All rights reserved.
++ *  Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import assert from 'assert';
++import electron from 'electron';
++import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
++import { RecentTabsOverlay } from '../../electron-main/recentTabsOverlay.js';
++
++// This test takes native focus; callers must launch it on their own isolated desktop.
++const nativeSuite = process.env.VSCODIUM_ISOLATED_DESKTOP === '1' && process.type === 'browser' && (process.platform === 'win32' || process.platform === 'darwin') ? suite : suite.skip;
++nativeSuite('Recent tabs native presentation', () => {
++	ensureNoDisposablesAreLeakedInTestSuite();
++
++	test('row straddles native tile views without changing focused contents, and is destroyed on dismissal', async () => {
++		const { app, BrowserWindow, WebContentsView, webContents } = electron;
++		await app.whenReady();
++		const host = new BrowserWindow({ show: false, frame: false, width: 720, height: 480 });
++		const overlay = new RecentTabsOverlay(host);
++		const views = [new WebContentsView(), new WebContentsView()];
++		try {
++			const area = host.getContentBounds();
++			const half = Math.floor(area.width / 2);
++			for (const [index, view] of views.entries()) {
++				host.contentView.addChildView(view);
++				view.setBounds({ x: half * index, y: 0, width: half, height: area.height });
++			}
++			await Promise.all(views.map(view => view.webContents.loadURL('about:blank')));
++			host.show();
++			views[0].webContents.focus();
++			assert.strictEqual(webContents.getFocusedWebContents(), views[0].webContents);
++			const title = `a '<file>' \"sample\"`;
++			const tabs = [title, 'terminal 2'].map(label => ({ key: label, tileId: 'owner', label, icon: 'file' }));
++			await overlay.render({ id: 1, project: 'project', tabs, selected: 1, colors: {} });
++			const [child] = host.getChildWindows();
++			assert.ok(child?.isVisible());
++			assert.strictEqual(child.isFocusable(), false);
++			assert.strictEqual(webContents.getFocusedWebContents(), views[0].webContents);
++			const bounds = child.getBounds();
++			assert.ok(bounds.x < area.x + half && bounds.x + bounds.width > area.x + half);
++			assert.ok((await child.webContents.executeJavaScript('document.body.textContent')).includes(title));
++			const duplicates = Array.from({ length: 10 }, (_, index) => ({
++				key: `key-${index}`, tileId: 'owner', label: 'Long shared filename for both projects.ts', detail: `src/feature-${index}/`, icon: 'file'
++			}));
++			await overlay.render({ id: 1, project: 'project', tabs: duplicates, selected: 9, colors: {} });
++			assert.strictEqual(host.getChildWindows()[0], child);
++			host.setContentSize(480, 360);
++			overlay.reposition();
++			const measured = await child.webContents.executeJavaScript(`(async () => {
++				await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
++				const strip = document.querySelector('[role=listbox]');
++				const item = strip.querySelector('[aria-selected=true]');
++				const clip = strip.getBoundingClientRect(), selected = item.getBoundingClientRect();
++				return {
++					viewport: innerWidth, fits: selected.left >= clip.left - 1 && selected.right <= clip.right + 1,
++					overflow: strip.scrollWidth > strip.clientWidth && strip.scrollLeft > 0,
++					label: item.textContent, documentFits: document.documentElement.scrollWidth <= innerWidth
++				};
++			})()`);
++			assert.strictEqual(measured.viewport, host.getContentBounds().width - 32);
++			assert.strictEqual(measured.fits, true);
++			assert.strictEqual(measured.overflow, true);
++			assert.strictEqual(measured.documentFits, true);
++			assert.ok(measured.label.includes(duplicates[9].detail));
++			assert.strictEqual(webContents.getFocusedWebContents(), views[0].webContents);
++			overlay.hide();
++			assert.ok(child.isDestroyed());
++			assert.strictEqual(webContents.getFocusedWebContents(), views[0].webContents);
++		} finally {
++			overlay.hide();
++			for (const view of views) { if (!view.webContents.isDestroyed()) { view.webContents.close(); } }
++			host.destroy();
++		}
++	});
++});
+diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
+index 40ebeef..3dd5704 100644
+--- a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
++++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditor.ts
+@@ -109,6 +109,22 @@ export class ProjectAreaEditor extends EditorPane {
+ 		return this.activePane?.input ? this.activePane as IVisibleEditorPane : undefined;
+ 	}
+ 
++	/** Sending focus to the old pane while its replacement is mounting is not a visit to the new child. */
++	hasRecentLeafFocus(element: Element | null): boolean {
++		const area = this.input;
++		if (!element || !(area instanceof ProjectAreaEditorInput)) { return false; }
++		const utility = area.activeUtility;
++		const child = area.activeChild;
++		if (utility === 'files' || utility === 'panel') {
++			if (!child) { return false; }
++			const tab = (utility === 'files' ? this.tabs : this.panelTabs).get(child);
++			return !!tab?.button.contains(element) || !!this.children.get(child)?.container.contains(element) || (utility === 'files' && !!this.utilities.get('files')?.contains(element));
++		}
++		if (this.utilities.get(utility)?.contains(element)) { return true; }
++		if (utility === 'terminal') { return !!child && !!this.terminal?.host.hasRecentLeafFocus(child, element); }
++		return !!this.panels.get(utility)?.container.contains(element);
++	}
++
+ 	protected createEditor(parent: HTMLElement): void {
+ 		parent.classList.add('project-area');
+ 		const rememberCommandOwner = (event: Event) => {
+@@ -254,13 +270,26 @@ export class ProjectAreaEditor extends EditorPane {
+ 
+ 	async focusTerminalInput(target: TerminalEditorInput): Promise<boolean> {
+ 		const input = this.input instanceof ProjectAreaEditorInput ? this.input : undefined;
+-		if (!input || input.isDisposed()) { return false; }
++		if (!input || input.isDisposed() || !input.terminalInputs.includes(target)) { return false; }
++		// Select the exact session before the Terminal utility becomes visible.
++		input.setTerminalInput(target);
+ 		input.setActiveUtility('terminal');
+ 		await this.updates.queue(() => this.showActive(input));
+-		if (!this.terminal) { return false; }
++		if (input !== this.input || input.terminalInput !== target || !this.terminal) { return false; }
+ 		return this.terminal.host.focusTerminal(target);
+ 	}
+ 
++	async focusRecentLeaf(target: EditorInput | PanelUtility): Promise<boolean> {
++		const area = this.input;
++		if (!(area instanceof ProjectAreaEditorInput) || area.isDisposed()) { return false; }
++		if (target instanceof TerminalEditorInput) { return this.focusTerminalInput(target); }
++		if (!area.selectRecentLeaf(target)) { return false; }
++		await this.updates.queue(() => this.showActive(area));
++		if (this.input !== area || (typeof target === 'string' ? area.activeUtility !== target : area.activeChild !== target)) { return false; }
++		this.focus();
++		return true;
++	}
++
+ 	private navigateTabs(event: KeyboardEvent, buttons: readonly HTMLButtonElement[]): void {
+ 		const current = buttons.findIndex(button => button === event.target);
+ 		if (current < 0 || !buttons.length) { return; }
+diff --git a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditorSerializer.ts b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditorSerializer.ts
+index ce64dba..a23cfb8 100644
+--- a/src/vs/workbench/contrib/projectArea/browser/projectAreaEditorSerializer.ts
++++ b/src/vs/workbench/contrib/projectArea/browser/projectAreaEditorSerializer.ts
+@@ -18,6 +18,7 @@ import { EditorInput } from '../../../common/editor/editorInput.js';
+ import { isProjectAreaUtility, ProjectAreaEditorInput, ProjectAreaUtility } from '../common/projectAreaEditorInput.js';
+ 
+ interface SerializedChild {
++	readonly recentId?: string;
+ 	readonly typeId: string;
+ 	readonly value: string;
+ }
+@@ -67,6 +68,7 @@ export function restoreProjectAreaTerminalLayout(rawLayout: unknown, input: Proj
+ }
+ 
+ interface SerializedProjectArea {
++	readonly recentId?: string;
+ 	readonly version: 1 | 2;
+ 	readonly files: SerializedChild[];
+ 	readonly activeFile: number;
+@@ -223,7 +225,7 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 		let activeFile = -1;
+ 		let previewFile = -1;
+ 		for (const child of input.files) {
+-			const serialized = this.serializeChild(registry, child);
++			const serialized = this.serializeChild(registry, child, input.recentId(child));
+ 			if (serialized) {
+ 				if (child === input.activeFile) { activeFile = files.length; }
+ 				if (child === input.previewFile) { previewFile = files.length; }
+@@ -234,7 +236,7 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 		const indexByTerminalId = new Map<string, number>();
+ 		let activeTerminal = -1;
+ 		for (const child of input.terminalInputs) {
+-			const serialized = this.serializeChild(registry, child);
++			const serialized = this.serializeChild(registry, child, input.recentId(child));
+ 			if (serialized) {
+ 				const idx = terminals.length;
+ 				if (child === input.terminalInput) { activeTerminal = idx; }
+@@ -248,7 +250,7 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 		const panels: SerializedChild[] = [];
+ 		let activePanel = -1;
+ 		for (const child of input.panels) {
+-			const serialized = this.serializeChild(registry, child);
++			const serialized = this.serializeChild(registry, child, input.recentId(child));
+ 			if (serialized) {
+ 				if (child === input.activePanel) { activePanel = panels.length; }
+ 				panels.push(serialized);
+@@ -257,6 +259,7 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 
+ 		const state: SerializedProjectArea = {
+ 			version: 2,
++			recentId: input.recentId(input),
+ 			files,
+ 			activeFile: activeFile >= 0 ? activeFile : (files.length ? 0 : -1),
+ 			previewFile,
+@@ -270,11 +273,11 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 		return JSON.stringify(state);
+ 	}
+ 
+-	private serializeChild(registry: IEditorFactoryRegistry, child: EditorInput): SerializedChild | undefined {
++	private serializeChild(registry: IEditorFactoryRegistry, child: EditorInput, recentId: string | undefined): SerializedChild | undefined {
+ 		const serializer = registry.getEditorSerializer(child);
+ 		if (!serializer?.canSerialize(child)) { return undefined; }
+ 		const value = serializer.serialize(child);
+-		return typeof value === 'string' ? { typeId: child.typeId, value } : undefined;
++		return typeof value === 'string' ? { typeId: child.typeId, value, recentId } : undefined;
+ 	}
+ 
+ 	deserialize(instantiationService: IInstantiationService, serialized: string): ProjectAreaEditorInput | undefined {
+@@ -296,6 +299,7 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 		}
+ 
+ 		const input = instantiationService.createInstance(ProjectAreaEditorInput);
++		if ('recentId' in state) { input.restoreRecentId(input, state.recentId); }
+ 		const registry = Registry.as<IEditorFactoryRegistry>(EditorExtensions.EditorFactory);
+ 		try {
+ 			let active: EditorInput | undefined;
+@@ -303,6 +307,7 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 				const child = this.deserializeChild(registry, instantiationService, state.files[index]);
+ 				if (child) {
+ 					const opened = input.openFile(child, { inactive: true, pinned: index !== state.previewFile });
++					input.restoreRecentId(opened, state.files[index].recentId);
+ 					if (index === state.activeFile) { active = opened; }
+ 				}
+ 			}
+@@ -337,6 +342,7 @@ export class ProjectAreaEditorSerializer implements IEditorSerializer {
+ 					const child = this.deserializeChild(registry, instantiationService, state.panels[index]);
+ 					if (child) {
+ 						const opened = input.openPanel(child, { inactive: true });
++						input.restoreRecentId(opened, state.panels[index].recentId);
+ 						if (index === savedActivePanel) { activePanelInput = opened; }
+ 					}
+ 				}
+diff --git a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
+index 3327d70..df204f2 100644
+--- a/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
++++ b/src/vs/workbench/contrib/projectArea/browser/terminalUtilityEditor.ts
+@@ -30,6 +30,7 @@ import {
+ 	computeSashDeltaBounds,
+ 	computeSashes,
+ 	DropContext,
++	findLeafByItem,
+ 	LayoutRect,
+ 	resolveDropTarget,
+ 	SashDescriptor,
+@@ -333,6 +334,9 @@ export class TerminalUtilityEditor extends Disposable {
+ 			}
+ 		}, true));
+ 
++		disposables.add(addDisposableListener(body, 'focusin', () => {
++			if (!this.input.isDisposed() && host.activeInput) { this.input.focusTerminalPane(paneId, host.activeInput); }
++		}));
+ 		disposables.add(addDisposableListener(tabsContainer, 'keydown', event => this.navigatePaneTabs(host, event)));
+ 
+ 		this.panes.set(paneId, host);
+@@ -688,18 +692,26 @@ export class TerminalUtilityEditor extends Disposable {
+ 		await this.reconciler.queue(() => this.reconcile(context, token));
+ 	}
+ 
++	hasRecentLeafFocus(target: EditorInput, element: Element): boolean {
++		for (const host of this.panes.values()) {
++			if (host.activeInput === target && host.body.contains(element)) { return true; }
++			const tab = element.closest<HTMLElement>('[data-terminal-id]');
++			if (tab && host.tabsContainer.contains(tab) && tab.dataset.terminalId === this.input.getTerminalId(target)) { return true; }
++		}
++		return false;
++	}
++
+ 	async focusTerminal(target: TerminalEditorInput): Promise<boolean> {
+ 		if (this.disposed || this.input.isDisposed()) { return false; }
+-		this.pendingFocus = true;
+ 		const termId = this.input.getTerminalId(target);
+ 		const tree = this.input.terminalLayout;
+-		const leaf = tree && termId ? computePaneBounds(tree, this.getGridRect()).find(b => b.items.includes(termId)) : undefined;
+-		if (leaf) {
+-			this.input.focusTerminalPane(leaf.paneId, target);
+-		} else {
+-			this.input.setTerminalInput(target);
+-		}
+-		await this.show(this.lastContext, CancellationToken.None);
++		const leaf = tree && termId ? findLeafByItem(tree.root, termId) : undefined;
++		if (!leaf) { return false; }
++		this.input.focusTerminalPane(leaf.id, target);
++		await this.reconciler.queue(() => this.reconcile(this.lastContext, CancellationToken.None));
++		const host = this.panes.get(leaf.id);
++		if (this.disposed || this.input.terminalInput !== target || host?.activeInput !== target) { return false; }
++		host.editor.focus();
+ 		return true;
+ 	}
+ 
+diff --git a/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts b/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts
+index 4315c8e..7b320f8 100644
+--- a/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts
++++ b/src/vs/workbench/contrib/projectArea/common/projectAreaEditorInput.ts
+@@ -7,6 +7,7 @@ import { Emitter } from '../../../../base/common/event.js';
+ import { DisposableMap, DisposableStore } from '../../../../base/common/lifecycle.js';
+ import { Schemas } from '../../../../base/common/network.js';
+ import { URI } from '../../../../base/common/uri.js';
++import { generateUuid, isUUID } from '../../../../base/common/uuid.js';
+ import { localize } from '../../../../nls.js';
+ import { ConfirmResult, IFileDialogService } from '../../../../platform/dialogs/common/dialogs.js';
+ import {
+@@ -120,6 +121,18 @@ export class ProjectAreaEditorInput extends EditorInput {
+ 
+ 	private readonly children: EditorInput[] = [];
+ 	private readonly panelInputs: EditorInput[] = [];
++	// A serializer token belongs to this occurrence, not to its path, title or process.
++	private readonly recentIds = new WeakMap<EditorInput, string>();
++
++	recentId(input: EditorInput, assign = false): string | undefined {
++		let id = this.recentIds.get(input);
++		if (!id && assign) { id = generateUuid(); this.recentIds.set(input, id); }
++		return id;
++	}
++
++	restoreRecentId(input: EditorInput, id: unknown): void {
++		if (typeof id === 'string' && isUUID(id)) { this.recentIds.set(input, id); }
++	}
+ 	private readonly listeners = this._register(new DisposableMap<EditorInput, DisposableStore>());
+ 	private readonly stateEmitter = this._register(new Emitter<void>());
+ 	readonly onDidChangeState = this.stateEmitter.event;
+@@ -154,6 +167,25 @@ export class ProjectAreaEditorInput extends EditorInput {
+ 		return undefined;
+ 	}
+ 	get editors(): readonly EditorInput[] { return [...this.children, ...this.terminals, ...this.panelInputs]; }
++
++	/** Unlike opening an input, switching must never attach a missing or merely matching child. */
++	selectRecentLeaf(target: EditorInput | 'output' | 'ports' | 'problems'): boolean {
++		if (target === this.activeChild && typeof target !== 'string' && !target.isDisposed()) { return true; }
++		if (typeof target === 'string') {
++			if (this.utilityOnly && this.utilityOnly !== target) { return false; }
++			this.setActiveUtility(target);
++		} else if (target.isDisposed() || this.utilityOnly) {
++			return false;
++		} else if (this.children.includes(target)) {
++			this.activateFile(target);
++		} else if (this.panelInputs.includes(target)) {
++			this.activatePanel(target);
++		} else if (this.terminals.includes(target)) {
++			this.setTerminalInput(target);
++			this.setActiveUtility('terminal');
++		} else { return false; }
++		return true;
++	}
+ 	get standaloneUtility(): 'output' | 'ports' | 'problems' | undefined { return this.utilityOnly; }
+ 
+ 	getTerminalById(id: string): EditorInput | undefined { return this.terminalInputById.get(id); }
+@@ -709,7 +741,10 @@ export class ProjectAreaEditorInput extends EditorInput {
+ 	}
+ 
+ 	private untrack(child: EditorInput): void {
+-		if (!this.terminals.includes(child) && !this.children.includes(child) && !this.panelInputs.includes(child)) { this.listeners.deleteAndDispose(child); }
++		if (!this.terminals.includes(child) && !this.children.includes(child) && !this.panelInputs.includes(child)) {
++			this.listeners.deleteAndDispose(child);
++			this.recentIds.delete(child);
++		}
+ 	}
+ 
+ 	private changed(): void {
+@@ -850,6 +885,8 @@ export class ProjectAreaEditorInput extends EditorInput {
+ 					this.syncActiveTerminalFromTree();
+ 				}
+ 			}
++			const id = this.recentIds.get(child);
++			if (id && !this.recentIds.has(replacement)) { this.recentIds.set(replacement, id); }
+ 			this.untrack(child);
+ 			if (this.children.includes(replacement) || this.panelInputs.includes(replacement) || this.terminals.includes(replacement)) { this.track(replacement); }
+ 			this.changed();
+diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts
+index 46671bc..6873cfe 100644
+--- a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts
++++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorInput.test.ts
+@@ -62,6 +62,25 @@ suite('ProjectAreaEditorInput', () => {
+ 		assert.deepStrictEqual([input.files.length, input.activeFile, input.activeUtility], [0, undefined, 'output']);
+ 	});
+ 
++	test('recent switching selects only an attached exact leaf and never reattaches a stale matching input', () => {
++		const input = area();
++		const a = file('app.ts'), b = file('config.ts'), shell = file('shell'), panel = file('settings');
++		input.openFile(a); input.openFile(b, { inactive: true }); input.openPanel(panel, { inactive: true });
++		assert.strictEqual(input.activeChild, a);
++		input.setTerminalInput(shell);
++		for (const target of [shell, panel, b]) {
++			assert.ok(input.selectRecentLeaf(target));
++			assert.strictEqual(input.activeChild, target);
++		}
++		assert.ok(input.selectRecentLeaf('ports'));
++		assert.strictEqual(input.activeUtility, 'ports');
++		input.removeFile(b);
++		const replacement = input.openFile(file('config.ts'));
++		assert.strictEqual(input.selectRecentLeaf(b), false);
++		assert.strictEqual(input.activeChild, replacement);
++		assert.deepStrictEqual(input.terminalInputs, [shell]);
++	});
++
+ 	test('vetoes dirty removal and never owns child lifetime', () => {
+ 		const input = area(); const a = file('a');
+ 		input.openFile(a); a.setDirty(true);
+diff --git a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorSerializer.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorSerializer.test.ts
+index f56baf2..c89ff8b 100644
+--- a/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorSerializer.test.ts
++++ b/src/vs/workbench/contrib/projectArea/test/browser/projectAreaEditorSerializer.test.ts
+@@ -55,6 +55,24 @@ suite('ProjectAreaEditorSerializer', () => {
+ 		assert.strictEqual(restored.isPinned(restored.files[0]), true);
+ 	});
+ 
++	test('restores same-label visit identities with their specific child, never a later open', () => {
++		const input = store.add(instantiation.createInstance(ProjectAreaEditorInput));
++		const a = store.add(new PersistentInput('identical')), b = store.add(new PersistentInput('identical'));
++		input.openFile(a); input.openPanel(b);
++		const fileId = input.recentId(a, true), panelId = input.recentId(b, true);
++		assert.notStrictEqual(fileId, panelId);
++		const areaId = input.recentId(input, true);
++		const restored = store.add(serializer.deserialize(instantiation, serializer.serialize(input)!)!);
++		assert.strictEqual(restored.recentId(restored), areaId);
++		assert.strictEqual(restored.recentId(restored.files[0]), fileId);
++		assert.strictEqual(restored.recentId(restored.panels[0]), panelId);
++		const previous = restored.files[0];
++		restored.removeFile(previous);
++		restored.openFile(previous);
++		assert.strictEqual(restored.recentId(previous), undefined);
++		assert.notStrictEqual(restored.recentId(previous, true), fileId);
++	});
++
+ 	test('skips unavailable serializers and maps active index in original order', () => {
+ 		const restored = store.add(serializer.deserialize(instantiation, JSON.stringify({
+ 			version: 1, files: [{ typeId: 'missing', value: 'x' }, { typeId: 'projectArea.test.persistent', value: 'b' }], activeFile: 1, previewFile: 1, activeUtility: 'problems',
+diff --git a/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
+index 87899c8..ba9728e 100644
+--- a/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
++++ b/src/vs/workbench/contrib/projectArea/test/browser/terminalUtilityEditor.test.ts
+@@ -153,6 +153,22 @@ suite('TerminalUtilityEditor multi-pane split-tree host', () => {
+ 		assert.strictEqual((h.areaInput.terminalInput as TerminalEditorInput).terminalInstance?.instanceId, 102);
+ 	});
+ 
++	test('switches to the exact terminal in its existing split; a missing same-label session is a no-op', async () => {
++		const h = createHarness();
++		const first = createTerminalInput('shell', 1), second = createTerminalInput('shell', 2);
++		h.areaInput.setTerminalInput(first);
++		const firstPane = h.areaInput.terminalLayout!.activePaneId;
++		h.areaInput.splitTerminalPane(firstPane, 'right', second);
++		await h.editor.show({}, CancellationToken.None);
++		assert.strictEqual(await h.editor.focusTerminal(first), true);
++		assert.strictEqual(h.areaInput.terminalLayout!.activePaneId, firstPane);
++		assert.strictEqual(h.areaInput.terminalInput, first);
++		assert.deepStrictEqual(h.createdEditors.filter(e => e.focused).map(e => e.input), [first]);
++		assert.strictEqual(await h.editor.focusTerminal(createTerminalInput('shell', 3)), false);
++		assert.deepStrictEqual(h.areaInput.terminalInputs, [first, second]);
++		assert.deepStrictEqual(h.launches, []);
++	});
++
+ 	test('split in an empty terminal creates only one shell at the project root', async () => {
+ 		const h = createHarness();
+ 		const root = URI.file('/workspace');
+diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+index acadd2a..5bd5de4 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+@@ -8,6 +8,7 @@ import { transferProject } from './projectCombination.contribution.js';
+ import { getZoomFactor } from '../../../base/browser/browser.js';
+ import { addDisposableListener } from '../../../base/browser/dom.js';
+ import { mainWindow } from '../../../base/browser/window.js';
++import { Sequencer } from '../../../base/common/async.js';
+ import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
+ import { basename } from '../../../base/common/resources.js';
+ import { URI } from '../../../base/common/uri.js';
+@@ -44,6 +45,9 @@ import { IWorkbenchLayoutService, asTileLayoutService } from '../../services/lay
+ import { IRemoteAgentService } from '../../services/remote/common/remoteAgentService.js';
+ import { IViewsService } from '../../services/views/common/viewsService.js';
+ import { MultiplexerClient, sendMultiplexerCommand } from './multiplexerClient.js';
++import { ProjectRecentTabs } from './projectRecentTabs.js';
++import { RecentTabSwitcher, type RecentTabsInput, type RecentTabsRow } from '../../../platform/multiplexer/common/recentTabSwitcher.js';
++import { status } from '../../../base/browser/ui/aria/aria.js';
+ import { runCrossRuntimeFileAction, showCrossRuntimeFileRecoveries } from './crossRuntimeFileActions.js';
+ import { recoverRetainedTileBackup, replaceFailedTileProfile } from './tileBackupActions.js';
+ import { parseWorkingAreaLaunch, WORKING_AREA_CAPABILITIES, type WorkingAreaLaunchRequest } from '../../../platform/multiplexer/common/workingAreaLaunch.js';
+@@ -384,6 +388,40 @@ export class MultiplexerContribution extends Disposable {
+ 	private deferredRender = false;
+ 	private dockingInstalled = false;
+ 
++	private installRecentTabs(): void {
++		const history = this._register(this.instantiation.createInstance(ProjectRecentTabs, this.client));
++		const switcher = this._register(new RecentTabSwitcher(
++			() => history.snapshot(),
++			(id, tabs, selected) => {
++				const snapshot = this.client.snapshot;
++				const project = snapshot?.layout?.tiles.find(tile => tile.id === snapshot.tileId)?.runtimeTarget.label;
++				if (!project) { return; }
++				const style = mainWindow.getComputedStyle(this.root);
++				const colors: Record<string, string> = {};
++				for (const name of ['quickInput-background', 'quickInput-foreground', 'quickInputList-focusBackground', 'quickInputList-focusForeground', 'focusBorder', 'contrastBorder', 'widget-border']) {
++					colors[name] = style.getPropertyValue(`--vscode-${name}`).trim();
++				}
++				ipcRenderer.send('vscode:recentTabsRow', { id, project, tabs, selected, colors } satisfies RecentTabsRow);
++				const tab = tabs[selected];
++				status(localize('recentTabs.selection', "{0}, {1}, {2} of {3}", project, [tab.label, tab.detail].filter(Boolean).join(', '), selected + 1, tabs.length));
++			},
++			id => ipcRenderer.send('vscode:recentTabsRow', { id, hide: true })
++		));
++		// A second tap must see the focus committed by the first, even across native tiles.
++		const gestures = new Sequencer();
++		const listener = (_event: unknown, payload: unknown) => {
++			const input = payload as RecentTabsInput;
++			if (!Number.isSafeInteger(input?.id) || !['next', 'previous', 'release', 'cancel'].includes(input.type)) { return; }
++			void gestures.queue(async () => {
++				if (this.disposed) { return; }
++				const key = switcher.accept(input);
++				if (key !== undefined) { await history.activate(key); }
++			}).catch(error => this.notifications.error(error));
++		};
++		ipcRenderer.on('vscode:recentTabsInput', listener);
++		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:recentTabsInput', listener)));
++	}
++
+ 	private get dragging(): boolean {
+ 		return this.tileDragging || this.sashDragging;
+ 	}
+@@ -458,6 +496,7 @@ export class MultiplexerContribution extends Disposable {
+ 		this._register(this.client.onDidChangeSnapshot(snapshot => {
+ 			if (snapshot.tileId && !this.dockingInstalled) {
+ 				this.dockingInstalled = true;
++				this.installRecentTabs();
+ 				const isCompact = () => this.presentation ? !this.presentation.active : this.client.snapshot?.tileId !== this.client.snapshot?.layout?.activeTileId;
+ 				this._register(installWorkingAreaDocking(
+ 					mainWindow,
+diff --git a/src/vs/workbench/electron-browser/multiplexer/projectRecentTabs.ts b/src/vs/workbench/electron-browser/multiplexer/projectRecentTabs.ts
+new file mode 100644
+index 0000000..7b4b8e0
+--- /dev/null
++++ b/src/vs/workbench/electron-browser/multiplexer/projectRecentTabs.ts
+@@ -0,0 +1,422 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++
++import { addDisposableListener, getWindowById } from '../../../base/browser/dom.js';
++import { Disposable, DisposableMap, DisposableStore, type IDisposable, MutableDisposable } from '../../../base/common/lifecycle.js';
++import { isUUID } from '../../../base/common/uuid.js';
++import { localize } from '../../../nls.js';
++import { EditorActivation } from '../../../platform/editor/common/editor.js';
++import { RecentTabHistory, recentTabStorageKey, type RecentTabDescriptor } from '../../../platform/multiplexer/common/recentTabHistory.js';
++import type { RecentTab } from '../../../platform/multiplexer/common/recentTabSwitcher.js';
++import { getAllLeaves } from '../../../platform/multiplexer/common/splitTreeLayout.js';
++import { IStorageService, StorageScope, StorageTarget } from '../../../platform/storage/common/storage.js';
++import { EditorPane } from '../../browser/parts/editor/editorPane.js';
++import { EditorCloseContext } from '../../common/editor.js';
++import { EditorInput } from '../../common/editor/editorInput.js';
++import { BrowserEditorInput } from '../../contrib/browserView/common/browserEditorInput.js';
++import type { PanelUtility } from '../../contrib/projectArea/browser/panelUtilityEditors.js';
++import { ProjectAreaEditor } from '../../contrib/projectArea/browser/projectAreaEditor.js';
++import { isProjectAreaPanelEditor, ProjectAreaEditorInput } from '../../contrib/projectArea/common/projectAreaEditorInput.js';
++import { TerminalEditorInput } from '../../contrib/terminal/browser/terminalEditorInput.js';
++import { IEditorGroupsService, type IEditorGroup, type IEditorPart } from '../../services/editor/common/editorGroupsService.js';
++import { IEditorService } from '../../services/editor/common/editorService.js';
++import { MultiplexerClient } from './multiplexerClient.js';
++import { IWorkingAreaSurfaces, WorkingAreaSurfaces } from './workingAreaSurfaces.js';
++
++const utilities = {
++	output: { label: localize('recentOutput', "Output"), icon: 'output' },
++	ports: { label: localize('recentPorts', "Ports"), icon: 'radio-tower' },
++	problems: { label: localize('recentProblems', "Problems"), icon: 'warning' }
++} as const;
++
++interface Location {
++	readonly key: string;
++	readonly tileId: string;
++	readonly descriptor?: RecentTabDescriptor;
++	readonly group: IEditorGroup;
++	readonly owner?: EditorInput;
++	readonly target?: EditorInput | PanelUtility;
++}
++
++/** Each child workbench has one instance, including its owned auxiliary documents. */
++export class ProjectRecentTabs extends Disposable {
++	private readonly history = new RecentTabHistory();
++	private readonly ids = new WeakMap<EditorInput, number>();
++	private nextId = 0;
++	private readonly movedHandles = new Map<string, string>();
++	private readonly reconciled = new Set<string>();
++	private readonly groupsSeen = this._register(new DisposableMap<IEditorGroup, DisposableStore>());
++	private readonly panes = this._register(new DisposableMap<IEditorGroup, MutableDisposable<IDisposable>>());
++	private readonly documents = this._register(new DisposableMap<IEditorPart, DisposableStore>());
++	private storageKey: string | undefined;
++	private ready = false;
++	private disposed = false;
++	private switching = false;
++
++	constructor(
++		private readonly client: MultiplexerClient,
++		@IEditorGroupsService private readonly groups: IEditorGroupsService,
++		@IEditorService editors: IEditorService,
++		@IWorkingAreaSurfaces private readonly surfaces: WorkingAreaSurfaces,
++		@IStorageService private readonly storage: IStorageService
++	) {
++		super();
++		this._register(client.onDidChangeSnapshot(() => this.restore()));
++		this._register(surfaces.onDidMountSurface(() => this.restore()));
++		this._register(surfaces.onDidMoveChild(e => this.move(e.input, e.source, e.destination)));
++		this._register(groups.onDidAddGroup(group => this.watchGroup(group)));
++		this._register(groups.onDidCreateAuxiliaryEditorPart(part => this.watchDocument(part)));
++		this._register(editors.onDidVisibleEditorsChange(() => {
++			for (const group of this.groups.groups) { this.bindPane(group); }
++		}));
++		this._register(storage.onWillSaveState(() => {
++			if (this.storageKey) { storage.store(this.storageKey, this.history.serialize(this.inventory()), StorageScope.WORKSPACE, StorageTarget.MACHINE); }
++		}));
++		void groups.whenRestored.then(() => {
++			if (this.disposed) { return; }
++			this.ready = true;
++			for (const group of groups.groups) { this.watchGroup(group); }
++			for (const part of groups.parts) { this.watchDocument(part); }
++			this.restore();
++		});
++	}
++
++	private watchGroup(group: IEditorGroup): void {
++		if (this.groupsSeen.has(group)) { return; }
++		const store = new DisposableStore();
++		this.groupsSeen.set(group, store);
++		this.panes.set(group, new MutableDisposable());
++		store.add(group.onDidActiveEditorChange(e => {
++			this.bindPane(group);
++			if (e.isExplicit !== false) { this.focused(this.groups.getPart(group)); }
++		}));
++		store.add(group.onDidCloseEditor(({ editor, context }) => {
++			if (context === EditorCloseContext.MOVE) { return; }
++			const n = this.ids.get(editor);
++			if (n !== undefined) {
++				const key = `${group.id}:input:${n}`;
++				this.history.remove(key);
++				this.movedHandles.delete(key);
++			}
++		}));
++		store.add(group.onWillMoveEditor(e => {
++			const to = this.groups.getGroup(e.target);
++			if (to) { this.move(e.editor, group, to); }
++		}));
++		store.add(group.onWillDispose(() => { this.panes.deleteAndDispose(group); this.groupsSeen.deleteAndDispose(group); }));
++		this.bindPane(group);
++	}
++
++	private bindPane(group: IEditorGroup): void {
++		const watch = this.panes.get(group);
++		if (!watch) { return; }
++		const pane = group.activeEditorPane;
++		// Browser/Webview focus may come from a native guest rather than this document.
++		watch.value = pane?.onDidFocus(() => {
++			const part = this.groups.getPart(group);
++			if (group.activeEditorPane !== pane || part.activeGroup !== group) { return; }
++			const child = pane instanceof ProjectAreaEditor ? pane.activeChildPane?.input : pane.input;
++			if (child && (child instanceof BrowserEditorInput || child.resource?.scheme === 'webview-panel')) {
++				if (!(pane.input instanceof ProjectAreaEditorInput) || pane.input.activeChild === child) { this.visit(part, group, child); }
++			} else { this.focused(part); }
++		});
++	}
++
++	private watchDocument(part: IEditorPart): void {
++		if (this.documents.has(part)) { return; }
++		const window = getWindowById(part.windowId)?.window;
++		if (!window) { return; }
++		const store = new DisposableStore();
++		this.documents.set(part, store);
++		// The leaf selection changes in the target's event handler. Observe it after dispatch.
++		const after = () => queueMicrotask(() => { if (!store.isDisposed) { this.focused(part); } });
++		store.add(addDisposableListener(window.document, 'focusin', after, true));
++		store.add(addDisposableListener(window.document, 'click', after, true));
++		store.add(addDisposableListener(window, 'focus', after));
++		store.add(part.onWillDispose(() => this.documents.deleteAndDispose(part)));
++	}
++
++	private tile(part: IEditorPart): string | undefined {
++		const snapshot = this.client.snapshot;
++		if (!snapshot?.enabled || !snapshot.tileId || !snapshot.layout) { return undefined; }
++		if (part === this.groups.mainPart) { return snapshot.layout.tiles.some(t => t.id === snapshot.tileId && t.content.kind === 'project') ? snapshot.tileId : undefined; }
++		const id = getWindowById(part.windowId)?.window.document.body.dataset.workingAreaSurface;
++		return id && snapshot.layout.tiles.some(t => t.id === id && t.ownerTileId === snapshot.tileId) ? id : undefined;
++	}
++
++	private focused(part: IEditorPart): void {
++		if (!this.ready || this.switching || this.disposed || this.groups.activeModalEditorPart) { return; }
++		const ownerInput = part.activeGroup.activeEditor;
++		const guest = ownerInput instanceof ProjectAreaEditorInput ? ownerInput.activeChild : ownerInput;
++		if (guest instanceof BrowserEditorInput && guest.model?.focused) { this.visit(part, part.activeGroup, guest); return; }
++		const doc = getWindowById(part.windowId)?.window.document;
++		if (!doc?.hasFocus()) { return; }
++		const element = doc.activeElement;
++		if (!element || element.closest('.quick-input-widget, .context-view, .monaco-dialog-box')) { return; }
++		const group = part.activeGroup;
++		if (element.closest('.working-area-native-view')) { this.visit(part, group, undefined); return; }
++		const pane = group.activeEditorPane;
++		if (!(pane instanceof EditorPane) || pane.input !== group.activeEditor) { return; }
++		if (pane instanceof ProjectAreaEditor ? !pane.hasRecentLeafFocus(element) : !pane.getContainer()?.contains(element)) { return; }
++		const owner = pane.input;
++		if (owner instanceof ProjectAreaEditorInput) {
++			const utility = owner.activeUtility;
++			const target = utility === 'ports' || utility === 'output' || utility === 'problems' ? utility : owner.activeChild;
++			if (target) { this.visit(part, group, target); }
++		} else if (owner) { this.visit(part, group, owner); }
++	}
++
++	private visit(part: IEditorPart, group: IEditorGroup, target: EditorInput | PanelUtility | undefined): void {
++		if (!this.ready || this.switching || this.disposed || this.groups.activeModalEditorPart) { return; }
++		const tileId = this.tile(part);
++		if (!tileId || !this.reconciled.has(tileId) || (part !== this.groups.mainPart && !this.surfaces.isSurfaceReady(tileId))) { return; }
++		// During promotion the source pane focuses its fallback child while the new
++		// native tile is still mounting. That automatic selection isn't a visit.
++		const layout = this.client.snapshot?.layout;
++		if (layout && layout.activeTileId !== tileId && !this.surfaces.isSurfaceReady(layout.activeTileId)
++			&& layout.tiles.some(tile => tile.id === layout.activeTileId && tile.ownerTileId === this.client.snapshot?.tileId)) { return; }
++		const owner = group.activeEditor;
++		if (target && !owner) { return; }
++		const location = this.location(tileId, group, target ? owner ?? undefined : undefined, target, true);
++		if (location) { this.history.visit(location.key); }
++	}
++
++	private location(tileId: string, group: IEditorGroup, owner?: EditorInput, target?: EditorInput | PanelUtility, assign = false): Location | undefined {
++		if (!owner || !target) {
++			return this.surfaces.getHostedView(tileId) ? { key: `v:${tileId}`, tileId, group, descriptor: { tileId, id: 'view' } } : undefined;
++		}
++		if (owner.isDisposed() || (target instanceof EditorInput && target.isDisposed())) { return undefined; }
++		let key: string;
++		let id: string | undefined;
++		if (typeof target === 'string') {
++			if (!(owner instanceof ProjectAreaEditorInput)) { return undefined; }
++			const token = owner.recentId(owner, assign);
++			// Standalone utilities are recreated from their persistent tile descriptor.
++			id = owner.standaloneUtility ? `utility:${target}` : token && `utility:${token}:${target}`;
++			if (!id) { return undefined; }
++			key = `${group.id}:${id}`;
++		} else {
++			if (target instanceof TerminalEditorInput) {
++				const instance = target.terminalInstance;
++				if (!instance || instance.isDisposed) { return undefined; }
++				const session = instance.vscodiumTerminalId;
++				if (session && isUUID(session)) { id = `terminal:${session}`; }
++			} else if (owner instanceof ProjectAreaEditorInput) {
++				const token = owner.recentId(target, assign);
++				if (!token) { return undefined; }
++				id = `child:${token}`;
++				return { key: `${group.id}:${id}`, tileId, descriptor: { tileId, id }, group, owner, target };
++			} else {
++				const resource = target.resource;
++				if (resource && ['file', 'vscode-remote', 'vscode-settings', 'vscode-browser'].includes(resource.scheme) && !resource.fragment && !resource.query) {
++					id = JSON.stringify([target.typeId, resource.toString()]);
++				}
++			}
++			let n = this.ids.get(target);
++			if (n === undefined) { this.ids.set(target, n = ++this.nextId); }
++			key = `${group.id}:input:${n}`;
++		}
++		return { key, tileId, descriptor: id ? { tileId, id } : undefined, group, owner, target };
++	}
++
++	private *locations(part: IEditorPart, tileId: string): Iterable<Location> {
++		const view = this.location(tileId, part.activeGroup);
++		if (view) { yield view; return; }
++		for (const group of part.groups) {
++			for (const owner of group.editors) {
++				if (owner instanceof ProjectAreaEditorInput) {
++					for (const utility of owner.standaloneUtility ? [owner.standaloneUtility] : ['output', 'ports', 'problems'] as const) {
++						const location = this.location(tileId, group, owner, utility);
++						if (location) { yield location; }
++					}
++					if (owner.standaloneUtility) { continue; }
++					for (const child of owner.editors) {
++						const location = this.location(tileId, group, owner, child);
++						if (location) { yield location; }
++					}
++				} else {
++					const location = this.location(tileId, group, owner, owner);
++					if (location) { yield location; }
++				}
++			}
++		}
++	}
++
++	private inventory(): Map<string, Location> {
++		const live = new Map<string, Location>();
++		if (this.ready && !this.disposed) {
++			for (const part of this.groups.parts) {
++				const tile = this.tile(part);
++				if (tile) { for (const location of this.locations(part, tile)) { live.set(location.key, location); } }
++			}
++		}
++		return live;
++	}
++
++	private restore(): void {
++		const snapshot = this.client.snapshot;
++		if (!this.ready || this.disposed || !snapshot?.layout) { return; }
++		const owner = this.tile(this.groups.mainPart);
++		if (!owner) {
++			if (this.storageKey && !snapshot.layout.tiles.some(t => t.id === snapshot.tileId)) { this.storage.remove(this.storageKey, StorageScope.WORKSPACE); this.storageKey = undefined; }
++			return;
++		}
++		if (!this.storageKey && snapshot.recentTabsHostKey) {
++			this.storageKey = recentTabStorageKey(snapshot.recentTabsHostKey, owner);
++			this.history.restore(this.storage.get(this.storageKey, StorageScope.WORKSPACE));
++			this.reconciled.clear();
++		}
++		// Native readiness follows enableProjectArea and its initial selection. Those intermediate
++		// activations aren't visits; seed just the leaf that actually owns focus once ready.
++		if (!snapshot.runtimes.some(runtime => runtime.tileId === owner && runtime.status === 'ready')) { return; }
++		const failed = new Set(snapshot.runtimes.filter(runtime => runtime.status === 'failed').map(runtime => runtime.tileId));
++		this.history.prunePending(new Set(snapshot.layout.tiles.filter(t => (t.id === owner || t.ownerTileId === owner) && !failed.has(t.id)).map(t => t.id)));
++		for (const part of this.groups.parts) {
++			const tileId = this.tile(part);
++			if (!tileId || this.reconciled.has(tileId) || (part !== this.groups.mainPart && !this.surfaces.isSurfaceReady(tileId))) { continue; }
++			this.reconciled.add(tileId);
++			this.history.reconcile(tileId, [...this.locations(part, tileId)]);
++			this.focused(part);
++		}
++	}
++
++	private move(input: EditorInput, source: IEditorGroup, destination: IEditorGroup): void {
++		const tile = this.tile(this.groups.getPart(source));
++		if (!tile) { return; }
++		const previous = [...this.locations(this.groups.getPart(source), tile)].filter(l => l.group === source && (l.target === input || l.owner === input));
++		if (!previous.length) { return; }
++		// Group moves emit *before* attaching the destination, nested promotions after attachment.
++		queueMicrotask(() => {
++			if (this.disposed || !this.groups.getGroup(destination.id)) { return; }
++			const newTile = this.tile(this.groups.getPart(destination));
++			if (!newTile) { return; }
++			for (const old of previous) {
++				if (!old.target || !this.history.snapshot().includes(old.key)) { continue; }
++				const child = old.target;
++				const owner = destination.editors.find(e => e === input || e === child || (e instanceof ProjectAreaEditorInput && typeof child !== 'string' && e.editors.includes(child)));
++				if (!owner) { continue; }
++				const next = this.location(newTile, destination, owner, child, true);
++				if (!next || next.key === old.key) { continue; }
++				this.history.relocate(old.key, next.key);
++				this.movedHandles.set(next.key, this.movedHandles.get(old.key) ?? old.key);
++				this.movedHandles.delete(old.key);
++			}
++		});
++	}
++
++	snapshot(): readonly RecentTab[] {
++		const live = this.inventory();
++		const result: RecentTab[] = [];
++		const groups: IEditorGroup[] = [];
++		for (const key of this.history.snapshot()) {
++			const entry = live.get(key);
++			if (!entry) { this.history.remove(key); this.movedHandles.delete(key); continue; }
++			const { target, tileId, group } = entry;
++			const handle = this.movedHandles.get(key) ?? key;
++			if (!target) {
++				const view = this.surfaces.getHostedView(tileId);
++				if (!view) { continue; }
++				result.push({ key: handle, tileId, label: view.label, icon: 'layout-panel' });
++			} else if (typeof target === 'string') {
++				result.push({ key: handle, tileId, ...utilities[target] });
++			} else {
++				const area = entry.owner instanceof ProjectAreaEditorInput ? entry.owner : undefined;
++				const terminalId = area?.getTerminalId(target);
++				const pane = area?.terminalLayout && terminalId ? getAllLeaves(area.terminalLayout.root).findIndex(leaf => leaf.items.includes(terminalId)) : -1;
++				const session = target instanceof TerminalEditorInput ? target.terminalInstance?.instanceId : undefined;
++				const detail = session !== undefined
++					? [pane >= 0 ? localize('recentPane', "Pane {0}", pane + 1) : undefined, localize('recentSession', "Session {0}", session)].filter(Boolean).join(' · ')
++					: target.resource?.scheme === 'file' || target.resource?.scheme === 'vscode-remote' ? target.resource.path.slice(0, target.resource.path.lastIndexOf('/')) : undefined;
++				const icon = target instanceof TerminalEditorInput ? 'terminal' : target instanceof BrowserEditorInput ? 'globe' : target.typeId === 'workbench.input.settings2' ? 'settings-gear' : isProjectAreaPanelEditor(target) ? 'extensions' : 'file';
++				result.push({ key: handle, tileId, label: target.getName(), icon, detail });
++			}
++			groups.push(group);
++		}
++		this.disambiguate(result, groups);
++		return result;
++	}
++
++	private disambiguate(tabs: RecentTab[], groups: readonly IEditorGroup[]): void {
++		const labels = new Map<string, number[]>();
++		for (const [i, tab] of tabs.entries()) {
++			const indices = labels.get(tab.label);
++			if (indices) { indices.push(i); } else { labels.set(tab.label, [i]); }
++		}
++		for (const indices of labels.values()) {
++			if (indices.length === 1) {
++				const i = indices[0];
++				if (tabs[i].icon === 'file' && tabs[i].detail) { tabs[i] = { ...tabs[i], detail: undefined }; }
++				continue;
++			}
++			const paths = indices.map(i => tabs[i].icon === 'file' ? tabs[i].detail?.split(/[\\/]/).filter(Boolean) : undefined);
++			const details = indices.map((i, j) => {
++				const parts = paths[j];
++				if (!parts?.length) { return tabs[i].detail; }
++				for (let length = 1; length < parts.length; length++) {
++					const suffix = parts.slice(-length).join('/');
++					if (!paths.some((other, k) => k !== j && other?.slice(-length).join('/') === suffix)) { return suffix; }
++				}
++				return parts.join('/');
++			});
++			for (const [j, i] of indices.entries()) {
++				let detail = details[j];
++				const others = indices.filter((_, k) => k !== j && details[k] === detail);
++				if (others.length) {
++					const group = groups[i];
++					const tab = tabs[i];
++					const suffix = [group.label];
++					if (others.some(k => tabs[k].tileId !== tab.tileId)) {
++						const tile = this.client.snapshot!.layout!.tiles.findIndex(t => t.id === tab.tileId) + 1;
++						suffix.unshift(localize('recentTileNumber', "Tile {0}", tile));
++					}
++					if (others.some(k => groups[k] === group)) { suffix.push(localize('recentTabNumber', "Tab {0}", j + 1)); }
++					detail = [detail, ...suffix].filter(Boolean).join(' · ');
++				}
++				tabs[i] = { ...tabs[i], detail };
++			}
++		}
++	}
++
++	async activate(key: string): Promise<void> {
++		if (this.switching || this.groups.activeModalEditorPart) { return; }
++		const resolve = () => {
++			const live = this.inventory();
++			const raw = this.history.snapshot().find(k => (this.movedHandles.get(k) ?? k) === key);
++			return raw === undefined ? undefined : live.get(raw);
++		};
++		const location = resolve();
++		if (!location) { return; }
++		const { owner, target, group, tileId } = location;
++		this.switching = true;
++		try {
++			if (owner && target) {
++				if (owner instanceof ProjectAreaEditorInput && !owner.selectRecentLeaf(target)) { return; }
++				if (group.activeEditor !== owner) {
++					// The inventory only contains inputs that already belong to this exact group.
++					await group.openEditor(owner, { preserveFocus: true, activation: EditorActivation.PRESERVE });
++				}
++				if (group.activeEditor !== owner || resolve()?.group !== group) { return; }
++				this.groups.getPart(group).activateGroup(group);
++			}
++			if (resolve()?.group !== group || this.groups.activeModalEditorPart) { return; }
++			if (owner && target) {
++				const pane = group.activeEditorPane;
++				if (!pane || pane.input !== owner) { return; }
++				if (owner instanceof ProjectAreaEditorInput) {
++					if (!(pane instanceof ProjectAreaEditor) || !await pane.focusRecentLeaf(target)) { return; }
++				} else { pane.focus(); }
++			} else {
++				const view = this.surfaces.getHostedView(tileId);
++				if (!view) { return; }
++				view.focus();
++			}
++			// Prepare DOM focus first: native focus restoration must not land on the previous xterm.
++			if (this.client.snapshot?.layout?.activeTileId !== tileId) { await this.client.command({ type: 'activate', tileId }); }
++			if (resolve()?.key === location.key) { this.history.visit(location.key); }
++		} finally { this.switching = false; }
++	}
++
++	override dispose(): void { this.disposed = true; super.dispose(); }
++}
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts
+index 2692dc1..842e70a 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/test/multiplexerContribution.test.ts
+@@ -90,12 +90,25 @@ suite('MultiplexerContribution drag lifecycle recovery & cross-window payload',
+ 			}
+ 		};
+ 
++		const activated: string[] = [];
++		const shown = Promise.withResolvers<void>();
++		const committed = Promise.withResolvers<void>();
++		const send = ipcRenderer.send;
++		ipcRenderer.send = (channel, ...args) => {
++			send(channel, ...args);
++			if (channel === 'vscode:recentTabsRow') { shown.resolve(); }
++		};
++		const history = {
++			dispose() { },
++			snapshot: () => ['Ports', 'shell', 'app.ts'].map(label => ({ key: label, label, icon: 'file', tileId: 'tile-b' })),
++			activate: async (key: string) => { activated.push(key); committed.resolve(); }
++		};
+ 		const contribution = store.add(new MultiplexerContribution(
+ 			{} as IQuickInputService,
+ 			{} as IFileDialogService,
+ 			{} as IDialogService,
+ 			{ error: () => undefined, warn: () => undefined, info: () => undefined } as unknown as INotificationService,
+-			{ invokeFunction: async () => undefined } as unknown as IInstantiationService,
++			{ invokeFunction: async () => undefined, createInstance: () => history } as unknown as IInstantiationService,
+ 			{} as IEditorService,
+ 			{} as IViewsService,
+ 			{} as IViewDescriptorService,
+@@ -109,9 +122,27 @@ suite('MultiplexerContribution drag lifecycle recovery & cross-window payload',
+ 			{ connectTransport: () => Disposable.None, onDidChangeAttention: Event.None } as unknown as ITerminalAttentionService
+ 		));
+ 
+-		return { contribution, hostContainer, emit, sent, snapshot };
++		return { contribution, hostContainer, emit, sent, snapshot, activated, shown: shown.promise, committed: committed.promise };
+ 	}
+ 
++	test('held navigation describes only the owning project and commits once on release', async () => {
++		const h = createHarness();
++		h.emit('vscode:multiplexerSnapshot', h.snapshot);
++		const input = (type: string) => h.emit('vscode:recentTabsInput', { type, id: 1 });
++		input('next');
++		input('next');
++		await h.shown;
++		assert.deepStrictEqual(h.activated, []);
++		const row = h.sent.find(m => m.channel === 'vscode:recentTabsRow')?.args[0] as { project: string; selected: number };
++		assert.strictEqual(row.project, 'hub_notifier');
++		assert.strictEqual(row.selected, 2);
++		input('previous');
++		input('release');
++		input('release');
++		await h.committed;
++		assert.deepStrictEqual(h.activated, ['shell']);
++	});
++
+ 	test('recovers header geometry after missed dragend via multiplexerDragStart(null), pointermove(buttons=0), and Escape; populates cross-window PROJECT_HANDLE_MIME', async () => {
+ 		const h = createHarness();
+ 		// Wait for initial client.query() snapshot render
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
+index edd83a0..3ed93e0 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
+@@ -7,6 +7,8 @@ import assert from 'assert';
+ import { Emitter, Event } from '../../../../base/common/event.js';
+ import { toDisposable } from '../../../../base/common/lifecycle.js';
+ import { mainWindow } from '../../../../base/browser/window.js';
++import { URI } from '../../../../base/common/uri.js';
++import { createLayout } from '../../../../platform/multiplexer/common/multiplexerLayout.js';
+ import { ipcRenderer } from '../../../../base/parts/sandbox/electron-browser/globals.js';
+ import type { IpcRendererEvent } from '../../../../base/parts/sandbox/electron-browser/electronTypes.js';
+ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+@@ -130,9 +132,11 @@ suite('TileWorkbenchLayout presentation ack and chrome sync', () => {
+ 			onHide: Event.None
+ 		} as unknown as IQuickInputService;
+ 
++		const showMenu = store.add(new Emitter<void>());
++		const hideMenu = store.add(new Emitter<void>());
+ 		const contextMenuService = {
+-			onDidShowContextMenu: Event.None,
+-			onDidHideContextMenu: Event.None
++			onDidShowContextMenu: showMenu.event,
++			onDidHideContextMenu: hideMenu.event
+ 		} as unknown as IContextMenuService;
+ 
+ 		const contextViewService = {
+@@ -165,6 +169,13 @@ suite('TileWorkbenchLayout presentation ack and chrome sync', () => {
+ 			sent,
+ 			appliedEvents,
+ 			rafCallbacks,
++			showMenu, hideMenu,
++			attachProject() {
++				const tile = { id: 'a', runtimeTarget: { id: 'runtime', label: 'project', workspace: URI.file('/project') }, content: { kind: 'project' as const } };
++				for (const listener of listeners.get('vscode:multiplexerSnapshot') ?? []) {
++					listener({} as IpcRendererEvent, { schemaVersion: 1, enabled: true, tileId: tile.id, layout: createLayout(tile), runtimes: [] });
++				}
++			},
+ 			flushRaf,
+ 			emitPresentation,
+ 			readyAcks: () => sent.filter(m => m.channel === 'vscode:multiplexerPresentationReady').map(m => m.args[0]),
+@@ -172,6 +183,23 @@ suite('TileWorkbenchLayout presentation ack and chrome sync', () => {
+ 		};
+ 	}
+ 
++	test('only a project consumes Ctrl+Tab before it reaches an editor or terminal, except during menus', () => {
++		const h = createHarness();
++		const allowed = (options: KeyboardEventInit = {}) => mainWindow.document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Tab', ctrlKey: true, ...options }));
++		assert.strictEqual(allowed(), true);
++		h.attachProject();
++		assert.strictEqual(allowed(), false);
++		assert.strictEqual(allowed({ shiftKey: true }), false);
++		assert.strictEqual(allowed({ altKey: true }), true);
++		assert.strictEqual(allowed({ ctrlKey: false }), true);
++		h.showMenu.fire();
++		assert.strictEqual(allowed(), true);
++		h.hideMenu.fire();
++		assert.strictEqual(allowed(), false);
++		assert.deepStrictEqual(h.sent.filter(m => m.channel === 'vscode:recentTabsBlocked').map(m => m.args[0]), [true, false]);
++		assert.ok(!h.sent.some(m => m.channel === 'vscode:multiplexerOverlay' && m.args[0]));
++	});
++
+ 	test('defers multiplexerPresentationReady until needsChromeSync applies sidebar and auxiliary bar widths', async () => {
+ 		const h = createHarness(220, 200);
+ 		h.emitPresentation({
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
+index c52fdcf..3322962 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/test/workingAreaSurfaces.test.ts
+@@ -4,7 +4,9 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import assert from 'assert';
+-import { mainWindow } from '../../../../base/browser/window.js';
++import { registerWindow } from '../../../../base/browser/dom.js';
++import { ensureCodeWindow, mainWindow } from '../../../../base/browser/window.js';
++import { upcastPartial } from '../../../../base/test/common/mock.js';
+ import { Emitter, Event } from '../../../../base/common/event.js';
+ import { DisposableStore, toDisposable } from '../../../../base/common/lifecycle.js';
+ import { URI } from '../../../../base/common/uri.js';
+@@ -27,6 +29,12 @@ import { createLayout, insertTileAtDropTarget, LayoutTile } from '../../../../pl
+ import type { MultiplexerSnapshot } from '../../../../platform/multiplexer/common/multiplexerCommands.js';
+ import type { INotificationService } from '../../../../platform/notification/common/notification.js';
+ import type { MultiplexerClient } from '../multiplexerClient.js';
++import { ProjectRecentTabs } from '../projectRecentTabs.js';
++import { splitActiveTile } from '../../../../platform/multiplexer/common/multiplexerLayout.js';
++import { recentTabStorageKey } from '../../../../platform/multiplexer/common/recentTabHistory.js';
++import type { IEditorGroup, IEditorGroupsService, IEditorPart } from '../../../services/editor/common/editorGroupsService.js';
++import { EditorCloseContext, type IEditorCloseEvent, type IVisibleEditorPane } from '../../../common/editor.js';
++import type { IStorageService } from '../../../../platform/storage/common/storage.js';
+ 
+ class FakeEditorInput extends EditorInput {
+ 	constructor(
+@@ -44,6 +52,70 @@ class FakeEditorInput extends EditorInput {
+ suite('WorkingAreaSurfaces helpers', () => {
+ 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+ 
++	test('project history restores promoted visits at mount, focuses the existing tile in place and rejects a reopened path', async () => {
++		const frame = mainWindow.document.body.appendChild(mainWindow.document.createElement('iframe'));
++		store.add(toDisposable(() => frame.remove()));
++		const aux = frame.contentWindow!;
++		ensureCodeWindow(aux, 9721);
++		store.add(registerWindow(aux));
++		aux.document.body.dataset.workingAreaSurface = 'surface';
++
++		const file = (path: string) => store.add(new FakeEditorInput('file', URI.file(path), 'app.ts'));
++		const mainFile = file('/project/src/app.ts'), promoted = file('/project/tests/app.ts'), neverVisited = file('/project/unused/app.ts');
++		const focused: EditorInput[] = [];
++		const closed = store.add(new Emitter<IEditorCloseEvent>());
++		const part = (id: number, windowId: number, entries: EditorInput[]) => {
++			const input = entries[0];
++			const group = upcastPartial<IEditorGroup>({
++				id, windowId, label: 'Group 1', activeEditor: input, editors: entries,
++				activeEditorPane: upcastPartial<IVisibleEditorPane>({ input, onDidFocus: Event.None, focus: () => { focused.push(input); } }),
++				onWillDispose: Event.None, onDidActiveEditorChange: Event.None, onWillMoveEditor: Event.None, onDidCloseEditor: closed.event,
++				openEditor: async () => { throw new Error('Already visible target must not be opened'); }
++			});
++			return upcastPartial<IEditorPart>({ windowId, activeGroup: group, groups: [group], activateGroup: () => group, onWillDispose: Event.None });
++		};
++		const surfaceInputs = [promoted];
++		const main = part(1, mainWindow.vscodeWindowId, [mainFile, neverVisited]), surface = part(2, aux.vscodeWindowId, surfaceInputs);
++		const runtimeTarget = { id: 'runtime', label: 'app', workspace: URI.file('/project') };
++		const layout = splitActiveTile(createLayout({ id: 'owner', content: { kind: 'project' }, runtimeTarget }), { id: 'surface', ownerTileId: 'owner', content: { kind: 'file', resource: promoted.resource! }, runtimeTarget }, 'right');
++		const snapshot: MultiplexerSnapshot = { schemaVersion: 1, enabled: true, tileId: 'owner', recentTabsHostKey: 'host', layout: { ...layout, activeTileId: 'owner' }, runtimes: [{ tileId: 'owner', status: 'ready', attempt: 1 }] };
++		const activations: string[] = [];
++		const client = upcastPartial<MultiplexerClient>({ snapshot, onDidChangeSnapshot: Event.None, command: async command => {
++			assert.strictEqual(command.type, 'activate');
++			if (command.type === 'activate') { activations.push(command.tileId); }
++		} });
++		const mounted = store.add(new Emitter<string>());
++		let ready = false;
++		const history = store.add(new ProjectRecentTabs(client, upcastPartial<IEditorGroupsService>({
++			mainPart: main, parts: [main, surface], groups: [main.activeGroup, surface.activeGroup], whenRestored: Promise.resolve(),
++			getPart: (g: unknown) => g === main.activeGroup ? main : surface, onDidAddGroup: Event.None, onDidCreateAuxiliaryEditorPart: Event.None
++		}), upcastPartial<IEditorService>({ onDidVisibleEditorsChange: Event.None }), upcastPartial<WorkingAreaSurfaces>({
++			onDidMoveChild: Event.None, onDidMountSurface: mounted.event, isSurfaceReady: () => ready, getHostedView: () => undefined
++		}), upcastPartial<IStorageService>({
++			onWillSaveState: Event.None, get: (key: string) => {
++				assert.strictEqual(key, recentTabStorageKey('host', 'owner'));
++				const visits = [[mainFile, 'owner'], [promoted, 'surface']] as const;
++				return JSON.stringify({ version: 1, entries: visits.map(([input, tileId]) => ({ tileId, id: JSON.stringify([input.typeId, input.resource!.toString()]) })) });
++			}
++		})));
++		await Promise.resolve();
++		assert.deepStrictEqual(history.snapshot().map(t => t.tileId), ['owner']);
++		ready = true;
++		mounted.fire('surface');
++		const rows = history.snapshot();
++		assert.deepStrictEqual(rows.map(t => [t.tileId, t.label, t.detail]), [['owner', 'app.ts', 'src'], ['surface', 'app.ts', 'tests']]);
++		await history.activate(rows[1].key);
++		assert.deepStrictEqual(activations, ['surface']);
++		assert.deepStrictEqual(focused, [promoted]);
++		assert.deepStrictEqual(history.snapshot().map(t => t.tileId), ['surface', 'owner']);
++		closed.fire({ editor: promoted, groupId: 2, context: EditorCloseContext.UNKNOWN, index: 0, sticky: false });
++		surfaceInputs.splice(0, 1, file('/project/tests/app.ts'));
++		await history.activate(rows[1].key);
++		assert.deepStrictEqual(history.snapshot().map(t => t.tileId), ['owner']);
++		assert.strictEqual(history.snapshot()[0].detail, undefined, 'unique file labels do not expose the absolute path');
++		assert.deepStrictEqual(focused, [promoted]);
++	});
++
+ 	test('sanitizePersistedBrowserUrl strips bootstrap ticket fragments, resolves cross-host Atlas origin, and rejects unsafe schemes', () => {
+ 		// Without a configured tracker origin, a one-use auth bootstrap URL must not be rewritten
+ 		// to a guaranteed-404 `<auth-origin>/atlas/` URL.
+diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
+index b1f117b..0aaeb0e 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
+@@ -4,7 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import { getZoomFactor } from '../../../base/browser/browser.js';
+-import { addDisposableListener } from '../../../base/browser/dom.js';
++import { addDisposableListener, onDidRegisterWindow } from '../../../base/browser/dom.js';
+ import { mainWindow } from '../../../base/browser/window.js';
+ import { onUnexpectedError } from '../../../base/common/errors.js';
+ import { Disposable, toDisposable } from '../../../base/common/lifecycle.js';
+@@ -95,6 +95,31 @@ export class TileWorkbenchLayout extends Disposable {
+ 		const dialogs = (dialogService as DialogService).model;
+ 		let quickInputVisible = !!quickInputService.currentQuickInput;
+ 		let contextMenuOverlay = false;
++		let contextMenuOpen = false;
++		let menubarOpen = false;
++		let recentTabsBlocked = false;
++		let projectTile = false;
++		const consumeRecentTab = (event: KeyboardEvent) => {
++			if (!projectTile || recentTabsBlocked || this.overlayVisible || event.key !== 'Tab' || !event.ctrlKey || event.altKey || event.metaKey || event.isComposing) { return; }
++			event.preventDefault();
++			event.stopImmediatePropagation();
++		};
++		this._register(addDisposableListener(mainWindow, 'keydown', consumeRecentTab, true));
++		this._register(onDidRegisterWindow(({ window, disposables }) => {
++			disposables.add(addDisposableListener(window, 'keydown', event => {
++				if (window.document.body.dataset.workingAreaSurface) { consumeRecentTab(event); }
++			}, true));
++		}));
++		const syncRecentTabs = () => {
++			const blocked = contextMenuOpen || menubarOpen;
++			if (blocked !== recentTabsBlocked) {
++				recentTabsBlocked = blocked;
++				ipcRenderer.send('vscode:recentTabsBlocked', blocked);
++			}
++		};
++		this._register(toDisposable(() => {
++			if (recentTabsBlocked) { ipcRenderer.send('vscode:recentTabsBlocked', false); }
++		}));
+ 		let contextViewOverlay = false;
+ 		let notificationsCenterOverlay = false;
+ 		let menubarOverlay = false;
+@@ -153,17 +178,23 @@ export class TileWorkbenchLayout extends Disposable {
+ 		this._register(quickInputService.onShow(() => { quickInputVisible = true; updateOverlay(); }));
+ 		this._register(quickInputService.onHide(() => { quickInputVisible = false; updateOverlay(); }));
+ 		this._register(contextMenuService.onDidShowContextMenu(() => {
++			contextMenuOpen = true;
++			syncRecentTabs();
+ 			contextMenuOverlay = contextMenuOverlapsSibling();
+ 			updateOverlay();
+ 		}));
+ 		this._register(contextMenuService.onDidHideContextMenu(() => {
++			contextMenuOpen = false;
++			syncRecentTabs();
+ 			if (contextMenuOverlay) {
+ 				contextMenuOverlay = false;
+ 				updateOverlay();
+ 			}
+ 		}));
+ 		const syncMenubarOverlay = () => {
+-			const next = !!this.presentation?.active && hasSiblingTiles() && !!mainWindow.document.querySelector('.menubar-menu-button.open');
++			menubarOpen = !!mainWindow.document.querySelector('.menubar-menu-button.open');
++			syncRecentTabs();
++			const next = !!this.presentation?.active && hasSiblingTiles() && menubarOpen;
+ 			if (next !== menubarOverlay) {
+ 				menubarOverlay = next;
+ 				updateOverlay();
+@@ -254,6 +285,7 @@ export class TileWorkbenchLayout extends Disposable {
+ 		this._register(client.onDidChangeSnapshot(snapshot => {
+ 			this.lastSnapshot = snapshot;
+ 			const tile = snapshot.layout?.tiles.find(tile => tile.id === snapshot.tileId);
++			projectTile = tile?.content.kind === 'project';
+ 			this.viewId = tile?.content.kind === 'view' ? tile.content.viewId : undefined;
+ 			if (!this.presentation && tile && snapshot.layout && snapshot.contentBounds) {
+ 				const bounds = getTileBounds(snapshot.layout, snapshot.contentBounds).find(bounds => bounds.id === tile.id)!;
+diff --git a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
+index bd766c8..819a388 100644
+--- a/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/workingAreaSurfaces.ts
+@@ -4,6 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ import { addDisposableListener } from '../../../base/browser/dom.js';
+ import { mainWindow } from '../../../base/browser/window.js';
++import { Emitter } from '../../../base/common/event.js';
+ import { Sequencer } from '../../../base/common/async.js';
+ import { largestPane, terminalSplitDirection } from '../../../platform/multiplexer/common/terminalRouting.js';
+ import { IWorkspaceContextService } from '../../../platform/workspace/common/workspace.js';
+@@ -345,6 +346,15 @@ export class WorkingAreaSurfaces extends Disposable {
+ 	declare readonly _serviceBrand: undefined;
+ 	private readonly client = this._register(new MultiplexerClient());
+ 	private readonly entries = new Map<string, SurfaceEntry>();
++	private readonly readySurfaces = new Set<string>();
++	private readonly didMountSurface = this._register(new Emitter<string>());
++	readonly onDidMountSurface = this.didMountSurface.event;
++	private readonly didMoveChild = this._register(new Emitter<{ input: EditorInput; source: IEditorGroup; destination: IEditorGroup }>());
++	readonly onDidMoveChild = this.didMoveChild.event;
++	private readonly hostedViews = new Map<string, { readonly label: string; readonly focus: () => void }>();
++
++	isSurfaceReady(id: string): boolean { return this.readySurfaces.has(id); }
++	getHostedView(id: string) { return this.hostedViews.get(id); }
+ 	private readonly creating = new Map<string, Promise<void>>();
+ 	private readonly openingReuseTiles = new Map<string, Promise<void>>();
+ 	private readonly pendingInputs = new Map<string, PendingInput>();
+@@ -652,6 +662,7 @@ export class WorkingAreaSurfaces extends Disposable {
+ 					const viewState = pane instanceof ProjectAreaEditor ? pane.getChildViewState(input) : pane?.getViewState();
+ 					await target.openEditor(input, { pinned: true, viewState });
+ 					if (!target.contains(input, { strictEquals: true }) && !target.editors.some(editor => editor instanceof ProjectAreaEditorInput && editor.editors.includes(input))) { throw new Error('The nested destination did not accept the live editor'); }
++					this.didMoveChild.fire({ input, source, destination: target });
+ 					area.releaseMovedChild(input, target.id);
+ 				} else {
+ 					if (!source.moveEditor(input, target, { pinned: true })) { throw new Error('The source editor could not complete its nested transfer'); }
+@@ -746,6 +757,7 @@ export class WorkingAreaSurfaces extends Disposable {
+ 				if (area) {
+ 					await part.activeGroup.openEditor(pending.input, { pinned: true, viewState });
+ 					if (!part.activeGroup.contains(pending.input, { strictEquals: true })) { throw new Error('The live editor did not transfer to its destination'); }
++					this.didMoveChild.fire({ input: pending.input, source: pending.source, destination: part.activeGroup });
+ 					area.releaseMovedChild(pending.input, part.activeGroup.id);
+ 				} else {
+ 					if (!pending.source.moveEditor(pending.input, part.activeGroup, { pinned: true })) {
+@@ -786,6 +798,9 @@ export class WorkingAreaSurfaces extends Disposable {
+ 					case 'view': await this.mountView(tile, auxiliary.container, lifetime, part); break;
+ 				}
+ 			}
++			this.readySurfaces.add(tile.id);
++			lifetime.add(toDisposable(() => this.readySurfaces.delete(tile.id)));
++			this.didMountSurface.fire(tile.id);
+ 			ipcRenderer.send('vscode:workingAreaSurfaceState', { tileId: tile.id, status: 'ready' });
+ 			auxiliary.window.requestAnimationFrame(() => {
+ 				if (!lifetime.isDisposed) {
+@@ -1021,6 +1036,8 @@ export class WorkingAreaSurfaces extends Disposable {
+ 				if (this.client.snapshot?.tileId) { void this.client.command({ type: 'activate', tileId: tile.id }); }
+ 				else { auxiliary.window.focus(); }
+ 			}));
++			this.hostedViews.set(tile.id, { label: descriptor.name.value, focus: () => hosted.container.focus() });
++			mounted.add(toDisposable(() => this.hostedViews.delete(tile.id)));
+ 			const layout = () => hosted.layout(auxiliary.window.innerWidth, Math.max(0, auxiliary.window.innerHeight - TILE_HEADER_HEIGHT));
+ 			mounted.add(auxiliary.onDidLayout(layout));
+ 			layout();

@@ -5,9 +5,9 @@ Return to the exact file, terminal session or panel last used in the current pro
 
 | # | Phase | Status |
 |---|---|---|
-| 01 | [Record visits and restore history](phase01_history.md) | pending |
-| 02 | [Route shortcuts and activate exact targets](phase02_switching.md) | pending |
-| 03 | [Show the recent-tabs row and verify desktop behavior](phase03_switcher.md) | pending |
+| 01 | [Record visits and restore history]([COMPLETED]_phase01_history.md) | completed |
+| 02 | [Route shortcuts and activate exact targets]([COMPLETED]_phase02_switching.md) | completed |
+| 03 | [Show the recent-tabs row and verify desktop behavior]([COMPLETED]_phase03_switcher.md) | completed |
 
 ## Agreed interaction
 
@@ -19,6 +19,6 @@ Return to the exact file, terminal session or panel last used in the current pro
 
 ## Execution boundaries
 
-Work in dependency order. The durable source is [the multiplexer patch](../../../patches/90-project-multiplexer.patch); paths beginning with src/vs/ below name files inside that patch, materialized under vscode/ for development. Inspect both trees for concurrent changes before editing. Carry only the intended hunks and tests back into the patch, not an unrelated checkout diff. Follow [patch guidance](../../patches.md) and update [Working Area usage](../../usage.md) in phase 3. No build, rollout or source change is part of drafting this plan.
+The implementation is [patch 94](../../../patches/94-working-area-ctrl-tab.patch), layered after the terminal changes in patch 93 rather than rewriting the original patch 90. Paths beginning with src/vs/ refer to the materialized vscode/ tree. See [Working Area usage](../../usage.md) and the [Electron input investigation](../../investigations/[RESOLVED]_2026-12-23_ctrl-tab-does-not-commit--electron-input.md).
 
-The main integration risk is native view stacking: the input owner, project content and window-wide row need not share a document. Prove a non-focusing row can span sibling tiles early in phase 2. A tile-local fallback or focus-stealing popup changes the design; stop for review rather than silently accepting either.
+Isolated Windows desktop receipts: `_review/working-area-ctrl-tab/smoke-8fbc2e19/` (two projects, files, terminals, Ports, browser, promotion, Quick Pick and standalone input), `main-7d0cf669/` (native stacking, resize and high contrast), `renderer-760998f0/` (history, restoration, editor and gesture suites). The renderer suite also reported an unrelated waiting-icon mismatch. Restart reconciliation was exercised through saved-state tests, not a full app relaunch. No release build or deployment.
