@@ -37,6 +37,7 @@ CUSTOM_PATCHES = [
     PATCHES_DIR / "96-working-area-starter-chrome.patch",
     PATCHES_DIR / "97-working-area-clicks-history.patch",
     PATCHES_DIR / "98-working-area-machine-tint.patch",
+    PATCHES_DIR / "99-working-area-compact-sashes.patch",
     PATCHES_DIR / "windows" / "92-build-nls-bounded-reads.patch",
 ]
 

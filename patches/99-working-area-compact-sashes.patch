@@ -1,0 +1,68 @@
+diff --git a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/tileWorkbenchLayout.ts
+@@ -241,7 +241,11 @@ export class TileWorkbenchLayout extends Disposable {
+ 		this._register(toDisposable(() => ipcRenderer.send('vscode:multiplexerOverlay', false)));
+ 		updateOverlay();
+ 		const style = mainWindow.document.createElement('style');
+-		style.textContent = '.multiplexer-compact .monaco-workbench .part:not(.editor) { visibility: hidden !important; } .multiplexer-compact .monaco-workbench.multiplexer-view-tile .part.auxiliarybar { visibility: visible !important; }';
++		style.textContent = [
++			'.multiplexer-compact .monaco-workbench .part:not(.editor) { visibility: hidden !important; }',
++			'.multiplexer-compact .monaco-workbench.multiplexer-view-tile .part.auxiliarybar { visibility: visible !important; }',
++			'.multiplexer-compact .monaco-workbench .monaco-sash:not(.part .monaco-sash) { display: none !important; pointer-events: none !important; }',
++		].join(' ');
+ 		mainWindow.document.head.appendChild(style);
+ 		this._register(toDisposable(() => style.remove()));
+ 		const listener = (_event: unknown, payload: unknown) => {
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/test/tileWorkbenchLayout.test.ts
+@@ -258,4 +258,48 @@ suite('TileWorkbenchLayout presentation ack and chrome sync', () => {
+ 		h.flushRaf();
+ 		assert.deepStrictEqual(h.readyAcks(), [12]);
+ 	});
++
++	test('hides workbench-grid sashes in compact tiles without disabling editor-internal sashes', () => {
++		const h = createHarness();
++		const workbench = mainWindow.document.createElement('div');
++		workbench.className = 'monaco-workbench';
++		const gridSashContainer = mainWindow.document.createElement('div');
++		gridSashContainer.className = 'sash-container';
++		const gridSash = mainWindow.document.createElement('div');
++		gridSash.className = 'monaco-sash vertical';
++		gridSashContainer.appendChild(gridSash);
++		workbench.appendChild(gridSashContainer);
++
++		const editorPart = mainWindow.document.createElement('div');
++		editorPart.className = 'part editor';
++		const editorSash = mainWindow.document.createElement('div');
++		editorSash.className = 'monaco-sash vertical';
++		editorPart.appendChild(editorSash);
++		workbench.appendChild(editorPart);
++
++		mainWindow.document.body.appendChild(workbench);
++		store.add(toDisposable(() => workbench.remove()));
++
++		h.emitPresentation({
++			active: false,
++			viewport: { width: 1000, height: 700 },
++			bounds: { x: 0, y: 0, width: 480, height: 664 },
++			generation: 1
++		});
++		assert.strictEqual(mainWindow.document.body.classList.contains('multiplexer-compact'), true);
++		assert.strictEqual(mainWindow.getComputedStyle(gridSash).display, 'none');
++		assert.strictEqual(mainWindow.getComputedStyle(gridSash).pointerEvents, 'none');
++		assert.notStrictEqual(mainWindow.getComputedStyle(editorSash).display, 'none');
++		assert.notStrictEqual(mainWindow.getComputedStyle(editorSash).pointerEvents, 'none');
++
++		h.emitPresentation({
++			active: true,
++			viewport: { width: 1000, height: 700 },
++			bounds: { x: 220, y: 36, width: 780, height: 664 },
++			generation: 2
++		});
++		assert.strictEqual(mainWindow.document.body.classList.contains('multiplexer-compact'), false);
++		assert.notStrictEqual(mainWindow.getComputedStyle(gridSash).display, 'none');
++		assert.notStrictEqual(mainWindow.getComputedStyle(gridSash).pointerEvents, 'none');
++	});
+ });
