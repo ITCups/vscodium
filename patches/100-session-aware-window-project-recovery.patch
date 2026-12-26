@@ -136,6 +136,15 @@ diff --git a/src/vs/platform/multiplexer/common/closedTerminalState.ts b/src/vs/
 diff --git a/src/vs/platform/multiplexer/common/closedWindows.ts b/src/vs/platform/multiplexer/common/closedWindows.ts
 --- a/src/vs/platform/multiplexer/common/closedWindows.ts
 +++ b/src/vs/platform/multiplexer/common/closedWindows.ts
+@@ -49,7 +49,7 @@
+ export function parseClosedWindow(value: unknown): ClosedWindowRecord | undefined {
+ 	try {
+ 		const raw = value as ClosedWindowRecord;
+-		if (!raw || raw.version !== 1 || !isUUID(raw.id) || !isUUID(raw.closeIdentity) || !Number.isSafeInteger(raw.closedAt) || raw.closedAt < 0 || !text(raw.profileId, 256) || !Array.isArray(raw.projects) || !raw.projects.length || raw.projects.length > 128 || JSON.stringify(raw).length > 2 * 1024 * 1024) { return undefined; }
++		if (!raw || raw.version !== 1 || !isUUID(raw.id) || !isUUID(raw.closeIdentity) || !Number.isSafeInteger(raw.closedAt) || raw.closedAt < 0 || !text(raw.profileId, 256) || !Array.isArray(raw.projects) || !raw.projects.length || raw.projects.length > 128 || new TextEncoder().encode(JSON.stringify(raw)).byteLength > 32 * 1024 * 1024) { return undefined; }
+ 		let layout: MultiplexerLayout | undefined;
+ 		if (raw.layout !== undefined) {
+ 			const source = reviveLayout(raw.layout);
 @@ -96,11 +96,19 @@
  	}) };
  }
@@ -1220,8 +1229,12 @@ diff --git a/src/vs/platform/multiplexer/test/common/closedTerminalState.test.ts
 diff --git a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts b/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
 --- a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
 +++ b/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
-@@ -19,6 +19,19 @@
- import { createLayout, splitActiveTile, validateLayout } from '../../common/multiplexerLayout.js';
+@@ -16,9 +16,22 @@
+ import type { IStateService } from '../../../state/node/state.js';
+ import type { ClosedProjectState } from '../../common/closedTerminalState.js';
+ import { allocateClosedWindowDestination, parseClosedWindow, type ClosedWindowRecord } from '../../common/closedWindows.js';
+-import { createLayout, splitActiveTile, validateLayout } from '../../common/multiplexerLayout.js';
++import { appendProject, createLayout, splitActiveTile, validateLayout } from '../../common/multiplexerLayout.js';
  import { independentTerminal } from '../../common/terminalRouting.js';
  import { ClosedWindowsStore } from '../../electron-main/closedWindowsStore.js';
 +import { ProjectSnapshotsStore } from '../../electron-main/projectSnapshotsStore.js';
@@ -1240,7 +1253,7 @@ diff --git a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.t
  
  const uri = URI.file('/workspace/proj');
  function state(profileId: string): ClosedProjectState {
-@@ -33,6 +46,81 @@
+@@ -33,6 +46,96 @@
  }
  suite('Recently closed windows', () => {
  	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
@@ -1319,10 +1332,25 @@ diff --git a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.t
 +		} finally { await fs.rm(directory, { recursive: true, force: true }); }
 +	});
 +
++	test('a multi-project window admits bounded v2 scrollback above the old whole-window cap', () => {
++		const record = snapshot(1), project = record.projects[0], secondUri = URI.file('/workspace/other');
++		const checkpoint = (): ClosedProjectState => ({
++			...state('default'), version: 2,
++			terminals: Array.from({ length: 18 }, (_, i) => ({ id: String(i), scrollback: 'x'.repeat(64 * 1024) })),
++			panelGroups: [{ active: 0, panes: Array.from({ length: 18 }, (_, i) => ({ id: String(i), size: 1 })) }]
++		});
++		const tile = { id: 'project', content: { kind: 'project' as const }, runtimeTarget: { id: 'runtime', label: 'project', workspace: uri } };
++		const other = { ...tile, id: 'other', runtimeTarget: { ...tile.runtimeTarget, id: 'other-runtime', workspace: secondUri } };
++		const layout = appendProject(createLayout(tile), other);
++		const parsed = parseClosedWindow({ ...record, layout, projects: [{ ...project, state: checkpoint() }, { id: other.id, kind: 'folder', uri: secondUri.toString(), state: checkpoint() }] });
++		assert.ok(parsed);
++		assert.strictEqual(parsed.projects[1].state.terminals[17].scrollback?.length, 64 * 1024);
++	});
++
  	test('a single-project Working Area survives ten newer standalone closes and restart', () => {
  		const storage = disk();
  		const store = disposables.add(new ClosedWindowsStore(storage));
-@@ -113,7 +201,7 @@
+@@ -113,7 +216,7 @@
  		await assert.rejects(stale);
  		await assert.rejects(renderers.capture(window));
  	});
@@ -1331,7 +1359,7 @@ diff --git a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.t
  		const record = snapshot(1), project = record.projects[0];
  		const tile = { id: project.id, content: { kind: 'project' as const }, runtimeTarget: { id: 'runtime', label: 'project', workspace: uri } };
  		const browser = { ...tile, id: 'browser', ownerTileId: tile.id, content: { kind: 'browser' as const, url: 'https://user:pass@example.org/atlas/bootstrap?auth=private#token' } };
-@@ -131,7 +219,10 @@
+@@ -131,7 +234,10 @@
  		const dest = allocateClosedWindowDestination(parsed), saved = dest.layout!;
  		assert.deepStrictEqual(validateLayout(saved), []);
  		const detached = saved.tiles.find(t => !t.ownerTileId && t.content.kind === 'terminal')!;
