@@ -5334,7 +5334,7 @@ new file mode 100644
 index 0000000..82864a5
 --- /dev/null
 +++ b/src/vs/platform/multiplexer/common/terminalAttention.ts
-@@ -0,0 +1,523 @@
+@@ -0,0 +1,529 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -5350,6 +5350,7 @@ index 0000000..82864a5
 +	| 'done'
 +	| 'stall'
 +	| 'work'
++	| 'delegated'
 +	| 'waiting_bg'
 +	| 'starting'
 +	| 'aborted'
@@ -5429,7 +5430,7 @@ index 0000000..82864a5
 +const VALID_LEVELS: ReadonlySet<string> = new Set(['input', 'fail', 'done', 'stall', 'work', 'idle']);
 +const VALID_DETAILS: ReadonlySet<string> = new Set([
 +	'approval', 'question', 'review', 'fail', 'limit', 'done', 'stall',
-+	'work', 'waiting_bg', 'starting', 'aborted', 'idle', 'ended',
++	'work', 'delegated', 'waiting_bg', 'starting', 'aborted', 'idle', 'ended',
 +]);
 +
 +const PRIORITY: Readonly<Record<AttentionLevel, number>> = {
@@ -5442,14 +5443,15 @@ index 0000000..82864a5
 +};
 +
 +const DETAIL_PRIORITY: Readonly<Record<AttentionDetail, number>> = {
-+	approval: 12,
-+	question: 11,
-+	review: 10,
-+	fail: 9,
-+	limit: 8,
-+	done: 7,
-+	stall: 6,
-+	work: 5,
++	approval: 13,
++	question: 12,
++	review: 11,
++	fail: 10,
++	limit: 9,
++	done: 8,
++	stall: 7,
++	work: 6,
++	delegated: 5,
 +	waiting_bg: 4,
 +	starting: 3,
 +	aborted: 2,
@@ -5478,6 +5480,7 @@ index 0000000..82864a5
 +			return 'done';
 +		case 'stall':
 +			return 'stall';
++		case 'delegated':
 +		case 'waiting_bg':
 +			return 'waiting';
 +		case 'work':
@@ -5502,6 +5505,7 @@ index 0000000..82864a5
 +		case 'stall':
 +			return 'stall';
 +		case 'work':
++		case 'delegated':
 +		case 'waiting_bg':
 +		case 'starting':
 +			return 'work';
@@ -5519,6 +5523,7 @@ index 0000000..82864a5
 +		case 'limit': return '⊘';
 +		case 'done': return '✓';
 +		case 'stall': return '⏳';
++		case 'delegated': return '⇄';
 +		case 'waiting_bg': return '◌';
 +		case 'aborted': return '■';
 +		case 'ended': return '⏹';
@@ -5536,6 +5541,7 @@ index 0000000..82864a5
 +		case 'done': return 'Completed';
 +		case 'stall': return 'Stalled';
 +		case 'work': return 'Working';
++		case 'delegated': return 'Delegated';
 +		case 'waiting_bg': return 'Waiting';
 +		case 'starting': return 'Starting';
 +		case 'aborted': return 'Aborted';
@@ -5665,7 +5671,7 @@ index 0000000..82864a5
 +	return {
 +		approval: 0, question: 0, review: 0,
 +		fail: 0, limit: 0, done: 0, stall: 0,
-+		work: 0, waiting_bg: 0, starting: 0,
++		work: 0, delegated: 0, waiting_bg: 0, starting: 0,
 +		aborted: 0, idle: 0, ended: 0,
 +	};
 +}
@@ -5698,7 +5704,7 @@ index 0000000..82864a5
 +		if (isInput && !item.pulseSilenced) {
 +			hasUnseenInput = true;
 +		}
-+		if (!waitSummary && detail === 'waiting_bg' && item.waitSummary) {
++		if (!waitSummary && (detail === 'delegated' || detail === 'waiting_bg') && item.waitSummary) {
 +			waitSummary = item.waitSummary;
 +		}
 +		// Unseen pulsing Needs Input takes target/display priority over calmed Needs Input.
@@ -19205,7 +19211,7 @@ new file mode 100644
 index 0000000..48b77c3
 --- /dev/null
 +++ b/src/vs/workbench/contrib/projectArea/browser/media/projectArea.css
-@@ -0,0 +1,539 @@
+@@ -0,0 +1,540 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) Microsoft Corporation. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -19548,6 +19554,7 @@ index 0000000..48b77c3
 +.project-area-terminal-status-icon.fail { background: #f85149; color: #fff; }
 +.project-area-terminal-status-icon.limit { background: #fb7185; color: #20060a; }
 +.project-area-terminal-status-icon.stall { background: #d29922; color: #1c1404; }
++.project-area-terminal-status-icon.delegated { background: #818cf8; color: #0f102b; font-weight: 700; }
 +.project-area-terminal-status-icon.waiting_bg {
 +	position: relative;
 +	background: #a78bfa;
@@ -20211,7 +20218,7 @@ index 0000000..3070bc1
 +					: family === 'stall'
 +						? summary.counts.stall
 +						: family === 'waiting'
-+							? summary.detailCounts.waiting_bg
++							? summary.detailCounts.delegated + summary.detailCounts.waiting_bg
 +							: summary.detailCounts.work + summary.detailCounts.starting;
 +		const glyph = detailGlyph(detail) || '↻';
 +		const silenced = family === 'input' && !summary.hasUnseenInput;
@@ -23852,7 +23859,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/media/terminal.css b/src/
 index 2b5edff..164ee66 100644
 --- a/src/vs/workbench/contrib/terminal/browser/media/terminal.css
 +++ b/src/vs/workbench/contrib/terminal/browser/media/terminal.css
-@@ -633,3 +633,136 @@
+@@ -633,3 +633,137 @@
  .monaco-workbench .xterm.terminal.hide {
  	visibility: hidden;
  }
@@ -23891,6 +23898,7 @@ index 2b5edff..164ee66 100644
 +.monaco-workbench .terminal-tab-attention-icon.limit { display: inline-flex; background: #fb7185; color: #20060a; }
 +.monaco-workbench .terminal-tab-attention-icon.done { display: inline-flex; background: #2dd487; color: #062114; }
 +.monaco-workbench .terminal-tab-attention-icon.stall { display: inline-flex; background: #d29922; color: #1c1404; }
++.monaco-workbench .terminal-tab-attention-icon.delegated { display: inline-flex; background: #818cf8; color: #0f102b; font-weight: 700; }
 +.monaco-workbench .terminal-tab-attention-icon.waiting_bg {
 +	display: inline-flex;
 +	position: relative;
@@ -24468,7 +24476,7 @@ new file mode 100644
 index 0000000..60556ac
 --- /dev/null
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
-@@ -0,0 +1,764 @@
+@@ -0,0 +1,765 @@
 +/*---------------------------------------------------------------------------------------------
 + *  Copyright (c) VSCodium. All rights reserved.
 + *  Licensed under the MIT License. See License.txt in the project root for license information.
@@ -25134,6 +25142,7 @@ index 0000000..60556ac
 +		if (dc.limit > 0) { parts.push(`⊘ ${dc.limit} limit`); }
 +		if (dc.done > 0) { parts.push(`✓ ${dc.done} done`); }
 +		if (dc.stall > 0) { parts.push(`⏳ ${dc.stall} stall`); }
++		if (dc.delegated > 0) { parts.push(`⇄ ${dc.delegated} delegated`); }
 +		if (dc.waiting_bg > 0) { parts.push(`$(watch) ${dc.waiting_bg} waiting`); }
 +		if (!parts.length && (dc.work + dc.starting) > 0) { parts.push(`$(sync~spin) ${dc.work + dc.starting} working`); }
 +		if (!parts.length) {
