@@ -1,0 +1,1515 @@
+diff --git a/src/vs/platform/multiplexer/common/closedTerminalState.ts b/src/vs/platform/multiplexer/common/closedTerminalState.ts
+--- a/src/vs/platform/multiplexer/common/closedTerminalState.ts
++++ b/src/vs/platform/multiplexer/common/closedTerminalState.ts
+@@ -5,12 +5,54 @@
+ 
+ import { URI } from '../../../base/common/uri.js';
+ 
++export interface PersistedShellAgentBinding {
++	readonly sessionId: string;
++	readonly agent: 'agy' | 'omp';
++	readonly writable: boolean;
++	readonly brokerId?: string;
++	readonly origin?: 'bg' | 'fg';
++	readonly activeAtClose: boolean;
++	readonly exited?: boolean;
++}
++
++export interface ClosedEditorViewState {
++	readonly cursorLine?: number;
++	readonly cursorColumn?: number;
++	readonly scrollTop?: number;
++}
++
++export type ClosedResourceInput =
++	| { readonly kind: 'file'; readonly uri: string; readonly viewState?: ClosedEditorViewState }
++	| { readonly kind: 'untitled'; readonly backupId: string; readonly associatedUri?: string; readonly languageId?: string; readonly viewState?: ClosedEditorViewState }
++	| { readonly kind: 'diff'; readonly originalUri: string; readonly modifiedUri: string; readonly viewState?: ClosedEditorViewState };
++
++/** Replay only text and SGR, never terminal/device commands or clipboard/hyperlink OSCs. */
++export function sanitizeClosedScrollback(value: string): string {
++	const safe = value.replace(/(?:\x1b\][\s\S]*?(?:\x07|\x1b\\|$)|\x1b[P_^X][\s\S]*?(?:\x1b\\|$))/g, '')
++		.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, sequence => /^\x1b\[[0-9;]*m$/.test(sequence) ? sequence : '')
++		.replace(/\x1b(?!\[[0-9;]*m)[ -~]?/g, '')
++		.replace(/[\x00-\x08\x0b\x0c\x0e-\x1a\x1c-\x1f\x7f-\x9f]/g, '');
++	const lines = safe.split('\n').slice(-500).join('\n');
++	const encoder = new TextEncoder();
++	if (encoder.encode(lines).byteLength <= 64 * 1024) { return lines; }
++	// Slice on Unicode code points so truncation cannot create a replacement character.
++	const points = Array.from(lines);
++	let size = 0, first = points.length;
++	while (first > 0) {
++		const bytes = encoder.encode(points[first - 1]).byteLength;
++		if (size + bytes > 64 * 1024) { break; }
++		size += bytes; first--;
++	}
++	return points.slice(first).join('');
++}
+ export interface ClosedShell {
+ 	readonly id: string;
+ 	readonly title?: string;
+ 	readonly cwd?: string;
+ 	readonly remoteAuthority?: string;
+ 	readonly reconnect?: { readonly processId: number; readonly terminalId: string };
++	readonly scrollback?: string;
++	readonly agentBinding?: PersistedShellAgentBinding;
+ }
+ 
+ export type ClosedAreaNode =
+@@ -18,9 +60,9 @@
+ 	| { readonly kind: 'branch'; readonly id: string; readonly orientation: 'horizontal' | 'vertical'; readonly children: readonly { readonly node: ClosedAreaNode; readonly weight: number }[] };
+ export interface ClosedAreaLayout { readonly root: ClosedAreaNode; readonly activePaneId: string }
+ export type ClosedInput =
+-	| { readonly kind: 'file'; readonly uri: string }
++	| ClosedResourceInput
+ 	| { readonly kind: 'terminal'; readonly id: string }
+-	| { readonly kind: 'area'; readonly files: readonly string[]; readonly activeFile: number; readonly terminals: readonly string[]; readonly terminalLayout?: ClosedAreaLayout; readonly utility: 'files' | 'terminal' | 'output' | 'ports' | 'problems'; readonly standaloneUtility?: 'output' | 'ports' | 'problems' };
++	| { readonly kind: 'area'; readonly files: readonly (string | ClosedResourceInput)[]; readonly activeFile: number; readonly terminals: readonly string[]; readonly terminalLayout?: ClosedAreaLayout; readonly utility: 'files' | 'terminal' | 'output' | 'ports' | 'problems'; readonly standaloneUtility?: 'output' | 'ports' | 'problems' };
+ export interface ClosedGroupLayout { readonly size?: number; readonly groups?: ClosedGroupLayout[] }
+ export interface ClosedEditorPart {
+ 	readonly surfaceId?: string;
+@@ -30,7 +72,7 @@
+ 	readonly activeGroup: number;
+ }
+ export interface ClosedProjectState {
+-	readonly version: 1;
++	readonly version: 1 | 2;
+ 	readonly owner: string;
+ 	readonly projectAreaEnabled?: boolean;
+ 	readonly workspaceId: string;
+@@ -77,11 +119,11 @@
+ 
+ /** A closed record is allow-listed, never a serialized editor input, shell launch configuration or transfer lease. */
+ export function parseClosedProjectState(raw: unknown): ClosedProjectState | undefined {
+-	if (!fields(raw, 'version owner workspaceId projectAreaEnabled profileId remoteAuthority terminals panelGroups activePanel activeTerminal parts') || raw.version !== 1 || !text(raw.owner) || !text(raw.workspaceId) || !text(raw.profileId) || (raw.projectAreaEnabled !== undefined && typeof raw.projectAreaEnabled !== 'boolean') || (raw.remoteAuthority !== undefined && !text(raw.remoteAuthority)) || !list(raw.terminals) || !list(raw.panelGroups) || !list(raw.parts, 64) || !selection(raw.activePanel, raw.panelGroups.length)) { return undefined; }
++	if (!fields(raw, 'version owner workspaceId projectAreaEnabled profileId remoteAuthority terminals panelGroups activePanel activeTerminal parts') || (raw.version !== 1 && raw.version !== 2) || !text(raw.owner) || !text(raw.workspaceId) || !text(raw.profileId) || (raw.projectAreaEnabled !== undefined && typeof raw.projectAreaEnabled !== 'boolean') || (raw.remoteAuthority !== undefined && !text(raw.remoteAuthority)) || !list(raw.terminals) || !list(raw.panelGroups) || !list(raw.parts, 64) || !selection(raw.activePanel, raw.panelGroups.length)) { return undefined; }
+ 	// Reject excessive data before walking semantic trees or cloning the record.
+-	let remaining = 512 * 1024;
++	let remaining = 2 * 1024 * 1024;
+ 	const fits = (value: unknown, depth: number): boolean => {
+-		remaining -= typeof value === 'string' ? value.length + 2 : 1;
++		remaining -= typeof value === 'string' ? new TextEncoder().encode(value).byteLength + 2 : 1;
+ 		if (remaining < 0 || depth > 64) { return false; }
+ 		if (Array.isArray(value)) {
+ 			if (value.length > 256) { return false; }
+@@ -97,15 +139,30 @@
+ 	const ids = new Set<string>(), placements = new Set<string>(), surfaces = new Set<unknown>(), auxiliaries = new Set<string>();
+ 	const place = (id: unknown): boolean => typeof id === 'string' && ids.has(id) && !placements.has(id) && !!placements.add(id);
+ 	for (const s of raw.terminals) {
+-		if (!fields(s, 'id title cwd reconnect remoteAuthority') || !text(s.id) || ids.has(s.id) || (s.title !== undefined && !text(s.title, 512)) || (s.cwd !== undefined && !text(s.cwd, 8192)) || (s.remoteAuthority !== undefined && s.remoteAuthority !== raw.remoteAuthority) || (s.reconnect !== undefined && !(fields(s.reconnect, 'processId terminalId') && typeof s.reconnect.processId === 'number' && Number.isSafeInteger(s.reconnect.processId) && s.reconnect.processId > 0 && text(s.reconnect.terminalId) && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(s.reconnect.terminalId)))) { return undefined; }
++		if (!fields(s, 'id title cwd reconnect remoteAuthority scrollback agentBinding') || !text(s.id) || ids.has(s.id) || (s.title !== undefined && !text(s.title, 512)) || (s.cwd !== undefined && !text(s.cwd, 8192)) || (s.remoteAuthority !== undefined && s.remoteAuthority !== raw.remoteAuthority) || (s.reconnect !== undefined && !(fields(s.reconnect, 'processId terminalId') && typeof s.reconnect.processId === 'number' && Number.isSafeInteger(s.reconnect.processId) && s.reconnect.processId > 0 && text(s.reconnect.terminalId) && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(s.reconnect.terminalId)))) { return undefined; }
++		if (s.scrollback !== undefined && (raw.version !== 2 || typeof s.scrollback !== 'string' || new TextEncoder().encode(s.scrollback).byteLength > 64 * 1024 || s.scrollback.split('\n').length > 500 || sanitizeClosedScrollback(s.scrollback) !== s.scrollback)) { return undefined; }
++		if (s.agentBinding !== undefined) {
++			const b = s.agentBinding;
++			if (raw.version !== 2 || !fields(b, 'sessionId agent writable brokerId origin activeAtClose exited') || typeof b.sessionId !== 'string' || !/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(b.sessionId) || (b.agent !== 'agy' && b.agent !== 'omp') || typeof b.writable !== 'boolean' || typeof b.activeAtClose !== 'boolean' || (b.brokerId !== undefined && (typeof b.brokerId !== 'string' || !/^[a-zA-Z0-9_-]{6,64}$/.test(b.brokerId))) || (b.origin !== undefined && b.origin !== 'bg' && b.origin !== 'fg') || (b.exited !== undefined && typeof b.exited !== 'boolean') || (b.exited === true && b.activeAtClose)) { return undefined; }
++		}
+ 		ids.add(s.id);
+ 	}
+ 	if ((raw.activeTerminal !== undefined && !(typeof raw.activeTerminal === 'string' && ids.has(raw.activeTerminal))) || !raw.panelGroups.every(g => fields(g, 'active panes') && list(g.panes) && index(g.active, g.panes.length) && g.panes.every(p => fields(p, 'id size') && weight(p.size) && place(p.id)))) { return undefined; }
+ 	const file = (u: unknown) => isHistoryFile(u, raw.remoteAuthority as string | undefined);
++	const viewState = (v: unknown): boolean => v === undefined || (raw.version === 2 && fields(v, 'cursorLine cursorColumn scrollTop') && Object.entries(v).every(([key, n]) => typeof n === 'number' && Number.isFinite(n) && (key === 'scrollTop' ? n >= 0 : Number.isSafeInteger(n) && n > 0)));
++	const resource = (v: unknown): boolean => {
++		if (fields(v, 'kind uri viewState') && v.kind === 'file') { return file(v.uri) && viewState(v.viewState); }
++		if (raw.version !== 2) { return false; }
++		if (fields(v, 'kind backupId associatedUri languageId viewState') && v.kind === 'untitled') {
++			if (!text(v.backupId, 8192) || !viewState(v.viewState) || (v.associatedUri !== undefined && !file(v.associatedUri)) || (v.languageId !== undefined && !text(v.languageId, 256))) { return false; }
++			try { const u = URI.parse(v.backupId, true); return u.scheme === 'untitled' && !u.query && !u.fragment; } catch { return false; }
++		}
++		return fields(v, 'kind originalUri modifiedUri viewState') && v.kind === 'diff' && file(v.originalUri) && file(v.modifiedUri) && viewState(v.viewState);
++	};
+ 	const input = (v: unknown): boolean => {
+-		if (fields(v, 'kind uri') && v.kind === 'file') { return file(v.uri); }
++		if (resource(v)) { return true; }
+ 		if (fields(v, 'kind id') && v.kind === 'terminal') { return place(v.id); }
+-		return fields(v, 'kind files activeFile terminals terminalLayout utility standaloneUtility') && v.kind === 'area' && list(v.files) && v.files.every(file) && selection(v.activeFile, v.files.length) && list(v.terminals) && v.terminals.every(place) && (v.terminals.length ? validAreaLayout(v.terminalLayout, v.terminals.length) : v.terminalLayout === undefined) && typeof v.utility === 'string' && ['files', 'terminal', 'output', 'ports', 'problems'].includes(v.utility) && (v.standaloneUtility === undefined || (typeof v.standaloneUtility === 'string' && ['output', 'ports', 'problems'].includes(v.standaloneUtility)));
++		return fields(v, 'kind files activeFile terminals terminalLayout utility standaloneUtility') && v.kind === 'area' && list(v.files) && v.files.every(u => typeof u === 'string' ? file(u) : resource(u)) && selection(v.activeFile, v.files.length) && list(v.terminals) && v.terminals.every(place) && (v.terminals.length ? validAreaLayout(v.terminalLayout, v.terminals.length) : v.terminalLayout === undefined) && typeof v.utility === 'string' && ['files', 'terminal', 'output', 'ports', 'problems'].includes(v.utility) && (v.standaloneUtility === undefined || (typeof v.standaloneUtility === 'string' && ['output', 'ports', 'problems'].includes(v.standaloneUtility)));
+ 	};
+ 	for (const part of raw.parts) {
+ 		if (!fields(part, 'surfaceId auxiliary layout groups activeGroup') || (part.surfaceId !== undefined && !text(part.surfaceId)) || !fields(part.layout, 'orientation groups') || (part.layout.orientation !== 0 && part.layout.orientation !== 1) || !list(part.groups, 64) || !index(part.activeGroup, part.groups.length)) { return undefined; }
+@@ -124,5 +181,5 @@
+ 	}
+ 	if (!surfaces.has(undefined) || placements.size !== ids.size) { return undefined; }
+ 	const json = JSON.stringify(raw);
+-	return json.length <= 512 * 1024 ? JSON.parse(json) as ClosedProjectState : undefined;
++	return new TextEncoder().encode(json).byteLength <= 2 * 1024 * 1024 ? JSON.parse(json) as ClosedProjectState : undefined;
+ }
+diff --git a/src/vs/platform/multiplexer/common/closedWindows.ts b/src/vs/platform/multiplexer/common/closedWindows.ts
+--- a/src/vs/platform/multiplexer/common/closedWindows.ts
++++ b/src/vs/platform/multiplexer/common/closedWindows.ts
+@@ -96,11 +96,19 @@
+ 	}) };
+ }
+ 
+-/** Allocate isolated tile backup/workspace identities; keep references to promoted terminals within the new host. */
+-export function allocateClosedWindowDestination(record: ClosedWindowRecord): ClosedWindowRecord {
++/** Retain workspace/backup identities unless an already-open tile owns them. */
++export function allocateClosedWindowDestination(record: ClosedWindowRecord, liveTileIds: ReadonlySet<string> = new Set()): ClosedWindowRecord {
+ 	const layout = record.layout;
+ 	if (!layout) { return record; }
+-	const ids = new Map(layout.tiles.map(tile => [tile.id, generateUuid()]));
++	const occupied = new Set([...liveTileIds].map(id => id.toLowerCase()));
++	const ids = new Map(layout.tiles.map(tile => {
++		let id = tile.id;
++		if (occupied.has(id.toLowerCase())) {
++			do { id = generateUuid(); } while (occupied.has(id.toLowerCase()));
++		}
++		occupied.add(id.toLowerCase());
++		return [tile.id, id];
++	}));
+ 	const profiles = new Map(record.projects.map(p => [p.id, p.state.profileId]));
+ 	const remap = (key: string) => ids.get(key) ?? key;
+ 	const tiles = layout.tiles.map(tile => ({ ...tile, id: remap(tile.id), profileId: profiles.get(tile.ownerTileId ?? tile.id), ownerTileId: tile.ownerTileId && remap(tile.ownerTileId), runtimeTarget: { ...tile.runtimeTarget, id: remap(tile.ownerTileId ?? tile.id), workspace: isIndependentTerminal(tile) ? tile.runtimeTarget.workspace.with({ path: `/${remap(tile.id)}` }) : tile.runtimeTarget.workspace } }));
+diff --git a/src/vs/platform/multiplexer/common/multiplexerCommands.ts b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
+--- a/src/vs/platform/multiplexer/common/multiplexerCommands.ts
++++ b/src/vs/platform/multiplexer/common/multiplexerCommands.ts
+@@ -60,6 +60,8 @@
+ 	| { readonly type: 'resizeSash'; readonly branchId: string; readonly index: number; readonly deltaWeight: number }
+ 	| { readonly type: 'equalizeBranch'; readonly branchId?: string }
+ 	| { readonly type: 'close'; readonly tileId: string }
++	| { readonly type: 'reopenClosedTile'; readonly entryId?: string }
++	| { readonly type: 'closedTiles' }
+ 	| { readonly type: 'retry'; readonly tileId: string; readonly profileId?: string }
+ 	| { readonly type: 'transfer'; readonly destinationTileId: string; readonly action: 'Copy' | 'Move'; readonly operationId: string }
+ 	| { readonly type: 'cancelTransfer'; readonly operationId: string }
+@@ -95,6 +97,7 @@
+ 	readonly transferResult?: CrossRuntimeFileResult;
+ 	readonly recoveries?: readonly { readonly path: string; readonly receipt?: CrossRuntimeFileReceipt; readonly error?: string }[];
+ 	readonly retainedTileBackups?: readonly RetainedTileBackup[];
++	readonly closedTiles?: readonly { readonly id: string; readonly closedAt: number; readonly workspaceUri: string; readonly label: string; readonly remoteAuthority?: string }[];
+ 	readonly profiles?: readonly { readonly id: string; readonly name: string }[];
+ 	readonly layout?: MultiplexerLayout;
+ 	readonly enabled: boolean;
+diff --git a/src/vs/platform/multiplexer/electron-main/closedWindowLifecycle.ts b/src/vs/platform/multiplexer/electron-main/closedWindowLifecycle.ts
+--- a/src/vs/platform/multiplexer/electron-main/closedWindowLifecycle.ts
++++ b/src/vs/platform/multiplexer/electron-main/closedWindowLifecycle.ts
+@@ -5,6 +5,7 @@
+ import { generateUuid } from '../../../base/common/uuid.js';
+ import type { ICodeWindow } from '../../window/electron-main/window.js';
+ import type { IWindowsMainService } from '../../windows/electron-main/windows.js';
++import type { INativeWindowConfiguration } from '../../window/common/window.js';
+ 
+ // Identities are per physical window lifetime (not workspace, URI, profile, or Electron ID).
+ const identities = new WeakMap<ICodeWindow, string>();
+@@ -20,6 +21,11 @@
+ 	reconcile(restored: ReadonlySet<string>): void;
+ }
+ export const closedWindowLifecycle = new WeakMap<IWindowsMainService, HistoryLifecycle>();
++/** Captured before host unload disposes its child runtimes and native shell mapping. */
++export const closingWorkingAreas = new WeakSet<ICodeWindow>();
++export const projectSnapshotLifecycle = new WeakMap<IWindowsMainService, {
++	prepare(window: ICodeWindow, configuration: INativeWindowConfiguration): Promise<void>;
++}>();
+ // Startup can precede construction of the desktop history provider.
+ export const restoredClosedWindowIds = new WeakMap<IWindowsMainService, ReadonlySet<string>>();
+ export function finishClosedWindowStartup(service: IWindowsMainService, restored: ReadonlySet<string>): void {
+diff --git a/src/vs/platform/multiplexer/electron-main/closedWindowRenderers.ts b/src/vs/platform/multiplexer/electron-main/closedWindowRenderers.ts
+--- a/src/vs/platform/multiplexer/electron-main/closedWindowRenderers.ts
++++ b/src/vs/platform/multiplexer/electron-main/closedWindowRenderers.ts
+@@ -25,6 +25,8 @@
+ 	private readonly renderers = new WeakMap<ICodeWindow, Renderer>();
+ 	private readonly frames = this._register(new DisposableMap<ICodeWindow>());
+ 	private readonly ready = this._register(new Emitter<ICodeWindow>());
++	private readonly changed = this._register(new Emitter<{ window: ICodeWindow; state: ClosedProjectState }>());
++	readonly onDidChangeState = this.changed.event;
+ 	private readonly replies = new Map<string, { window: ICodeWindow; renderer: Renderer; accept(reply: Reply): void }>();
+ 
+ 	constructor(windows: Pick<IWindowsMainService, 'getWindowByWebContents'>, ipc: Pick<typeof validatedIpcMain, 'on' | 'removeListener'> = validatedIpcMain) {
+@@ -62,10 +64,11 @@
+ 		const state = parseClosedProjectState(update.state);
+ 		if (state && (!renderer.state || state.owner === renderer.state.owner) && state.profileId === window.config?.profiles.profile.id && state.remoteAuthority === window.remoteAuthority && (!window.openedWorkspace || state.workspaceId === window.openedWorkspace.id)) {
+ 			renderer.state = state; renderer.revision = update.revision!;
++			this.changed.fire({ window, state });
+ 		}
+ 	}
+ 
+-	private request(window: ICodeWindow, renderer: Renderer, message: { type: 'capture' } | { type: 'restore'; entryId: string; state: ClosedProjectState }): Promise<Reply> {
++	private request(window: ICodeWindow, renderer: Renderer, message: { type: 'capture' } | { type: 'restore'; entryId: string; state: ClosedProjectState }, projectSnapshot = false): Promise<Reply> {
+ 		const { promise, resolve, reject } = promiseWithResolvers<Reply>();
+ 		const scope = new DisposableStore();
+ 		const id = generateUuid();
+@@ -74,7 +77,7 @@
+ 		scope.add(toDisposable(() => { clearTimeout(timer); this.replies.delete(id); }));
+ 		scope.add(window.onWillLoad(fail)); scope.add(window.onDidClose(fail)); scope.add(window.onDidDestroy(fail));
+ 		this.replies.set(id, { window, renderer, accept: reply => { scope.dispose(); resolve(reply); } });
+-		try { window.send('vscode:closedWindowRequest', { ...message, requestId: id }); } catch { fail(); }
++		try { window.send(projectSnapshot ? 'vscode:projectSnapshotRestore' : 'vscode:closedWindowRequest', { ...message, requestId: id }); } catch { fail(); }
+ 		return promise;
+ 	}
+ 
+@@ -92,7 +95,7 @@
+ 		return renderer.state;
+ 	}
+ 
+-	async restore(window: ICodeWindow, entryId: string, state: ClosedProjectState): Promise<void> {
++	async restore(window: ICodeWindow, entryId: string, state: ClosedProjectState, projectSnapshot = false): Promise<void> {
+ 		if (!this.renderers.get(window)?.ready) {
+ 			const { promise, resolve, reject } = promiseWithResolvers<void>();
+ 			const scope = new DisposableStore();
+@@ -105,7 +108,7 @@
+ 		}
+ 		const renderer = this.renderers.get(window);
+ 		if (!renderer || window.config?.closedWindowRestore !== entryId || window.config.profiles.profile.id !== state.profileId || window.remoteAuthority !== state.remoteAuthority) { throw new Error('The destination project has changed'); }
+-		const reply = await this.request(window, renderer, { type: 'restore', entryId, state });
++		const reply = await this.request(window, renderer, { type: 'restore', entryId, state }, projectSnapshot);
+ 		if (!reply.ok) { throw new Error(typeof reply.error === 'string' ? reply.error.slice(0, 512) : 'The project could not restore its editors and terminals'); }
+ 	}
+ }
+diff --git a/src/vs/platform/multiplexer/electron-main/closedWindowsController.ts b/src/vs/platform/multiplexer/electron-main/closedWindowsController.ts
+--- a/src/vs/platform/multiplexer/electron-main/closedWindowsController.ts
++++ b/src/vs/platform/multiplexer/electron-main/closedWindowsController.ts
+@@ -3,6 +3,14 @@
+  * Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ import { Event } from '../../../base/common/event.js';
++import { promises as fs } from 'node:fs';
++import { dirname, resolve } from 'node:path';
++import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
++import type { INativeWindowConfiguration } from '../../window/common/window.js';
++import type { TileDescriptor } from '../common/multiplexer.js';
++import type { ClosedProjectState } from '../common/closedTerminalState.js';
++import { ProjectSnapshotsStore, type ProjectSnapshot } from './projectSnapshotsStore.js';
++import { ClosedTilesStore, type ClosedTileRecord } from './closedTilesStore.js';
+ import { Disposable, DisposableStore, toDisposable } from '../../../base/common/lifecycle.js';
+ import { promiseWithResolvers } from '../../../base/common/async.js';
+ import { URI } from '../../../base/common/uri.js';
+@@ -17,7 +25,7 @@
+ import { allocateClosedWindowDestination, parseClosedWindow, type ClosedWindowProject, type ClosedWindowRecord } from '../common/closedWindows.js';
+ import type { MultiplexerLayout } from '../common/multiplexerLayout.js';
+ import { isIndependentTerminal } from '../common/terminalRouting.js';
+-import { closedWindowIdentity, closedWindowLifecycle, restoredClosedWindowIds } from './closedWindowLifecycle.js';
++import { closedWindowIdentity, closedWindowLifecycle, closingWorkingAreas, projectSnapshotLifecycle, restoredClosedWindowIds } from './closedWindowLifecycle.js';
+ import { ClosedWindowRenderers } from './closedWindowRenderers.js';
+ import { ClosedWindowsStore } from './closedWindowsStore.js';
+ import type { MultiplexerWindow } from './multiplexerWindow.js';
+@@ -25,6 +33,10 @@
+ interface HistoryShells {
+ 	getShell(id: number): MultiplexerWindow | undefined;
+ 	isTransferSource?(id: number): boolean;
++	liveTileIds(): ReadonlySet<string>;
++	descriptor(window: ICodeWindow): TileDescriptor | undefined;
++	isProjectOpen(profileId: string, remoteAuthority: string | undefined, uri: URI, except: ICodeWindow): boolean;
++	restoreSurfaces(window: ICodeWindow, surfaces: readonly TileDescriptor[], state: ClosedProjectState): ClosedProjectState;
+ 	restoreLayout(host: ICodeWindow, layout: MultiplexerLayout): Promise<MultiplexerWindow>;
+ }
+ interface Destination {
+@@ -34,6 +46,11 @@
+ }
+ export class ClosedWindowsController extends Disposable {
+ 	private readonly store: ClosedWindowsStore;
++	readonly snapshots: ProjectSnapshotsStore;
++	readonly closedTiles: ClosedTilesStore;
++	private readonly projectRestores = new Map<number, { entryId: string; snapshot: ProjectSnapshot; completion?: Promise<void> }>();
++	private readonly tileRestores = new Map<string, ClosedTileRecord>();
++	private readonly claimedProjects = new Map<string, ICodeWindow>();
+ 	private readonly renderers: ClosedWindowRenderers;
+ 	private readonly staged = new WeakMap<ICodeWindow, { record: ClosedWindowRecord; generation: string }>();
+ 	private readonly destinations = new Map<string, Destination>();
+@@ -47,7 +64,29 @@
+ 		@ILogService private readonly log: ILogService) {
+ 		super();
+ 		this.store = this._register(new ClosedWindowsStore(storage));
++		this.snapshots = new ProjectSnapshotsStore(storage);
++		this.closedTiles = new ClosedTilesStore(storage);
+ 		this.renderers = this._register(new ClosedWindowRenderers(windows));
++		this._register(this.renderers.onDidChangeState(({ window, state }) => {
++			if (!window.config?.closedWindowRestore) { this.checkpoint(window, state); }
++		}));
++		projectSnapshotLifecycle.set(windows, { prepare: (window, configuration) => this.prepareProject(window, configuration) });
++		this._register(toDisposable(() => projectSnapshotLifecycle.delete(windows)));
++		this._register(windows.onDidSignalReadyWindow(window => {
++			const pending = this.projectRestores.get(window.id);
++			if (!pending) { return; }
++			if (pending.completion) { return; }
++			pending.completion = this.renderers.restore(window, pending.entryId, pending.snapshot.state, true).then(() => {
++				if (window.config?.closedWindowRestore === pending.entryId) { window.config.closedWindowRestore = undefined; }
++				this.projectRestores.delete(window.id);
++				const descriptor = this.shells.descriptor(window);
++				if (descriptor) { this.tileRestores.delete(descriptor.id); }
++			});
++			void pending.completion.catch(error => {
++				this.log.warn('Project snapshot recovery remains available for retry.', error);
++				window.send('vscode:showInfoMessage', 'The saved project could not be restored. Reconnect and reopen the project to retry; its checkpoint is retained.');
++			});
++		}));
+ 		closedWindowLifecycle.set(windows, {
+ 			stage: window => this.capture(window), discard: window => this.staged.delete(window), reconcile: restored => this.store.reconcile(restored)
+ 		});
+@@ -83,12 +122,70 @@
+ 
+ 	private profile(id: number): string | undefined { return this.windows.getWindowById(id)?.config?.profiles.profile.id; }
+ 
++	private checkpoint(window: ICodeWindow, state: ClosedProjectState): void {
++		const descriptor = this.shells.descriptor(window);
++		const workspace = window.openedWorkspace;
++		const uri = descriptor?.runtimeTarget.workspace ?? (workspace && ('uri' in workspace ? workspace.uri : workspace.configPath));
++		const shell = this.shells.getShell(window.win?.id ?? window.id);
++		const surfaces = descriptor ? shell?.layoutState?.tiles.filter(tile => tile.ownerTileId === descriptor.id) : undefined;
++		if (uri && uri.scheme !== 'working-terminal') { this.snapshots.put(uri, state, descriptor, window.backupPath, surfaces); }
++	}
++
++	async captureProject(window: ICodeWindow): Promise<ClosedProjectState> {
++		const state = await this.renderers.capture(window);
++		this.checkpoint(window, state);
++		return state;
++	}
++
++	async whenProjectRestored(window: ICodeWindow): Promise<void> {
++		await this.projectRestores.get(window.id)?.completion;
++	}
++
++	prepareClosedTile(entry: ClosedTileRecord): void {
++		this.tileRestores.set(entry.descriptor.id, entry);
++	}
++
++	private async prepareProject(window: ICodeWindow, configuration: INativeWindowConfiguration): Promise<void> {
++		if (configuration.projectTransferPending || configuration.extensionDevelopmentPath || !configuration.workspace) { return; }
++		const profileId = configuration.profiles.profile.id;
++		const workspace = configuration.workspace;
++		const uri = 'uri' in workspace ? workspace.uri : workspace.configPath;
++		const key = `${profileId}::${configuration.remoteAuthority ?? 'local'}::${extUriBiasedIgnorePathCase.getComparisonKey(uri)}`;
++		const claimed = this.claimedProjects.get(key);
++		const primary = (!claimed || claimed === window) && !this.shells.isProjectOpen(profileId, configuration.remoteAuthority, uri, window);
++		const descriptor = this.shells.descriptor(window);
++		const closedTile = descriptor && this.tileRestores.get(descriptor.id);
++		const snapshot = closedTile ? { key, updatedAt: closedTile.closedAt, uri: uri.toString(), state: closedTile.state, descriptor: closedTile.descriptor, surfaces: closedTile.surfaces, retainedBackupPath: closedTile.retainedBackupPath } : this.snapshots.get(profileId, configuration.remoteAuthority, uri);
++		if (!snapshot || (!primary && !closedTile)) { return; }
++		if (primary) {
++			this.claimedProjects.set(key, window);
++			Event.once(window.onDidClose)(() => { if (this.claimedProjects.get(key) === window) { this.claimedProjects.delete(key); } });
++		}
++		if (primary && snapshot.retainedBackupPath && configuration.backupPath && snapshot.retainedBackupPath !== configuration.backupPath) {
++			if (dirname(resolve(snapshot.retainedBackupPath)) !== dirname(resolve(configuration.backupPath))) { throw new Error('Saved backup is outside the application backup directory'); }
++			try {
++				await fs.cp(snapshot.retainedBackupPath, configuration.backupPath, { recursive: true, force: false, errorOnExist: false });
++			} catch (error) {
++				if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
++			}
++		}
++		// Explicit window history owns its renderer replay; it still needs backup adoption.
++		if (configuration.closedWindowRestore) { return; }
++		// Configure before load: normal startup must not create competing terminals.
++		const entryId = generateUuid();
++		configuration.closedWindowRestore = entryId;
++		const state = this.shells.restoreSurfaces(window, snapshot.surfaces ?? [], snapshot.state);
++		this.projectRestores.set(window.id, { entryId, snapshot: { ...snapshot, state } });
++		Event.once(window.onDidClose)(() => this.projectRestores.delete(window.id));
++	}
++
+ 	private async capture(host: ICodeWindow): Promise<void> {
+ 		this.staged.delete(host);
+ 		const profile = host.config?.profiles.profile;
+ 		if (!profile || profile.isTransient || host.config?.isSessionsWindow || host.config?.projectTransferPending || host.config?.closedWindowRestore || host.isExtensionDevelopmentHost || host.isExtensionTestHost || this.shells.isTransferSource?.(host.id)) { return; }
+ 		const shell = this.shells.getShell(host.id);
+ 		const layout = shell?.layoutState;
++		if (shell) { closingWorkingAreas.add(host); }
+ 		if (shell ? !layout?.tiles.some(tile => tile.content.kind === 'project') : !host.openedWorkspace) { return; }
+ 		const generation = this.store.generation(profile.id);
+ 		try {
+@@ -97,12 +194,12 @@
+ 				projects = await Promise.all(layout.tiles.filter(tile => !tile.ownerTileId).map(async (tile): Promise<ClosedWindowProject> => {
+ 					const runtime = shell.getTile(tile.id);
+ 					if (!runtime) { throw new Error('A project runtime is unavailable'); }
+-					return { id: tile.id, kind: isIndependentTerminal(tile) ? 'terminal' : runtime.openedWorkspace && 'configPath' in runtime.openedWorkspace ? 'workspace' : 'folder', uri: tile.runtimeTarget.workspace.toString(), state: await this.renderers.capture(runtime) };
++					return { id: tile.id, kind: isIndependentTerminal(tile) ? 'terminal' : runtime.openedWorkspace && 'configPath' in runtime.openedWorkspace ? 'workspace' : 'folder', uri: tile.runtimeTarget.workspace.toString(), state: await this.captureProject(runtime) };
+ 				}));
+ 				if (shell.layoutState !== layout) { throw new Error('The window layout changed during capture'); }
+ 			} else {
+ 				const workspace = host.openedWorkspace!;
+-				projects = [{ id: 'standalone', kind: 'uri' in workspace ? 'folder' : 'workspace', uri: ('uri' in workspace ? workspace.uri : workspace.configPath).toString(), state: await this.renderers.capture(host) }];
++				projects = [{ id: 'standalone', kind: 'uri' in workspace ? 'folder' : 'workspace', uri: ('uri' in workspace ? workspace.uri : workspace.configPath).toString(), state: await this.captureProject(host) }];
+ 			}
+ 			const record = parseClosedWindow({ version: 1, id: generateUuid(), closeIdentity: closedWindowIdentity(host), closedAt: Date.now(), profileId: profile.id, layout, projects });
+ 			if (!record) { throw new Error('Saved layout and renderer state are inconsistent'); }
+@@ -121,7 +218,7 @@
+ 			const project = record.projects[0];
+ 			const target = !record.layout && project.kind !== 'terminal' ? { kind: project.kind, uri: URI.parse(project.uri), remoteAuthority: project.state.remoteAuthority } : undefined;
+ 			const host = await this.windows.openClosedWindow(record.id, record.profileId, target);
+-			dest = { host, record: allocateClosedWindowDestination(record), restored: new Map() };
++			dest = { host, record: allocateClosedWindowDestination(record, this.shells.liveTileIds()), restored: new Map() };
+ 			this.destinations.set(record.id, dest);
+ 			Event.once(host.onDidClose)(() => { if (this.destinations.get(record.id)?.host === host) { this.destinations.delete(record.id); } });
+ 		}
+diff --git a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
+--- a/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
++++ b/src/vs/platform/multiplexer/electron-main/multiplexerMainService.ts
+@@ -28,6 +28,7 @@
+ import { MultiplexerLayoutStore } from './multiplexerLayoutStore.js';
+ import { applyStarterAction, createStarterLayout } from '../common/starterGroups.js';
+ import { ClosedWindowsController } from './closedWindowsController.js';
++import type { ClosedProjectState } from '../common/closedTerminalState.js';
+ import { MultiplexerMachineMetadataStore } from './multiplexerMachineMetadataStore.js';
+ import { HubNotifierBridgeClient } from './hubNotifierBridgeClient.js';
+ import {
+@@ -102,6 +103,7 @@
+ export class MultiplexerMainService extends Disposable implements IMultiplexerMainService {
+ 	declare readonly _serviceBrand: undefined;
+ 	private readonly store: MultiplexerLayoutStore;
++	private readonly projectHistory: ClosedWindowsController;
+ 	private readonly metadataStore: MultiplexerMachineMetadataStore;
+ 	private readonly hubBridge: HubNotifierBridgeClient;
+ 	private readonly pendingFocusAcks = new Map<string, (ok: boolean, reason?: string) => void>();
+@@ -137,8 +139,35 @@
+ 	) {
+ 		super();
+ 		this.store = instantiationService.createInstance(MultiplexerLayoutStore);
+-		this._register(instantiationService.createInstance(ClosedWindowsController, {
++		this.projectHistory = this._register(instantiationService.createInstance(ClosedWindowsController, {
+ 			getShell: (id: number) => this.sessions.get(id)?.shell,
++			liveTileIds: () => new Set([...this.sessions.values()].flatMap(session => session.shell.layoutState?.tiles.map(tile => tile.id) ?? [])),
++			descriptor: (window: ICodeWindow) => [...this.sessions.values()].flatMap(session => session.shell.layoutState?.tiles ?? []).find(tile => [...this.sessions.values()].some(session => session.shell.getTile(tile.id) === window)),
++			isProjectOpen: (profileId: string, remoteAuthority: string | undefined, uri: URI, except: ICodeWindow) => {
++				const embedded = [...this.sessions.values()].flatMap(session => [...session.shell.runtimeTiles]);
++				return [...this.windowsService.getWindows(), ...embedded].some(window => {
++					if (window === except || window.config?.profiles.profile.id !== profileId || window.remoteAuthority !== remoteAuthority) { return false; }
++					const workspace = window.openedWorkspace;
++					const target = workspace && ('uri' in workspace ? workspace.uri : workspace.configPath);
++					return !!target && this.launchUriIdentity.isEqual(target, uri);
++				});
++			},
++			restoreSurfaces: (window: ICodeWindow, surfaces: readonly TileDescriptor[], state: ClosedProjectState) => {
++				const session = this.sessions.get(window.win?.id ?? window.id);
++				const owner = session && [...session.shell.runtimeTiles].find(tile => tile === window);
++				if (!session || !owner || !surfaces.length) { return state; }
++				const remap = new Map<string, string>();
++				let layout = session.shell.layoutState!;
++				for (const surface of surfaces) {
++					const existing = layout.tiles.find(tile => tile.id === surface.id && tile.ownerTileId === owner.descriptor.id);
++					if (existing) { continue; }
++					const id = this.getSessionForTileId(surface.id) ? generateUuid() : surface.id;
++					remap.set(surface.id, id);
++					layout = splitActiveTile(layout, { ...surface, id, ownerTileId: owner.descriptor.id, runtimeTarget: owner.descriptor.runtimeTarget }, 'right');
++				}
++				session.shell.setLayout(layout);
++				return { ...state, parts: state.parts.map(part => part.surfaceId ? { ...part, surfaceId: remap.get(part.surfaceId) ?? part.surfaceId } : part) };
++			},
+ 			isTransferSource: (id: number) => [...this.projectOperations.values()].some(op => op.source.id === id),
+ 			restoreLayout: async (host: ICodeWindow, layout: MultiplexerLayout) => {
+ 				const session = await this.ensureSession(host, true);
+@@ -278,7 +307,7 @@
+ 			const request = payload as Partial<MultiplexerRequest> | undefined;
+ 			if (request?.schemaVersion !== 1) { throw new Error('Unsupported multiplexer command schema'); }
+ 			const command = request.command;
+-			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'navigateBrowserSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles', 'setSyncedMachineMetadata', 'focusAttentionTerminal', 'terminalAction', 'starter'].includes(command.type)) {
++			if (!command || typeof command !== 'object' || !['projectWindows', 'projectRecoveries', 'recoverProject', 'prepareProject', 'commitProject', 'cancelProject', 'open', 'launch', 'completeResourceLaunch', 'add', 'addSurface', 'dockSurface', 'navigateBrowserSurface', 'activate', 'dropTile', 'swapTiles', 'resizeSash', 'equalizeBranch', 'close', 'closedTiles', 'reopenClosedTile', 'retry', 'snapshot', 'transfer', 'cancelTransfer', 'recoveries', 'tileBackups', 'recoverTileBackup', 'profiles', 'setSyncedMachineMetadata', 'focusAttentionTerminal', 'terminalAction', 'starter'].includes(command.type)) {
+ 				throw new Error('Invalid multiplexer command');
+ 			}
+ 			if (command.type === 'profiles' && Object.keys(command).some(key => key !== 'type')) { throw new Error('Invalid profiles command'); }
+@@ -706,9 +735,14 @@
+ 			return this.snapshot(session);
+ 		}
+ 
+-		const session = this.getSessionForWindow(windowId);
++		let session = this.getSessionForWindow(windowId);
+ 		const caller = windowId === undefined ? undefined : this.windowsService.getWindowById(windowId);
+-		if (!session || caller?.win?.id !== session.shell.host.id) {
++		if (command.type === 'closedTiles') {
++			const profileId = caller?.config?.profiles.profile.id;
++			return { schemaVersion: 1, enabled: !!session, runtimes: [], closedTiles: profileId ? this.projectHistory.closedTiles.list(profileId).map(entry => ({ id: entry.entryId, closedAt: entry.closedAt, workspaceUri: entry.descriptor.runtimeTarget.workspace.toString(), label: entry.descriptor.runtimeTarget.label, remoteAuthority: entry.state.remoteAuthority })) : [] };
++		}
++		if (command.type === 'reopenClosedTile' && !session && caller) { session = await this.ensureSession(); }
++		if (!session || (command.type !== 'reopenClosedTile' && caller?.win?.id !== session.shell.host.id)) {
+ 			if (command.type === 'snapshot') { return { schemaVersion: 1, enabled: false, runtimes: [] }; }
+ 			throw new Error('This window does not own a multiplexer');
+ 		}
+@@ -879,6 +913,21 @@
+ 				if (!layout) { throw new Error('No layout to equalize'); }
+ 				session.shell.setLayout(command.branchId ? equalizeTreeBranch(layout, command.branchId) : equalizeLayout(layout));
+ 				break;
++			case 'reopenClosedTile': {
++				const profileId = caller?.config?.profiles.profile.id ?? session.shell.host.config!.profiles.profile.id;
++				const destination = session;
++				await this.projectHistory.closedTiles.reopen(profileId, command.entryId, async entry => {
++					const existing = this.getSessionForTileId(entry.descriptor.id);
++					if (existing && (existing !== destination || destination.states.get(entry.descriptor.id)?.status !== 'failed')) { throw new Error('The saved tile is already open'); }
++					this.projectHistory.prepareClosedTile(entry);
++					if (existing) {
++						this.start(destination, entry.descriptor, true);
++					} else { this.add(destination, entry.descriptor, 'right', false, { dropTarget: entry.dropHint }); }
++					const result = await destination.operations.get(entry.descriptor.id)?.result;
++					if (result?.status !== 'ready') { throw new Error('The saved tile could not restore; its history is retained'); }
++				});
++				break;
++			}
+ 			case 'close': {
+ 				if (!layout?.tiles.some(tile => tile.id === command.tileId)) { throw new Error('Unknown tile'); }
+ 				const surface = layout.tiles.find(tile => tile.id === command.tileId && tile.ownerTileId);
+@@ -891,6 +940,13 @@
+ 				if (!tile) {
+ 					if (await session.shell.prepareUnload(command.tileId)) { break; }
+ 					session.shell.commitUnload(command.tileId);
++				}
++				const descriptor = layout.tiles.find(candidate => candidate.id === command.tileId)!;
++				// Capture before unload; the native unload gate still owns crashed-renderer approval.
++				let closedState: ClosedProjectState | undefined;
++				if (tile && descriptor.content.kind === 'project') {
++					try { closedState = await this.projectHistory.captureProject(tile); }
++					catch { /* An unavailable renderer must still pass native unsafe-close approval below. */ }
+ 				}
+ 				if (tile && await this.lifecycleService.unload(tile, UnloadReason.CLOSE)) {
+ 					session.shell.activate(command.tileId);
+@@ -901,6 +957,22 @@
+ 						tile.send('vscode:showInfoMessage', `Closing was cancelled by ${tile.descriptor.runtimeTarget.label}. All tiles remain open.`);
+ 					}
+ 					break;
++				}
++				if (closedState) {
++					const hint = (node: MultiplexerLayout['tree']['root']): DropTarget | undefined => {
++						if (node.kind === 'leaf') { return undefined; }
++						for (const [index, child] of node.children.entries()) {
++							if (child.node.kind === 'leaf' && child.node.items.includes(descriptor.id)) {
++								const sibling = node.children[index > 0 ? index - 1 : 1]?.node;
++								const firstLeaf = (node: MultiplexerLayout['tree']['root']): string => node.kind === 'leaf' ? node.activeItemId : firstLeaf(node.children[0].node);
++								return sibling ? { kind: 'pane-edge', paneId: firstLeaf(sibling), direction: node.orientation === 'horizontal' ? index > 0 ? 'right' : 'left' : index > 0 ? 'down' : 'up' } : undefined;
++							}
++							const nested = hint(child.node);
++							if (nested) { return nested; }
++						}
++						return undefined;
++					};
++					this.projectHistory.closedTiles.push({ hostHintId: session.shell.host.id, descriptor, state: closedState, surfaces: layout.tiles.filter(candidate => candidate.ownerTileId === descriptor.id), dropHint: hint(layout.tree.root), retainedBackupPath: tile?.backupPath });
+ 				}
+ 				session.operations.get(command.tileId)?.cancel();
+ 				tile?.dispose();
+@@ -1407,6 +1479,7 @@
+ 				if (!result.ready) { throw new ProjectRestoreError(result.category, new Error(result.message)); }
+ 				const ready = await raceTimeout(raceCancellationError(tile.ready(), token).then(() => true), 120000);
+ 				if (!ready) { throw new ProjectRestoreError('transient', new Error('Tile workbench readiness timed out')); }
++				await this.projectHistory.whenProjectRestored(tile);
+ 			} catch (error) {
+ 				// A committed shell reload owns this adapter now; an older startup
+ 				// completion must not unload or destroy the replacement renderer.
+diff --git a/src/vs/platform/multiplexer/electron-main/projectSnapshotsStore.ts b/src/vs/platform/multiplexer/electron-main/projectSnapshotsStore.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/electron-main/projectSnapshotsStore.ts
+@@ -0,0 +1,85 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
++import { URI } from '../../../base/common/uri.js';
++import type { IStateService } from '../../state/node/state.js';
++import { isHistoryFile, parseClosedProjectState, type ClosedProjectState } from '../common/closedTerminalState.js';
++import type { TileDescriptor } from '../common/multiplexer.js';
++import { createLayout, splitActiveTile } from '../common/multiplexerLayout.js';
++import { parseClosedWindow } from '../common/closedWindows.js';
++import { generateUuid } from '../../../base/common/uuid.js';
++
++export interface ProjectSnapshot {
++	readonly key: string;
++	readonly updatedAt: number;
++	readonly uri: string;
++	readonly state: ClosedProjectState;
++	readonly descriptor?: TileDescriptor;
++	readonly surfaces?: readonly TileDescriptor[];
++	readonly retainedBackupPath?: string;
++}
++
++/** A bounded reusable checkpoint, not a destructive history queue. */
++export class ProjectSnapshotsStore {
++	private entries: ProjectSnapshot[] = [];
++	constructor(private readonly storage: Pick<IStateService, 'getItem' | 'setItem'>) {
++		const raw = storage.getItem<unknown>('multiplexer.projectSnapshots.v1');
++		if (Array.isArray(raw)) {
++			for (const item of raw) {
++				const state = parseClosedProjectState(item?.state);
++				if (state && isHistoryFile(item.uri, state.remoteAuthority) && Number.isSafeInteger(item.updatedAt)) {
++					try {
++						let descriptor: TileDescriptor | undefined, surfaces: readonly TileDescriptor[] | undefined;
++						if (item.descriptor) {
++							const candidate = item.descriptor as TileDescriptor;
++							let layout = createLayout({ ...candidate, runtimeTarget: { ...candidate.runtimeTarget, workspace: URI.revive(candidate.runtimeTarget.workspace) } });
++							for (const surface of (item.surfaces ?? []) as TileDescriptor[]) {
++								layout = splitActiveTile(layout, { ...surface, runtimeTarget: layout.tiles[0].runtimeTarget, content: surface.content.kind === 'file' ? { ...surface.content, resource: URI.revive(surface.content.resource) } : surface.content }, 'right');
++							}
++							const id = generateUuid();
++							const parsed = parseClosedWindow({ version: 1, id, closeIdentity: id, profileId: state.profileId, closedAt: item.updatedAt, layout, projects: [{ id: candidate.id, kind: 'folder', uri: item.uri, state }] });
++							if (!parsed?.layout) { continue; }
++							descriptor = parsed.layout.tiles[0]; surfaces = parsed.layout.tiles.slice(1);
++						}
++						this.entries.push({ key: this.key(state.profileId, state.remoteAuthority, URI.parse(item.uri)), updatedAt: item.updatedAt, uri: item.uri, state, descriptor, surfaces, retainedBackupPath: typeof item.retainedBackupPath === 'string' ? item.retainedBackupPath : undefined });
++					} catch { /* Invalid persisted URI/descriptor is not a launch target. */ }
++				}
++			}
++		}
++		this.trim();
++	}
++	private key(profile: string, remote: string | undefined, uri: URI): string {
++		return `${profile}::${remote ?? 'local'}::${extUriBiasedIgnorePathCase.getComparisonKey(uri)}`;
++	}
++	get(profile: string, remote: string | undefined, uri: URI): ProjectSnapshot | undefined {
++		const key = this.key(profile, remote, uri);
++		const entry = this.entries.find(item => item.key === key);
++		if (entry) {
++			this.entries = [entry, ...this.entries.filter(item => item !== entry)];
++			this.storage.setItem('multiplexer.projectSnapshots.v1', this.entries);
++		}
++		return entry;
++	}
++	put(uri: URI, state: ClosedProjectState, descriptor?: TileDescriptor, retainedBackupPath?: string, surfaces?: readonly TileDescriptor[]): void {
++		const validated = parseClosedProjectState(state);
++		if (!validated) { throw new Error('Invalid project checkpoint'); }
++		const key = this.key(state.profileId, state.remoteAuthority, uri);
++		const previous = this.entries.find(item => item.key === key);
++		this.entries = [{ key, updatedAt: Date.now(), uri: uri.toString(), state: validated, descriptor: descriptor ?? previous?.descriptor, surfaces: surfaces ?? previous?.surfaces, retainedBackupPath: retainedBackupPath ?? previous?.retainedBackupPath }, ...this.entries.filter(item => item.key !== key)];
++		this.trim();
++		this.storage.setItem('multiplexer.projectSnapshots.v1', this.entries);
++	}
++	private trim(): void {
++		const profiles = new Map<string, number>(), keys = new Set<string>();
++		let bytes = 0;
++		this.entries = this.entries.filter(entry => {
++			const count = profiles.get(entry.state.profileId) ?? 0;
++			const size = new TextEncoder().encode(JSON.stringify(entry)).byteLength;
++			if (keys.has(entry.key) || count >= 64 || bytes + size > 32 * 1024 * 1024) { return false; }
++			keys.add(entry.key); profiles.set(entry.state.profileId, count + 1); bytes += size;
++			return true;
++		});
++	}
++}
+diff --git a/src/vs/platform/multiplexer/electron-main/closedTilesStore.ts b/src/vs/platform/multiplexer/electron-main/closedTilesStore.ts
+new file mode 100644
+--- /dev/null
++++ b/src/vs/platform/multiplexer/electron-main/closedTilesStore.ts
+@@ -0,0 +1,69 @@
++/*---------------------------------------------------------------------------------------------
++ * Copyright (c) VSCodium. All rights reserved.
++ * Licensed under the MIT License. See License.txt in the project root for license information.
++ *--------------------------------------------------------------------------------------------*/
++import { generateUuid, isUUID } from '../../../base/common/uuid.js';
++import { URI } from '../../../base/common/uri.js';
++import type { IStateService } from '../../state/node/state.js';
++import { parseClosedWindow } from '../common/closedWindows.js';
++import type { ClosedProjectState } from '../common/closedTerminalState.js';
++import type { TileDescriptor } from '../common/multiplexer.js';
++import { createLayout, splitActiveTile } from '../common/multiplexerLayout.js';
++import type { DropTarget } from '../common/splitTreeLayout.js';
++
++export interface ClosedTileRecord {
++	readonly entryId: string;
++	readonly closedAt: number;
++	readonly hostHintId: number;
++	readonly descriptor: TileDescriptor;
++	readonly surfaces?: readonly TileDescriptor[];
++	readonly dropHint?: DropTarget;
++	readonly state: ClosedProjectState;
++	readonly retainedBackupPath?: string;
++}
++
++export class ClosedTilesStore {
++	private entries: ClosedTileRecord[] = [];
++	private readonly busy = new Set<string>();
++	constructor(private readonly storage: Pick<IStateService, 'getItem' | 'setItem'>) {
++		const raw = storage.getItem<unknown>('multiplexer.closedTiles.v1');
++		if (Array.isArray(raw)) {
++			for (const value of raw) { const record = this.validate(value); if (record) { this.entries.push(record); } }
++		}
++		this.trim();
++	}
++	private validate(value: ClosedTileRecord): ClosedTileRecord | undefined {
++		try {
++			if (!value || !isUUID(value.entryId) || !Number.isSafeInteger(value.closedAt) || !Number.isSafeInteger(value.hostHintId)) { return undefined; }
++			const descriptor = { ...value.descriptor, profileId: value.state.profileId, runtimeTarget: { ...value.descriptor.runtimeTarget, workspace: URI.revive(value.descriptor.runtimeTarget.workspace) } };
++			// Use the same launch-target and owner validator as window history.
++			let layout = createLayout(descriptor);
++			const surfaces = (value.surfaces ?? []).map(surface => ({ ...surface, runtimeTarget: descriptor.runtimeTarget, content: surface.content.kind === 'file' ? { ...surface.content, resource: URI.revive(surface.content.resource) } : surface.content }));
++			for (const surface of surfaces) { layout = splitActiveTile(layout, surface, 'right'); }
++			const parsed = parseClosedWindow({ version: 1, id: value.entryId, closeIdentity: value.entryId, closedAt: value.closedAt, profileId: value.state.profileId,
++				layout, projects: [{ id: descriptor.id, kind: 'folder', uri: descriptor.runtimeTarget.workspace.toString(), state: value.state }] });
++			if (!parsed?.layout) { return undefined; }
++			return { ...value, state: parsed.projects[0].state, descriptor: parsed.layout.tiles[0], surfaces: parsed.layout.tiles.slice(1) };
++		} catch { return undefined; }
++	}
++	push(record: Omit<ClosedTileRecord, 'entryId' | 'closedAt'>): void {
++		const validated = this.validate({ ...record, entryId: generateUuid(), closedAt: Date.now() });
++		if (!validated) { throw new Error('Invalid closed tile checkpoint'); }
++		this.entries.unshift(validated); this.trim(); this.persist();
++	}
++	list(profileId: string): readonly ClosedTileRecord[] { return this.entries.filter(entry => entry.state.profileId === profileId); }
++	async reopen(profileId: string, entryId: string | undefined, restore: (record: ClosedTileRecord) => Promise<void>): Promise<void> {
++		const entry = this.entries.find(item => item.state.profileId === profileId && (!entryId || item.entryId === entryId));
++		if (!entry || this.busy.has(entry.entryId)) { throw new Error('No closed tile is available'); }
++		this.busy.add(entry.entryId);
++		try {
++			await restore(entry);
++			this.entries = this.entries.filter(item => item !== entry); this.persist();
++		} finally { this.busy.delete(entry.entryId); }
++	}
++	private trim(): void {
++		const counts = new Map<string, number>();
++		this.entries = this.entries.filter(entry => { const count = counts.get(entry.state.profileId) ?? 0; counts.set(entry.state.profileId, count + 1); return count < 20; });
++	}
++	private persist(): void { this.storage.setItem('multiplexer.closedTiles.v1', this.entries); }
++}
+diff --git a/src/vs/platform/windows/electron-main/windowsStateHandler.ts b/src/vs/platform/windows/electron-main/windowsStateHandler.ts
+--- a/src/vs/platform/windows/electron-main/windowsStateHandler.ts
++++ b/src/vs/platform/windows/electron-main/windowsStateHandler.ts
+@@ -4,7 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ 
+ import electron from 'electron';
+-import { closedWindowIdentity } from '../../multiplexer/electron-main/closedWindowLifecycle.js';
++import { closedWindowIdentity, closingWorkingAreas } from '../../multiplexer/electron-main/closedWindowLifecycle.js';
+ import { Disposable } from '../../../base/common/lifecycle.js';
+ import { isMacintosh } from '../../../base/common/platform.js';
+ import { extUriBiasedIgnorePathCase } from '../../../base/common/resources.js';
+@@ -256,8 +256,12 @@
+ 		// before quitting, we need to remember the UI state of this window to be able to persist it.
+ 		// On macOS we keep the last closed window state ready in case the user wants to quit right after or
+ 		// wants to open another window, in which case we use this state over the persisted one.
+-		if (this.windowsMainService.getWindowCount() === 1) {
++		if (this.windowsMainService.getWindowCount() === 1 && !window.isExtensionDevelopmentHost) {
+ 			this.lastClosedState = state;
++			this._state.lastActiveWindow = state;
++			// X precedes quitRequested on Win/Linux. Persist while native bounds,
++			// backup identity and the Working Area marker are still available.
++			this.saveWindowsState();
+ 		}
+ 	}
+ 
+@@ -272,7 +276,7 @@
+ 			folderUri: isSingleFolderWorkspaceIdentifier(window.openedWorkspace) ? window.openedWorkspace.uri : undefined,
+ 			backupPath: window.backupPath,
+ 			remoteAuthority: window.remoteAuthority,
+-			multiplexer: this.windowsMainService.getMultiplexerWindow(window.id) ? true : undefined,
++			multiplexer: this.windowsMainService.getMultiplexerWindow(window.id) || closingWorkingAreas.has(window) ? true : undefined,
+ 			uiState: window.serializeWindowState()
+ 		};
+ 	}
+diff --git a/src/vs/platform/windows/electron-main/windowsMainService.ts b/src/vs/platform/windows/electron-main/windowsMainService.ts
+--- a/src/vs/platform/windows/electron-main/windowsMainService.ts
++++ b/src/vs/platform/windows/electron-main/windowsMainService.ts
+@@ -66,7 +66,7 @@
+ import { isIndependentTerminal } from '../../multiplexer/common/terminalRouting.js';
+ import { MultiplexerWindow } from '../../multiplexer/electron-main/multiplexerWindow.js';
+ import { shouldSeedWorkingArea } from '../../multiplexer/electron-main/workingAreaStartup.js';
+-import { finishClosedWindowStartup } from '../../multiplexer/electron-main/closedWindowLifecycle.js';
++import { finishClosedWindowStartup, projectSnapshotLifecycle } from '../../multiplexer/electron-main/closedWindowLifecycle.js';
+ 
+ //#region Helper Interfaces
+ 
+@@ -2083,6 +2083,7 @@
+ 		}
+ 
+ 		// Load it
++		await projectSnapshotLifecycle.get(this)?.prepare(window, configuration);
+ 		window.load(configuration);
+ 	}
+ 
+diff --git a/src/vs/workbench/electron-browser/multiplexer/closedProjectCapture.ts b/src/vs/workbench/electron-browser/multiplexer/closedProjectCapture.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/closedProjectCapture.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/closedProjectCapture.ts
+@@ -3,9 +3,11 @@
+  * Licensed under the MIT License. See License.txt in the project root for license information.
+  *--------------------------------------------------------------------------------------------*/
+ 
+-import { ClosedAreaNode, ClosedEditorPart, ClosedInput, ClosedProjectState, ClosedShell, isHistoryFile, parseClosedProjectState } from '../../../platform/multiplexer/common/closedTerminalState.js';
++import { ClosedAreaNode, ClosedEditorPart, ClosedEditorViewState, ClosedInput, ClosedProjectState, ClosedResourceInput, ClosedShell, isHistoryFile, parseClosedProjectState, sanitizeClosedScrollback } from '../../../platform/multiplexer/common/closedTerminalState.js';
+ import { TerminalCapability } from '../../../platform/terminal/common/capabilities/capabilities.js';
+ import { EditorInput } from '../../common/editor/editorInput.js';
++import { DiffEditorInput } from '../../common/editor/diffEditorInput.js';
++import { UntitledTextEditorInput } from '../../services/untitled/common/untitledTextEditorInput.js';
+ import { serializeProjectAreaTerminalLayout } from '../../contrib/projectArea/browser/projectAreaEditorSerializer.js';
+ import { ProjectAreaEditorInput } from '../../contrib/projectArea/common/projectAreaEditorInput.js';
+ import { ITerminalGroupService, ITerminalInstance, ITerminalService } from '../../contrib/terminal/browser/terminal.js';
+@@ -20,22 +22,46 @@
+ 		if (instance.isDisposed || config.hideFromUser || config.isFeatureTerminal || config.customPtyImplementation || config.isTransient || config.type === 'Task' || config.attachPersistentProcess?.type === 'Task' || config.reconnectionProperties || config.terminalTransfer) { continue; }
+ 		const id = String(instance.instanceId);
+ 		const cwd = instance.capabilities.get(TerminalCapability.CwdDetection)?.getCwd() || instance.initialCwd || (typeof config.cwd === 'string' ? config.cwd : config.cwd?.path);
++		const buffer = instance.xterm?.raw.buffer.active;
++		const lines: string[] = [];
++		if (buffer) {
++			for (let i = Math.max(0, buffer.length - 500); i < buffer.length; i++) { lines.push(buffer.getLine(i)?.translateToString(true) ?? ''); }
++		}
++		const binding = instance.agentSessionBinding;
+ 		shells.set(instance, {
+ 			id, title: instance.title.replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 512) || undefined, remoteAuthority: instance.remoteAuthority, cwd: cwd || undefined,
+-			reconnect: instance.shouldPersist && instance.persistentProcessId && instance.vscodiumTerminalId ? { processId: instance.persistentProcessId, terminalId: instance.vscodiumTerminalId } : undefined
++			reconnect: instance.shouldPersist && instance.persistentProcessId && instance.vscodiumTerminalId ? { processId: instance.persistentProcessId, terminalId: instance.vscodiumTerminalId } : undefined,
++			scrollback: buffer ? sanitizeClosedScrollback(lines.join('\n')) : undefined,
++			agentBinding: binding && (binding.agent === 'agy' || binding.agent === 'omp') ? { ...binding, agent: binding.agent, activeAtClose: !binding.exited } : undefined
+ 		});
+ 	}
+-	const file = (editor: EditorInput) => {
++	const file = (editor: EditorInput, groupId: number, savedViewState?: object): ClosedResourceInput | undefined => {
++		type TextViewState = { cursorState?: { position?: { lineNumber?: number; column?: number } }[]; viewState?: { scrollTop?: number } };
++		const rawState = (savedViewState ?? editor.toUntyped({ preserveViewState: groupId })?.options?.viewState) as (TextViewState & { modified?: TextViewState }) | undefined;
++		const state = rawState?.modified ?? rawState;
++		const position = state?.cursorState?.[0]?.position;
++		const viewState: ClosedEditorViewState | undefined = state ? { cursorLine: position?.lineNumber, cursorColumn: position?.column, scrollTop: state.viewState?.scrollTop } : undefined;
++		if (editor instanceof DiffEditorInput) {
++			const originalUri = editor.original.resource?.toString(), modifiedUri = editor.modified.resource?.toString();
++			return isHistoryFile(originalUri, identity.remoteAuthority) && isHistoryFile(modifiedUri, identity.remoteAuthority) ? { kind: 'diff', originalUri, modifiedUri, viewState } : undefined;
++		}
++		if (editor instanceof UntitledTextEditorInput) {
++			const associatedUri = editor.hasAssociatedFilePath ? editor.resource.with({ scheme: identity.remoteAuthority ? 'vscode-remote' : 'file', authority: identity.remoteAuthority ?? '' }).toString() : undefined;
++			return { kind: 'untitled', backupId: editor.resource.toString(), associatedUri, languageId: editor.getLanguageId(), viewState };
++		}
+ 		const uri = editor.resource?.toString();
+-		return isHistoryFile(uri, identity.remoteAuthority) ? uri : undefined;
++		return isHistoryFile(uri, identity.remoteAuthority) ? { kind: 'file', uri, viewState } : undefined;
+ 	};
+-	const captureInput = (editor: EditorInput): ClosedInput | undefined => {
++	const captureInput = (editor: EditorInput, groupId: number, savedViewState?: object): ClosedInput | undefined => {
+ 		if (editor instanceof TerminalEditorInput) {
+ 			const pane = editor.terminalInstance && shells.get(editor.terminalInstance);
+ 			return pane ? { kind: 'terminal', id: pane.id } : undefined;
+ 		}
+ 		if (editor instanceof ProjectAreaEditorInput) {
+-			const files = editor.files.map(file).filter((uri): uri is string => !!uri);
++			const childStates = (savedViewState as { files?: object[] } | undefined)?.files;
++			const files = editor.files.map((input, index) => file(input, groupId, childStates?.[index])).filter((input): input is ClosedResourceInput => !!input);
++			const active = editor.activeFile ? editor.files.indexOf(editor.activeFile) : -1;
++			const activeFile = active < 0 ? 0 : editor.files.slice(0, active).filter(input => !!file(input, groupId)).length;
+ 			const terminals: string[] = [], indices = new Map<string, number>();
+ 			for (const input of editor.terminalInputs) {
+ 				const pane = input instanceof TerminalEditorInput && input.terminalInstance && shells.get(input.terminalInstance);
+@@ -50,10 +76,9 @@
+ 				visit(layout.root);
+ 				if (!leaves.includes(layout.activePaneId)) { layout = { ...layout, activePaneId: leaves[0] }; }
+ 			}
+-			return { kind: 'area', files, activeFile: files.length ? Math.max(0, files.indexOf(editor.activeFile && file(editor.activeFile) || '')) : -1, terminals, terminalLayout: layout, utility: editor.activeUtility === 'panel' ? 'files' : editor.activeUtility, standaloneUtility: editor.standaloneUtility };
++			return { kind: 'area', files, activeFile: files.length ? Math.min(activeFile, files.length - 1) : -1, terminals, terminalLayout: layout, utility: editor.activeUtility === 'panel' ? 'files' : editor.activeUtility, standaloneUtility: editor.standaloneUtility };
+ 		}
+-		const uri = file(editor);
+-		return uri ? { kind: 'file', uri } : undefined;
++		return file(editor, groupId, savedViewState);
+ 	};
+ 	const capturePart = (part: IEditorPart, surfaceId?: string): ClosedEditorPart => {
+ 		const groups = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+@@ -61,7 +86,7 @@
+ 			const inputs: ClosedInput[] = [], selected: number[] = [];
+ 			let active = -1;
+ 			for (const editor of group.editors) {
+-				const input = captureInput(editor);
++				const input = captureInput(editor, group.id, group.activeEditor === editor ? group.activeEditorPane?.getViewState() : undefined);
+ 				if (!input) { continue; }
+ 				if (group.activeEditor === editor) { active = inputs.length; }
+ 				if (group.selectedEditors.includes(editor)) { selected.push(inputs.length); }
+@@ -85,7 +110,7 @@
+ 			parts.push({ ...capturePart(part), auxiliary: { id: String(part.windowId), bounds: options.bounds, compact: options.compact, alwaysOnTop: options.alwaysOnTop } });
+ 		}
+ 	}
+-	const state = parseClosedProjectState({ ...identity, version: 1, parts, terminals: [...shells.values()], panelGroups, activePanel: activePanel < 0 && panelGroups.length ? 0 : activePanel, activeTerminal: service.activeInstance && shells.get(service.activeInstance)?.id });
++	const state = parseClosedProjectState({ ...identity, version: 2, parts, terminals: [...shells.values()], panelGroups, activePanel: activePanel < 0 && panelGroups.length ? 0 : activePanel, activeTerminal: service.activeInstance && shells.get(service.activeInstance)?.id });
+ 	if (!state) { throw new Error('The closed-window renderer snapshot is incomplete or exceeds history limits.'); }
+ 	return state;
+ }
+diff --git a/src/vs/workbench/electron-browser/multiplexer/closedProjectRestore.ts b/src/vs/workbench/electron-browser/multiplexer/closedProjectRestore.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/closedProjectRestore.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/closedProjectRestore.ts
+@@ -5,9 +5,10 @@
+ 
+ import { raceTimeout } from '../../../base/common/async.js';
+ import { URI } from '../../../base/common/uri.js';
++import { basename } from '../../../base/common/resources.js';
+ import { IFileService, FileOperationResult, toFileOperationResult } from '../../../platform/files/common/files.js';
+ import { IInstantiationService } from '../../../platform/instantiation/common/instantiation.js';
+-import { ClosedEditorPart, ClosedInput, ClosedProjectState, ClosedShell } from '../../../platform/multiplexer/common/closedTerminalState.js';
++import { ClosedEditorPart, ClosedInput, ClosedProjectState, ClosedResourceInput, ClosedShell } from '../../../platform/multiplexer/common/closedTerminalState.js';
+ import { INotificationService } from '../../../platform/notification/common/notification.js';
+ import { IShellLaunchConfig, TerminalLocation } from '../../../platform/terminal/common/terminal.js';
+ import { IProcessDetails } from '../../../platform/terminal/common/terminalProcess.js';
+@@ -75,8 +76,8 @@
+ 		@INotificationService private readonly notifications: INotificationService
+ 	) { }
+ 
+-	async restore(entryId: string, state: ClosedProjectState, preserveSelection: () => boolean): Promise<void> {
+-		if (entryId !== this.environment.closedWindowRestore || state.remoteAuthority !== this.environment.remoteAuthority || state.profileId !== this.profile.currentProfile.id || (this.owner && this.owner !== state.owner)) { throw new Error('Wrong closed-window destination.'); }
++	async restore(entryId: string, state: ClosedProjectState, preserveSelection: () => boolean, projectSnapshot = false): Promise<void> {
++		if ((!projectSnapshot && entryId !== this.environment.closedWindowRestore) || state.remoteAuthority !== this.environment.remoteAuthority || state.profileId !== this.profile.currentProfile.id || (this.owner && this.owner !== state.owner)) { throw new Error('Wrong closed-window destination.'); }
+ 		this.failureContext = 'The project or its original terminal backend is unavailable. Reconnect and retry.';
+ 		if (state.remoteAuthority && !await raceTimeout(this.remote.getRawEnvironment(), 20000)) { throw new Error('Remote project is unavailable.'); }
+ 		if (!await raceTimeout(Promise.all([this.editors.whenRestored, this.terminals.whenConnected]).then(() => true), 20000)) { throw new Error('Project startup timed out.'); }
+@@ -87,6 +88,7 @@
+ 		this.owner = state.owner;
+ 		this.failureContext = 'The saved editor layout is unavailable, or a destination editor has unsaved changes.';
+ 		this.storage.store(PROJECT_AREA_ENABLED_STORAGE_KEY, state.projectAreaEnabled ?? false, StorageScope.WORKSPACE, StorageTarget.MACHINE);
++		const skippedFiles = new Set<string>();
+ 		const parts: [IEditorPart, ClosedEditorPart][] = [];
+ 		for (const saved of state.parts) {
+ 			let part: IEditorPart | undefined;
+@@ -101,8 +103,12 @@
+ 			// A browser runtime restores its semantic content independently from editor history.
+ 			if (saved.groups.every(group => !group.inputs.length) && part.groups.some(group => group.activeEditor instanceof BrowserEditorInput)) { continue; }
+ 			if (!this.prepared.has(part)) {
+-				if (part.groups.some(g => g.editors.some(input => input.isDirty()))) { throw new Error('A recovered editor has unsaved changes.'); }
+-				for (const group of part.groups) { if (!await group.closeAllEditors()) { throw new Error('An editor vetoed history restore.'); } }
++				// Backups may already have rehydrated dirty models before the history IPC.
++				// Never close/revert them: resolveTextEditor reuses their original resource.
++				for (const group of part.groups) {
++					const clean = group.editors.filter(input => !input.isDirty());
++					if (clean.length && !await group.closeEditors(clean)) { throw new Error('An editor vetoed history restore.'); }
++				}
+ 				part.applyLayout(saved.layout);
+ 				this.prepared.add(part);
+ 			}
+@@ -110,6 +116,13 @@
+ 			parts.push([part, saved]);
+ 		}
+ 		const shells = new Map(state.terminals.map(shell => [shell.id, shell]));
++		if (state.workspaceId !== this.workspace.getWorkspace().id) {
++			const bindings: Record<string, NonNullable<ClosedShell['agentBinding']>> = {};
++			for (const shell of state.terminals) {
++				if (shell.agentBinding && shell.reconnect) { bindings[shell.reconnect.terminalId] = shell.agentBinding; }
++			}
++			if (Object.keys(bindings).length) { this.storage.store('vscodium.terminalAttention.bindings.v1', JSON.stringify(bindings), StorageScope.WORKSPACE, StorageTarget.MACHINE); }
++		}
+ 		const candidates = new Map<string | undefined, Promise<IProcessDetails[]>>();
+ 		const getShell = async (id: string, location: TerminalLocation): Promise<ITerminalInstance> => {
+ 			const existing = this.live.get(id);
+@@ -140,8 +153,9 @@
+ 				}
+ 			}
+ 			const cwd = await resolveHistoryCwd(shell, fallback, this.files, () => this.notifications.warn('A saved terminal directory is missing. Using the project directory instead.'));
+-			const instance = this.factory.createInstance({ cwd, cwdIsLiteral: true, name: shell.title }, location);
++			const instance = this.factory.createInstance({ cwd, cwdIsLiteral: true, name: shell.title, ...(shell.scrollback ? { initialText: { text: shell.scrollback, trailingNewLine: true } } : {}) }, location);
+ 			if ((await raceTimeout(instance.whenProcessStarted, 30000))?.kind !== 'ready') { instance.dispose(); throw new Error('An ordinary shell failed to start on its original machine.'); }
++			if (shell.agentBinding?.exited) { instance.restoreAgentSessionBinding?.(shell.agentBinding); }
+ 			this.live.set(id, instance);
+ 			return instance;
+ 		};
+@@ -159,22 +173,47 @@
+ 			panelGroups.push(group!);
+ 		}
+ 		const editorTerminal = async (id: string) => this.terminalEditors.getInputFromResource(this.terminalEditors.resolveResource(await getShell(id, TerminalLocation.Editor)));
+-		const openFile = async (uri: string, group: IEditorGroup) => {
++		const exists = async (uri: string): Promise<boolean> => {
++			try {
++				if ((await this.files.stat(URI.parse(uri))).isFile) { return true; }
++			} catch (error) {
++				if (!(error instanceof Error) || ![FileOperationResult.FILE_NOT_FOUND, FileOperationResult.FILE_NOT_DIRECTORY].includes(toFileOperationResult(error))) { throw error; }
++			}
++			skippedFiles.add(uri);
++			return false;
++		};
++		const openResource = async (saved: ClosedResourceInput, group: IEditorGroup): Promise<EditorInput | undefined> => {
+ 			this.failureContext = 'A saved editor resource could not be opened. Check the project files and retry.';
+-			const resource = URI.parse(uri);
+-			if (!(await this.files.stat(resource)).isFile) { throw new Error('A saved editor resource is unavailable.'); }
++			if (saved.kind === 'untitled') {
++				return this.text.resolveTextEditor({ resource: URI.parse(saved.associatedUri ?? saved.backupId), forceUntitled: true, languageId: saved.languageId });
++			}
++			if (saved.kind === 'diff') {
++				if (!await exists(saved.originalUri) || !await exists(saved.modifiedUri)) { return undefined; }
++				return this.text.resolveTextEditor({ original: { resource: URI.parse(saved.originalUri) }, modified: { resource: URI.parse(saved.modifiedUri) } });
++			}
++			if (!await exists(saved.uri)) { return undefined; }
++			const resource = URI.parse(saved.uri);
+ 			const resolved = await this.resolver.resolveEditor({ resource }, group);
+ 			if (resolved === ResolvedStatus.ABORT) { throw new Error('Opening a saved editor was cancelled.'); }
+ 			return resolved === ResolvedStatus.NONE ? this.text.resolveTextEditor({ resource }) : resolved.editor;
+ 		};
+-		const materialize = async (saved: ClosedInput, group: IEditorGroup): Promise<EditorInput> => {
++		const areaViewStates = new Map<EditorInput, object>();
++		const materialize = async (saved: ClosedInput, group: IEditorGroup): Promise<EditorInput | undefined> => {
+ 			if (saved.kind === 'terminal') { return editorTerminal(saved.id); }
+-			if (saved.kind === 'file') { return openFile(saved.uri, group); }
++			if (saved.kind !== 'area') { return openResource(saved, group); }
+ 			const area = this.instantiation.createInstance(ProjectAreaEditorInput);
+ 			try {
+-				const children: EditorInput[] = [];
+-				for (const uri of saved.files) { children.push(area.openFile(await openFile(uri, group), { pinned: true })); }
+-				if (saved.activeFile >= 0) { area.activateFile(children[saved.activeFile]); }
++				const children = new Map<number, EditorInput>();
++				const fileStates: (object | undefined)[] = [];
++				for (const [index, spec] of saved.files.entries()) {
++					const input = await openResource(typeof spec === 'string' ? { kind: 'file', uri: spec } : spec, group);
++					if (input) {
++						children.set(index, area.openFile(input, { pinned: true }));
++						fileStates.push(editorOptions(typeof spec === 'string' ? undefined : spec.viewState, typeof spec !== 'string' && spec.kind === 'diff').viewState);
++					}
++				}
++				const active = children.get(saved.activeFile);
++				if (active) { area.activateFile(active); }
+ 				const ids = new Map<number, string>();
+ 				for (const id of saved.terminals) {
+ 					const input = await editorTerminal(id);
+@@ -184,27 +223,41 @@
+ 				restoreProjectAreaTerminalLayout(saved.terminalLayout, area, ids);
+ 				if (saved.standaloneUtility) { area.setStandaloneUtility(saved.standaloneUtility); }
+ 				area.setActiveUtility(saved.utility);
++				areaViewStates.set(area, { projectArea: true, files: fileStates });
+ 				return area;
+ 			} catch (error) {
+ 				for (const terminal of [...area.terminalInputs]) { area.removeTerminal(terminal); }
+ 				area.dispose(); throw error;
+ 			}
+ 		};
++		const editorOptions = (state: ClosedResourceInput['viewState'], diff = false) => {
++			if (!state) { return {}; }
++			const viewState = { cursorState: state.cursorLine ? [{ inSelectionMode: false, selectionStart: { lineNumber: state.cursorLine, column: state.cursorColumn ?? 1 }, position: { lineNumber: state.cursorLine, column: state.cursorColumn ?? 1 } }] : [], viewState: { scrollTop: state.scrollTop ?? 0, scrollLeft: 0 } };
++			return {
++				selection: state.cursorLine ? { startLineNumber: state.cursorLine, startColumn: state.cursorColumn ?? 1 } : undefined,
++				viewState: diff ? { original: viewState, modified: viewState } : viewState
++			};
++		};
+ 		for (const [part, saved] of parts) {
+ 			const groups = part.getGroups(GroupsOrder.GRID_APPEARANCE);
+ 			for (const [i, record] of saved.groups.entries()) {
+-				const group = groups[i], inputs: EditorInput[] = [];
++				const group = groups[i], inputs = new Map<number, EditorInput>();
+ 				for (const [index, spec] of record.inputs.entries()) {
+ 					const key = `${group.id}:${index}`;
+ 					let input = this.opened.get(key);
+-					if (!input || input.isDisposed()) { input = await materialize(spec, group); this.opened.set(key, input); }
++					if (!input || input.isDisposed()) {
++						input = await materialize(spec, group);
++						if (!input) { continue; }
++						this.opened.set(key, input);
++					}
+ 					if (!group.contains(input, { strictEquals: true })) {
+-						await group.openEditor(input, { pinned: true, index, preserveFocus: true });
++						await group.openEditor(input, { pinned: true, index, preserveFocus: true, ...editorOptions('viewState' in spec ? spec.viewState : undefined, spec.kind === 'diff'), ...(areaViewStates.has(input) ? { viewState: areaViewStates.get(input) } : {}) });
+ 						if (!group.contains(input, { strictEquals: true })) { throw new Error('A saved editor could not be reopened.'); }
+ 					}
+-					inputs.push(input);
+-				}
+-				if (record.active >= 0 && preserveSelection()) { await group.setSelection(inputs[record.active], record.selected.filter(j => j !== record.active).map(j => inputs[j])); }
++					inputs.set(index, input);
++				}
++				const active = inputs.get(record.active) ?? inputs.values().next().value;
++				if (active && preserveSelection()) { await group.setSelection(active, record.selected.flatMap(j => { const input = inputs.get(j); return input && input !== active ? [input] : []; })); }
+ 			}
+ 			if (preserveSelection()) { part.activateGroup(groups[saved.activeGroup], true); }
+ 		}
+@@ -213,6 +266,10 @@
+ 			if (state.activeTerminal) { this.terminals.setActiveInstance(this.live.get(state.activeTerminal)!); }
+ 		}
+ 		if (Array.from(this.live.values()).some(instance => instance.isDisposed)) { throw new Error('A restored terminal exited before the window was ready.'); }
++		if (skippedFiles.size) {
++			const names = [...skippedFiles].slice(0, 3).map(uri => basename(URI.parse(uri))).join(', ');
++			this.notifications.warn(`Skipped missing saved files: ${names}${skippedFiles.size > 3 ? ` (+${skippedFiles.size - 3} more)` : ''}.`);
++		}
+ 		this.surfaces.finishHistoryRestore();
+ 		this.terminals.completeProjectTransfer();
+ 	}
+diff --git a/src/vs/workbench/electron-browser/multiplexer/closedWindow.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/closedWindow.contribution.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/closedWindow.contribution.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/closedWindow.contribution.ts
+@@ -83,6 +83,8 @@
+ 		this._register(terminals.onDidChangeInstances(changed));
+ 		this._register(terminals.onDidChangeActiveInstance(changed));
+ 		this._register(terminals.onAnyInstanceTitleChange(changed));
++		const scrollbackSync = this._register(new RunOnceScheduler(changed, 2000));
++		this._register(terminals.onAnyInstanceData(() => { if (!scrollbackSync.isScheduled()) { scrollbackSync.schedule(); } }));
+ 		this._register(terminals.onAnyInstanceMaximumDimensionsChange(changed));
+ 		this._register(panels.onDidChangeGroups(changed));
+ 		const cwd = this._register(terminals.createOnInstanceCapabilityEvent(TerminalCapability.CwdDetection, cap => cap.onDidChangeCwd));
+@@ -123,6 +125,8 @@
+ 			}
+ 		};
+ 		ipcRenderer.on('vscode:closedWindowRequest', request);
++		ipcRenderer.on('vscode:projectSnapshotRestore', request);
++		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:projectSnapshotRestore', request)));
+ 		this._register(toDisposable(() => ipcRenderer.removeListener('vscode:closedWindowRequest', request)));
+ 		void groups.whenRestored.then(() => {
+ 			if (this._store.isDisposed) { return; }
+diff --git a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/multiplexer.contribution.ts
+@@ -22,6 +22,7 @@
+ import { ConfigurationTarget, IConfigurationService } from '../../../platform/configuration/common/configuration.js';
+ import { ConfigurationScope, Extensions as ConfigurationExtensions, IConfigurationRegistry } from '../../../platform/configuration/common/configurationRegistry.js';
+ import { Action2, MenuId, registerAction2 } from '../../../platform/actions/common/actions.js';
++import { ContextKeyExpr } from '../../../platform/contextkey/common/contextkey.js';
+ import { CommandsRegistry, ICommandService } from '../../../platform/commands/common/commands.js';
+ import { IFileDialogService, IDialogService } from '../../../platform/dialogs/common/dialogs.js';
+ import { IInstantiationService, ServicesAccessor } from '../../../platform/instantiation/common/instantiation.js';
+@@ -116,6 +117,12 @@
+ 	title: localize('multiplexerConfigurationTitle', "Working Area (Project Multiplexer)"),
+ 	type: 'object',
+ 	properties: {
++		'multiplexer.hotExitOnClose': {
++			type: 'boolean',
++			default: true,
++			scope: ConfigurationScope.APPLICATION,
++			description: localize('multiplexer.hotExitOnClose', "Back up unsaved files and untitled editors silently when closing a window or project tile. Failed backups still require confirmation.")
++		},
+ 		'multiplexer.openFoldersInWorkingArea': {
+ 			type: 'string',
+ 			enum: ['whenInWorkingArea', 'off', 'always'],
+@@ -373,6 +380,34 @@
+ registerAction2(class extends Action2 {
+ 	constructor() { super({ id: 'workbench.action.multiplexer.replaceTileProfile', title: localize2('replaceTileProfile', "Select Profile and Retry Failed Tile"), f1: true }); }
+ 	async run(accessor: ServicesAccessor): Promise<void> { await replaceFailedTileProfile(accessor); }
++});
++
++registerAction2(class extends Action2 {
++	constructor() {
++		super({
++			id: 'workbench.action.workingArea.reopenClosedTile',
++			title: localize2('reopenClosedTile', "Working Area: Reopen Closed Tile"),
++			f1: true,
++			precondition: WorkingAreaTerminalContext,
++			menu: { id: MenuId.MenubarFileMenu, group: '3_workspace', order: 20 },
++			keybinding: { weight: KeybindingWeight.WorkbenchContrib + 1, primary: KeyMod.CtrlCmd | KeyMod.Shift | KeyCode.KeyT, when: ContextKeyExpr.and(WorkingAreaTerminalContext, ContextKeyExpr.not('canReopenClosedEditor')) }
++		});
++	}
++	async run(): Promise<void> { await sendMultiplexerCommand({ type: 'reopenClosedTile' }); }
++});
++
++CommandsRegistry.registerCommand('workbench.action.workingArea.getClosedHistory', async accessor => {
++	const [recent, snapshot] = await Promise.all([accessor.get(IWorkspacesService).getRecentlyOpened(), sendMultiplexerCommand({ type: 'closedTiles' })]);
++	return { windows: recent.closedWindows ?? [], tiles: snapshot.closedTiles ?? [] };
++});
++CommandsRegistry.registerCommand('workbench.action.workingArea.reopenClosedEntry', async (accessor, request: unknown) => {
++	if (!request || typeof request !== 'object' || !('entryId' in request) || typeof request.entryId !== 'string' || !('kind' in request) || (request.kind !== 'window' && request.kind !== 'tile')) { throw new Error('Invalid closed history request'); }
++	if (request.kind === 'tile') { await sendMultiplexerCommand({ type: 'reopenClosedTile', entryId: request.entryId }); }
++	else {
++		const workspaces = accessor.get(IWorkspacesService);
++		if (!workspaces.reopenClosedWindow) { throw new Error('Window history is unavailable'); }
++		await workspaces.reopenClosedWindow(request.entryId);
++	}
+ });
+ 
+ /** Desktop-only chrome. Ordinary windows never receive DOM or content mutations. */
+diff --git a/src/vs/platform/multiplexer/test/common/closedTerminalState.test.ts b/src/vs/platform/multiplexer/test/common/closedTerminalState.test.ts
+--- a/src/vs/platform/multiplexer/test/common/closedTerminalState.test.ts
++++ b/src/vs/platform/multiplexer/test/common/closedTerminalState.test.ts
+@@ -4,7 +4,7 @@
+  *--------------------------------------------------------------------------------------------*/
+ import assert from 'assert';
+ import { ensureNoDisposablesAreLeakedInTestSuite } from '../../../../base/test/common/utils.js';
+-import { ClosedProjectState, parseClosedProjectState } from '../../common/closedTerminalState.js';
++import { ClosedProjectState, parseClosedProjectState, sanitizeClosedScrollback } from '../../common/closedTerminalState.js';
+ 
+ suite('Closed project state codec', () => {
+ 	ensureNoDisposablesAreLeakedInTestSuite();
+@@ -25,6 +25,30 @@
+ 		assert.strictEqual(restored?.terminals[0].cwd, '/old');
+ 		assert.strictEqual(restored?.parts[1].surfaceId, 'tile');
+ 	});
++	test('v2 roundtrips bindings, untitled and diff resources with bounded view states', () => {
++		const raw = snapshot();
++		Object.assign(raw, { version: 2 });
++		Object.assign(raw.terminals[0], { scrollback: '\u001b[32mready\u001b[0m\ncontext', agentBinding: { sessionId: '01234567-89ab-cdef-0123-456789abcdef', agent: 'omp', writable: true, brokerId: 'abc123', origin: 'bg', activeAtClose: true } });
++		Object.assign(raw.parts[0].groups[0], { inputs: [
++			...raw.parts[0].groups[0].inputs,
++			{ kind: 'untitled', backupId: 'untitled:Untitled-1', languageId: 'typescript', viewState: { cursorLine: 4, cursorColumn: 8, scrollTop: 120 } },
++			{ kind: 'diff', originalUri: 'vscode-remote://ssh-remote+dev/project/a', modifiedUri: 'vscode-remote://ssh-remote+dev/project/b', viewState: { cursorLine: 2 } }
++		] });
++		assert.deepStrictEqual(parseClosedProjectState(raw), raw);
++		for (const value of ['\u001b]6337;session=unsafe\u0007', 'bad\u0000text', '\u001b[8;24;80t', 'a\n'.repeat(500), 'é'.repeat(32769)]) {
++			Object.assign(raw.terminals[0], { scrollback: value });
++			assert.strictEqual(parseClosedProjectState(raw), undefined);
++		}
++	});
++
++	test('scrollback strips OSC/DCS/APC/window/paste controls and bounds Unicode bytes and lines', () => {
++		assert.strictEqual(sanitizeClosedScrollback('a\u001b]52;c;secret\u0007b\u001bPpayload\u001b\\c\u001b_private\u001b\\\u001b[8;2;3t\u001b[200~\u0000\u001b[31mred\u001b[0m'), 'abc\u001b[31mred\u001b[0m');
++		assert.strictEqual(sanitizeClosedScrollback(Array.from({ length: 510 }, (_, i) => String(i)).join('\n')).split('\n')[0], '10');
++		const bounded = sanitizeClosedScrollback('😀'.repeat(20000));
++		assert.ok(new TextEncoder().encode(bounded).byteLength <= 64 * 1024);
++		assert.ok(!bounded.includes('\ufffd'));
++	});
++
+ 	test('does not admit extra launches, mismatched hosts, dangling selections, secrets or oversized snapshots', () => {
+ 		for (const corrupt of [
+ 			(s: ClosedProjectState) => Object.assign(s.terminals[0], { env: { SECRET: 'no' } }),
+@@ -33,7 +57,7 @@
+ 			(s: ClosedProjectState) => Object.assign(s.parts[0].groups[0].inputs[0], { uri: 'vscode-remote://ssh-remote+other/project/a' }),
+ 			(s: ClosedProjectState) => Object.assign(s.parts[0].groups[0].inputs[0], { uri: 'vscode-remote://ssh-remote+dev/project/a?token=private' }),
+ 			(s: ClosedProjectState) => Object.assign(s.parts[0].groups[0].inputs[0], { uri: 'command:workbench.action.terminal.sendSequence' }),
+-			(s: ClosedProjectState) => Object.assign(s.parts[0].groups[0], { inputs: Array(200).fill({ kind: 'file', uri: `vscode-remote://ssh-remote+dev/${'x'.repeat(4000)}` }) }),
++			(s: ClosedProjectState) => Object.assign(s.parts[0].groups[0], { inputs: Array(256).fill({ kind: 'file', uri: `vscode-remote://ssh-remote+dev/${'x'.repeat(8160)}` }) }),
+ 		]) {
+ 			const raw = snapshot(); corrupt(raw); assert.strictEqual(parseClosedProjectState(raw), undefined);
+ 		}
+diff --git a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts b/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
+--- a/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
++++ b/src/vs/platform/multiplexer/test/electron-main/closedWindows.test.ts
+@@ -19,6 +19,19 @@
+ import { createLayout, splitActiveTile, validateLayout } from '../../common/multiplexerLayout.js';
+ import { independentTerminal } from '../../common/terminalRouting.js';
+ import { ClosedWindowsStore } from '../../electron-main/closedWindowsStore.js';
++import { ProjectSnapshotsStore } from '../../electron-main/projectSnapshotsStore.js';
++import { ClosedTilesStore } from '../../electron-main/closedTilesStore.js';
++import { WindowsStateHandler } from '../../../windows/electron-main/windowsStateHandler.js';
++import { defaultWindowState } from '../../../window/electron-main/window.js';
++import { NullLogService } from '../../../log/common/log.js';
++import { TestConfigurationService } from '../../../configuration/test/common/testConfigurationService.js';
++import { upcastPartial } from '../../../../base/test/common/mock.js';
++import { closingWorkingAreas, projectSnapshotLifecycle } from '../../electron-main/closedWindowLifecycle.js';
++import { ClosedWindowsController } from '../../electron-main/closedWindowsController.js';
++import { promises as fs } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import type { INativeWindowConfiguration } from '../../../window/common/window.js';
+ 
+ const uri = URI.file('/workspace/proj');
+ function state(profileId: string): ClosedProjectState {
+@@ -33,6 +46,81 @@
+ }
+ suite('Recently closed windows', () => {
+ 	const disposables = ensureNoDisposablesAreLeakedInTestSuite();
++	test('last-window X retains its Working Area before quitRequested on Win/Linux', () => {
++		const storage = disk(), close = disposables.add(new Emitter<ICodeWindow>());
++		const window = upcastPartial<ICodeWindow>({ id: 1, backupPath: '/backups/host', serializeWindowState: () => defaultWindowState() });
++		closingWorkingAreas.add(window);
++		type Services = ConstructorParameters<typeof WindowsStateHandler>;
++		const handler = disposables.add(new WindowsStateHandler(
++			upcastPartial<Services[0]>({ onDidChangeWindowsCount: Event.None, onDidDestroyWindow: Event.None, getWindowCount: () => 1, getWindows: () => [window], getWindowById: () => window, getMultiplexerWindow: () => undefined }),
++			storage as Services[1], upcastPartial<Services[2]>({ quitRequested: false, onBeforeCloseWindow: close.event, onBeforeShutdown: Event.None }), new NullLogService(), new TestConfigurationService()
++		));
++		close.fire(window);
++		assert.strictEqual(handler.state.lastActiveWindow?.multiplexer, true);
++		assert.strictEqual(handler.state.lastActiveWindow?.backupPath, '/backups/host');
++		const next = storage.getItem<{ lastActiveWindow: { multiplexer: boolean; backupPath: string } }>('windowsState');
++		assert.strictEqual(next?.lastActiveWindow.multiplexer, true);
++		assert.strictEqual(next?.lastActiveWindow.backupPath, '/backups/host');
++	});
++
++	test('project checkpoint LRU persists 64 per profile and does not cross remote authorities', () => {
++		const storage = disk(), snapshots = new ProjectSnapshotsStore(storage);
++		for (let i = 0; i < 64; i++) { snapshots.put(URI.file(`/project/${i}`), state('default')); }
++		snapshots.get('default', undefined, URI.file('/project/0'));
++		snapshots.put(URI.file('/project/64'), state('default'));
++		snapshots.put(URI.file('/project/1'), state('other'));
++		const restarted = new ProjectSnapshotsStore(storage);
++		assert.ok(restarted.get('default', undefined, URI.file('/project/0')));
++		assert.strictEqual(restarted.get('default', undefined, URI.file('/project/1')), undefined);
++		assert.ok(restarted.get('other', undefined, URI.file('/project/1')));
++		assert.strictEqual(restarted.get('default', 'ssh-remote+dev', URI.file('/project/0')), undefined);
++	});
++
++	test('closed tile history caps each profile and retains failed restores until acknowledged', async () => {
++		const storage = disk(), tiles = new ClosedTilesStore(storage);
++		const descriptor = { id: 'project', content: { kind: 'project' as const }, runtimeTarget: { id: 'runtime', label: 'project', workspace: uri } };
++		for (let i = 0; i < 21; i++) { tiles.push({ hostHintId: i, descriptor, state: state('default') }); }
++		tiles.push({ hostHintId: 99, descriptor, state: state('other') });
++		const restarted = new ClosedTilesStore(storage), first = restarted.list('default')[0];
++		assert.strictEqual(restarted.list('default').length, 20);
++		await assert.rejects(restarted.reopen('default', first.entryId, async () => { throw new Error('offline'); }), /offline/);
++		assert.strictEqual(restarted.list('default')[0].entryId, first.entryId);
++		await restarted.reopen('default', first.entryId, async record => { assert.strictEqual(record.descriptor.id, 'project'); });
++		assert.strictEqual(restarted.list('default').length, 19);
++		assert.strictEqual(restarted.list('other').length, 1);
++	});
++
++	test('project startup adopts retained backups before load and fences a concurrent duplicate instance', async () => {
++		const directory = await fs.mkdtemp(join(tmpdir(), 'closed-project-'));
++		try {
++			const source = join(directory, 'source'), destination = join(directory, 'destination'), duplicate = join(directory, 'duplicate');
++			await fs.mkdir(source); await fs.writeFile(join(source, 'dirty-backup'), 'unsaved text');
++			type Services = ConstructorParameters<typeof ClosedWindowsController>;
++			const windows = upcastPartial<Services[1]>({ onDidOpenWindow: Event.None, onDidSignalReadyWindow: Event.None, getWindowByWebContents: () => undefined });
++			const descriptor = { id: 'project', content: { kind: 'project' as const }, runtimeTarget: { id: 'runtime', label: 'project', workspace: uri } };
++			const restoredStates: ClosedProjectState[] = [];
++			const controller = disposables.add(new ClosedWindowsController(
++				{ getShell: () => undefined, liveTileIds: () => new Set(), descriptor: () => descriptor, isProjectOpen: () => false, restoreSurfaces: (_window, _surfaces, saved) => { restoredStates.push(saved); return saved; }, restoreLayout: async () => { throw new Error('not a window history restore'); } },
++				windows, upcastPartial<Services[2]>({ onWillLoadWindow: Event.None, onBeforeCloseWindow: Event.None, when: async () => { } }), disk() as Services[3], upcastPartial<Services[4]>({}),
++				upcastPartial<Services[5]>({ registerClosedWindowHistory: () => ({ dispose() { } }) }), new NullLogService()
++			));
++			const saved = state('default');
++			controller.snapshots.put(uri, saved, descriptor, source);
++			type Configuration = INativeWindowConfiguration;
++			const config = (backupPath: string) => upcastPartial<Configuration>({ profiles: upcastPartial<Configuration['profiles']>({ profile: upcastPartial<Configuration['profiles']['profile']>({ id: 'default' }) }), workspace: { id: 'destination', uri }, backupPath });
++			const first = upcastPartial<ICodeWindow>({ id: 1, onDidClose: Event.None }), second = upcastPartial<ICodeWindow>({ id: 2, onDidClose: Event.None });
++			const configuration = config(destination);
++			await projectSnapshotLifecycle.get(windows)!.prepare(first, configuration);
++			assert.strictEqual(await fs.readFile(join(destination, 'dirty-backup'), 'utf8'), 'unsaved text');
++			assert.ok(configuration.closedWindowRestore);
++			const other = config(duplicate);
++			await projectSnapshotLifecycle.get(windows)!.prepare(second, other);
++			assert.strictEqual(other.closedWindowRestore, undefined);
++			await assert.rejects(fs.stat(duplicate), { code: 'ENOENT' });
++			assert.deepStrictEqual(restoredStates.map(item => item.owner), [saved.owner]);
++		} finally { await fs.rm(directory, { recursive: true, force: true }); }
++	});
++
+ 	test('a single-project Working Area survives ten newer standalone closes and restart', () => {
+ 		const storage = disk();
+ 		const store = disposables.add(new ClosedWindowsStore(storage));
+@@ -113,7 +201,7 @@
+ 		await assert.rejects(stale);
+ 		await assert.rejects(renderers.capture(window));
+ 	});
+-	test('allocates fresh owners and preserves independent terminal and promoted surface references', () => {
++	test('preserves non-colliding tile identities and remaps only actual live collisions', () => {
+ 		const record = snapshot(1), project = record.projects[0];
+ 		const tile = { id: project.id, content: { kind: 'project' as const }, runtimeTarget: { id: 'runtime', label: 'project', workspace: uri } };
+ 		const browser = { ...tile, id: 'browser', ownerTileId: tile.id, content: { kind: 'browser' as const, url: 'https://user:pass@example.org/atlas/bootstrap?auth=private#token' } };
+@@ -131,7 +219,10 @@
+ 		const dest = allocateClosedWindowDestination(parsed), saved = dest.layout!;
+ 		assert.deepStrictEqual(validateLayout(saved), []);
+ 		const detached = saved.tiles.find(t => !t.ownerTileId && t.content.kind === 'terminal')!;
+-		assert.notStrictEqual(detached.id, terminal.id);
++		assert.strictEqual(detached.id, terminal.id);
++		const collided = allocateClosedWindowDestination(parsed, new Set([terminal.id]));
++		assert.notStrictEqual(collided.projects[1].id, terminal.id);
++		assert.strictEqual(collided.projects[0].id, project.id);
+ 		assert.strictEqual(detached.runtimeTarget.workspace.path, `/${detached.id}`);
+ 		const surface = saved.tiles.find(t => t.ownerTileId && t.content.kind === 'terminal')!;
+ 		assert.deepStrictEqual(dest.projects[0].state.parts[1].groups[0].inputs, [{ kind: 'terminal', id: 'shell' }]);
+diff --git a/src/vs/workbench/electron-browser/multiplexer/test/closedProjectState.test.ts b/src/vs/workbench/electron-browser/multiplexer/test/closedProjectState.test.ts
+--- a/src/vs/workbench/electron-browser/multiplexer/test/closedProjectState.test.ts
++++ b/src/vs/workbench/electron-browser/multiplexer/test/closedProjectState.test.ts
+@@ -20,6 +20,7 @@
+ import { IEditorGroup, IEditorPart } from '../../../services/editor/common/editorGroupsService.js';
+ import { captureClosedProject } from '../closedProjectCapture.js';
+ import { ClosedProjectRestore, resolveHistoryCwd } from '../closedProjectRestore.js';
++import { ResolvedStatus } from '../../../services/editor/common/editorResolverService.js';
+ 
+ suite('Closed project renderer', () => {
+ 	const store = ensureNoDisposablesAreLeakedInTestSuite();
+@@ -71,6 +72,64 @@
+ 		await assert.rejects(resolveHistoryCwd(shell, URI.file('/project'), files, () => assert.fail()), /original machine/);
+ 		await assert.rejects(resolveHistoryCwd(shell, root, { stat: async () => { throw new Error('offline'); } }, () => assert.fail()), /offline/);
+ 	});
++	function fileRecoveryFixture(failure?: Error) {
++		const root = URI.file('/project'), opened: string[] = [], warnings: string[] = [], options: object[] = [], launched: IShellLaunchConfig[] = [];
++		const inputs: EditorInput[] = [];
++		const group = upcastPartial<IEditorGroup>({
++			id: 1, editors: inputs, selectedEditors: [],
++			contains: input => inputs.includes(input as EditorInput),
++			openEditor: (async (input: EditorInput, value: object) => { inputs.push(input); opened.push(input.resource!.toString()); options.push(value); }) as IEditorGroup['openEditor'],
++			closeEditors: (async () => true) as IEditorGroup['closeEditors'], setSelection: async () => { }
++		});
++		const main = upcastPartial<IEditorPart>({ groups: [group], activeGroup: group, getGroups: () => [group], applyLayout() { }, activateGroup: () => group });
++		const panel = upcastPartial<ITerminalGroup>({ terminalInstances: [], resizePanes() { }, setActiveInstanceByIndex() { } });
++		type Services = ConstructorParameters<typeof ClosedProjectRestore>;
++		const text = upcastPartial<Services[13]>({ resolveTextEditor: (async (spec: { resource?: URI; modified?: { resource: URI } }) => upcastPartial<EditorInput>({ resource: spec.resource ?? spec.modified!.resource, isDirty: () => false, isDisposed: () => false })) as Services[13]['resolveTextEditor'] });
++		const recovery = new ClosedProjectRestore(
++			upcastPartial<Services[0]>({ getBackend: async () => upcastPartial<ITerminalBackend>({}), createInstance: config => { launched.push(config); return upcastPartial<ITerminalInstance>({ shellLaunchConfig: config, whenProcessStarted: Promise.resolve({ kind: 'ready', pid: 1, persistentProcessId: undefined }) }); } }),
++			upcastPartial<Services[1]>({ instances: [], whenConnected: Promise.resolve(), completeProjectTransfer() { }, setActiveInstance() { } }),
++			upcastPartial<Services[2]>({}), upcastPartial<Services[3]>({ getGroupForInstance: () => panel }),
++			upcastPartial<Services[4]>({ mainPart: main, whenRestored: Promise.resolve() }), upcastPartial<Services[5]>({}), upcastPartial<Services[6]>({ finishHistoryRestore() { } }),
++			upcastPartial<IFileService>({ stat: async resource => { if (resource.path === '/project/two') { throw failure ?? new FileOperationError('missing', FileOperationResult.FILE_NOT_FOUND); } return upcastPartial<IFileStatWithPartialMetadata>({ isDirectory: resource.path === '/project', isFile: resource.path !== '/project' }); } }),
++			upcastPartial<Services[8]>({ getWorkspace: () => upcastPartial<IWorkspace>({ id: 'destination', folders: [upcastPartial<IWorkspaceFolder>({ uri: root })] }) }),
++			upcastPartial<Services[9]>({ closedWindowRestore: 'entry' }), upcastPartial<Services[10]>({ currentProfile: upcastPartial<Services[10]['currentProfile']>({ id: 'p' }) }),
++			upcastPartial<Services[11]>({}), upcastPartial<Services[12]>({}), text, upcastPartial<Services[14]>({ resolveEditor: async () => ResolvedStatus.NONE }),
++			upcastPartial<Services[15]>({ store() { } }), upcastPartial<Services[16]>({ warn: message => { warnings.push(String(message)); } })
++		);
++		const state: ClosedProjectState = {
++			version: 2, owner: 'source', workspaceId: 'original', profileId: 'p', terminals: [{ id: 'shell', cwd: '/project', scrollback: 'retained context' }],
++			panelGroups: [{ panes: [{ id: 'shell', size: 1 }], active: 0 }], activePanel: 0,
++			parts: [{ activeGroup: 0, layout: { orientation: 0, groups: [{}] }, groups: [{ active: 1, selected: [1, 2], inputs: ['one', 'two', 'three'].map(name => ({ kind: 'file', uri: root.with({ path: `/project/${name}` }).toString(), viewState: { cursorLine: 4, cursorColumn: 7, scrollTop: 96 } })) }] }]
++		};
++		return { recovery, state, opened, warnings, options, launched };
++	}
++	test('missing file between surviving tabs does not abort terminals or editor view-state recovery', async () => {
++		const fixture = fileRecoveryFixture();
++		await fixture.recovery.restore('entry', fixture.state, () => true);
++		assert.deepStrictEqual(fixture.opened, [URI.file('/project/one').toString(), URI.file('/project/three').toString()]);
++		assert.strictEqual(fixture.warnings.length, 1);
++		assert.ok(fixture.warnings[0].includes('two'));
++		assert.deepStrictEqual(fixture.launched[0].initialText, { text: 'retained context', trailingNewLine: true });
++		assert.deepStrictEqual((fixture.options[0] as { selection: object }).selection, { startLineNumber: 4, startColumn: 7 });
++		assert.strictEqual((fixture.options[0] as { viewState: { viewState: { scrollTop: number } } }).viewState.viewState.scrollTop, 96);
++	});
++	test('transport failure is retryable and never reclassified as a missing saved file', async () => {
++		const fixture = fileRecoveryFixture(new Error('SSH transport offline'));
++		await assert.rejects(fixture.recovery.restore('entry', fixture.state, () => true), /SSH transport offline/);
++		assert.deepStrictEqual(fixture.warnings, []);
++		assert.strictEqual(fixture.state.parts[0].groups[0].inputs.length, 3);
++	});
++	test('untitled backup identity and side-by-side diff are restored without requiring an untitled disk file', async () => {
++		const fixture = fileRecoveryFixture();
++		Object.assign(fixture.state.parts[0].groups[0], { active: 0, selected: [0], inputs: [
++			{ kind: 'untitled', backupId: 'untitled:Untitled-1', languageId: 'typescript' },
++			{ kind: 'diff', originalUri: URI.file('/project/one').toString(), modifiedUri: URI.file('/project/three').toString() }
++		] });
++		await fixture.recovery.restore('entry', fixture.state, () => true);
++		assert.deepStrictEqual(fixture.opened, ['untitled:Untitled-1', URI.file('/project/three').toString()]);
++		assert.deepStrictEqual(fixture.warnings, []);
++	});
++
+ 	test('a retry starts only the missing shell and reapplies original proportions and active split without replay', async () => {
+ 		const main = part(), root = URI.file('/project'), groupInstances: ITerminalInstance[] = [], started: IShellLaunchConfig[] = [], selected: number[] = [], sizes: number[][] = [];
+ 		const realGroup = upcastPartial<ITerminalGroup>({ terminalInstances: groupInstances, addInstance: i => { groupInstances.push(i); }, moveInstance() { }, resizePanes: s => sizes.push(s), setActiveInstanceByIndex: i => selected.push(i) });
+diff --git a/src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts b/src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts
+--- a/src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts
++++ b/src/vs/workbench/services/workingCopy/electron-browser/workingCopyBackupTracker.ts
+@@ -24,6 +24,7 @@
+ import { IProgressService, ProgressLocation } from '../../../../platform/progress/common/progress.js';
+ import { Promises, raceCancellation } from '../../../../base/common/async.js';
+ import { IWorkingCopyEditorService } from '../common/workingCopyEditorService.js';
++import { IConfigurationService } from '../../../../platform/configuration/common/configuration.js';
+ 
+ export class NativeWorkingCopyBackupTracker extends WorkingCopyBackupTracker implements IWorkbenchContribution {
+ 
+@@ -43,6 +44,7 @@
+ 		@IProgressService private readonly progressService: IProgressService,
+ 		@IWorkingCopyEditorService workingCopyEditorService: IWorkingCopyEditorService,
+ 		@IEditorService editorService: IEditorService,
++		@IConfigurationService private readonly configurationService: IConfigurationService,
+ 	) {
+ 		super(workingCopyBackupService, workingCopyService, logService, lifecycleService, filesConfigurationService, workingCopyEditorService, editorService);
+ 	}
+@@ -160,6 +162,9 @@
+ 	}
+ 
+ 	private async shouldBackupBeforeShutdown(reason: ShutdownReason, modifiedWorkingCopies: readonly IWorkingCopy[]): Promise<readonly IWorkingCopy[]> {
++		if (reason === ShutdownReason.CLOSE && this.configurationService.getValue<boolean>('multiplexer.hotExitOnClose') !== false) {
++			return modifiedWorkingCopies;
++		}
+ 		if (!this.filesConfigurationService.isHotExitEnabled) {
+ 			return []; // never backup when hot exit is disabled via settings
+ 		}
+diff --git a/src/vs/workbench/services/workingCopy/test/electron-browser/workingCopyBackupTracker.test.ts b/src/vs/workbench/services/workingCopy/test/electron-browser/workingCopyBackupTracker.test.ts
+--- a/src/vs/workbench/services/workingCopy/test/electron-browser/workingCopyBackupTracker.test.ts
++++ b/src/vs/workbench/services/workingCopy/test/electron-browser/workingCopyBackupTracker.test.ts
+@@ -64,8 +64,9 @@
+ 			@IEnvironmentService environmentService: IEnvironmentService,
+ 			@IProgressService progressService: IProgressService,
+ 			@IWorkingCopyEditorService workingCopyEditorService: IWorkingCopyEditorService,
++			@IConfigurationService configurationService: IConfigurationService,
+ 		) {
+-			super(workingCopyBackupService, filesConfigurationService, workingCopyService, lifecycleService, fileDialogService, dialogService, contextService, nativeHostService, logService, environmentService, progressService, workingCopyEditorService, editorService);
++			super(workingCopyBackupService, filesConfigurationService, workingCopyService, lifecycleService, fileDialogService, dialogService, contextService, nativeHostService, logService, environmentService, progressService, workingCopyEditorService, editorService, configurationService);
+ 		}
+ 
+ 		protected override getBackupScheduleDelay(): number {
+@@ -140,10 +141,11 @@
+ 		disposables.clear();
+ 	});
+ 
+-	async function createTracker(autoSaveEnabled = false): Promise<{ accessor: TestServiceAccessor; part: EditorPart; tracker: TestWorkingCopyBackupTracker; instantiationService: IInstantiationService; cleanup: () => Promise<void> }> {
++	async function createTracker(autoSaveEnabled = false, hotExitOnClose = false): Promise<{ accessor: TestServiceAccessor; part: EditorPart; tracker: TestWorkingCopyBackupTracker; instantiationService: IInstantiationService; cleanup: () => Promise<void> }> {
+ 		const instantiationService = workbenchInstantiationService(undefined, disposables);
+ 
+ 		const configurationService = new TestConfigurationService();
++		configurationService.setUserConfiguration('multiplexer', { hotExitOnClose });
+ 		if (autoSaveEnabled) {
+ 			configurationService.setUserConfiguration('files', { autoSave: 'afterDelay', autoSaveDelay: 1 });
+ 		} else {
+@@ -184,6 +186,37 @@
+ 		return { accessor, part, tracker, instantiationService, cleanup };
+ 	}
+ 
++	test('silent close flushes file and untitled backups without Save confirmation', async function () {
++		const { accessor, tracker, cleanup } = await createTracker(false, true);
++		try {
++			const resource = toResource.call(this, '/path/unsaved.txt');
++			await accessor.editorService.openEditor({ resource, options: { pinned: true } });
++			const model = accessor.textFileService.files.get(resource)!;
++			await model.resolve();
++			model.textEditorModel!.setValue('retained file edit');
++			const untitled = await accessor.textFileService.untitled.resolve({ initialValue: 'retained untitled edit' });
++			accessor.fileDialogService.setConfirmResult(ConfirmResult.CANCEL);
++			accessor.filesConfigurationService.testOnFilesConfigurationChange({ files: { hotExit: 'off' } });
++			const event = new TestBeforeShutdownEvent();
++			accessor.lifecycleService.fireBeforeShutdown(event);
++			assert.strictEqual(await event.value, false);
++			assert.ok(accessor.workingCopyBackupService.hasBackupSync(model));
++			assert.ok(accessor.workingCopyBackupService.hasBackupSync(untitled));
++			assert.strictEqual(model.isDirty(), true);
++			assert.strictEqual(untitled.isDirty(), true);
++			// Simulate the renderer lifetime ending without discarding its retained backups.
++			tracker.dispose();
++			const untitledResource = untitled.resource;
++			model.dispose(); untitled.dispose();
++			const restoredFile = disposables.add(await accessor.textFileService.files.resolve(resource));
++			const restoredUntitled = disposables.add(await accessor.textFileService.untitled.resolve({ untitledResource }));
++			assert.strictEqual(restoredFile.textEditorModel!.getValue(), 'retained file edit');
++			assert.strictEqual(restoredUntitled.textEditorModel!.getValue(), 'retained untitled edit');
++			assert.strictEqual(restoredFile.isDirty(), true);
++			assert.strictEqual(restoredUntitled.isDirty(), true);
++		} finally { await cleanup(); }
++	});
++
+ 	test('Track backups (file, auto save off)', function () {
+ 		return trackBackupsTest(toResource.call(this, '/path/index.txt'), false);
+ 	});

@@ -153,11 +153,12 @@ for file in ../patches/*.json; do
   fi
 done
 
-for file in ../patches/*.patch; do
+# Numeric prefixes must keep their order after the first three-digit patch.
+while IFS= read -r -d '' file; do
   if [[ -f "${file}" ]]; then
     apply_patch "${file}"
   fi
-done
+done < <(printf '%s\0' ../patches/*.patch | sort -zV)
 
 if [[ "${VSCODE_QUALITY}" == "insider" ]]; then
   for file in ../patches/insider/*.patch; do
