@@ -2490,7 +2490,7 @@ diff --git a/src/vs/workbench/contrib/terminal/browser/terminalAgentResume.ts b/
  
  		return true;
 diff --git a/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
-index 60556ac..a3dfccd 100644
+index 60556ac..9734939 100644
 --- a/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
 +++ b/src/vs/workbench/contrib/terminal/browser/terminalAttentionService.ts
 @@ -4,6 +4,8 @@
@@ -2684,7 +2684,7 @@ index 60556ac..a3dfccd 100644
 +			const response = await backend.executeAgentSessionCommand(command);
 +			if (response.exitCode !== 0) { return { ...result, ok: false, writable: false, reason: 'takeover_failed' }; }
 +			// Wait briefly for the async PTY OSC 6337 writable=1 acknowledgement before returning.
-+			if (instance.agentSessionBinding?.writable !== true && !instance.isDisposed) {
++			if (instance.agentSessionBinding?.writable !== true && !instance.isDisposed && instance.onDidChangeAgentBinding) {
 +				await new Promise<void>(resolve => {
 +					let settled = false;
 +					const done = () => {
@@ -2695,7 +2695,7 @@ index 60556ac..a3dfccd 100644
 +						resolve();
 +					};
 +					const timer = setTimeout(done, 1500);
-+					const listener = instance.onDidChangeAgentSessionBinding(next => {
++					const listener = instance.onDidChangeAgentBinding!(next => {
 +						if (next?.sessionId.toLowerCase() === binding.sessionId.toLowerCase() && next.writable === true) {
 +							done();
 +						}
