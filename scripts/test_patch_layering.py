@@ -39,6 +39,7 @@ CUSTOM_PATCHES = [
     PATCHES_DIR / "98-working-area-machine-tint.patch",
     PATCHES_DIR / "99-working-area-compact-sashes.patch",
     PATCHES_DIR / "windows" / "92-build-nls-bounded-reads.patch",
+    PATCHES_DIR / "100-session-aware-window-project-recovery.patch",
 ]
 
 
@@ -220,7 +221,7 @@ class PatchLayeringApplyTests(unittest.TestCase):
 
     def test_windows_insider_patch_sequence_applies_cleanly_and_matches_custom_vscode_files(self) -> None:
         patch_files = (
-            sorted(PATCHES_DIR.glob("*.patch"))
+            sorted(PATCHES_DIR.glob("*.patch"), key=lambda path: int(path.name.split("-", 1)[0]) if path.name.split("-", 1)[0].isdigit() else 0)
             + sorted((PATCHES_DIR / "insider").glob("*.patch"))
             + sorted((PATCHES_DIR / "windows").glob("*.patch"))
             + sorted((PATCHES_DIR / "user").glob("*.patch"))
@@ -243,7 +244,7 @@ class PatchLayeringApplyTests(unittest.TestCase):
 
     def test_linux_insider_patch_sequence_applies_cleanly(self) -> None:
         patch_files = (
-            sorted(PATCHES_DIR.glob("*.patch"))
+            sorted(PATCHES_DIR.glob("*.patch"), key=lambda path: int(path.name.split("-", 1)[0]) if path.name.split("-", 1)[0].isdigit() else 0)
             + sorted((PATCHES_DIR / "insider").glob("*.patch"))
             + sorted((PATCHES_DIR / "linux").glob("*.patch"))
             + sorted((PATCHES_DIR / "user").glob("*.patch"))
