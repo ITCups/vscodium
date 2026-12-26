@@ -124,5 +124,5 @@ Peer session `fdc65d22-c1aa-46e4-852c-aaaeb25f7353` on `itcupsserver` (linked vi
 | 02 | [VSCodium Window, Closed-Tile & Per-Project Snapshot Persistence]([IN-PROGRESS]_phase02_vscodium-window-tile-and-scrollback-persistence.md) | in progress |
 | 03 | [VSCodium Liveness-First Agent Recovery, Detached Auto-Attach & Bridge v2](phase03_vscodium-agent-recovery-and-external-protocol.md) | pending |
 | 04 | [Agent Tracker Universal Session Editor-Open & Closed-Editor Relay]([IN-PROGRESS]_phase04_agent-tracker-universal-editor-open-and-relay.md) | in progress |
-| 05 | [Project Hub Working Area Session Routing, Start Page Recovery & CLI Parity]([IN-PROGRESS]_phase05_project-hub-routing-start-page-and-cli.md) | in progress |
+| 05 | [Project Hub Working Area Session Routing, Start Page Recovery & CLI Parity]([COMPLETED]_phase05_project-hub-routing-start-page-and-cli.md) | done |
 | 06 | [Hub Notifier Cold-Start Bridge v2, Session-Aware Open & Mobile Relay]([IN-PROGRESS]_phase06_hub-notifier-cold-start-bridge-and-mobile-relay.md) | in progress |
