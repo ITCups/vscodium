@@ -125,4 +125,4 @@ Peer session `fdc65d22-c1aa-46e4-852c-aaaeb25f7353` on `itcupsserver` (linked vi
 | 03 | [VSCodium Liveness-First Agent Recovery, Detached Auto-Attach & Bridge v2]([IN-PROGRESS]_phase03_vscodium-agent-recovery-and-external-protocol.md) | in progress |
 | 04 | [Agent Tracker Universal Session Editor-Open & Closed-Editor Relay]([COMPLETED]_phase04_agent-tracker-universal-editor-open-and-relay.md) | done |
 | 05 | [Project Hub Working Area Session Routing, Start Page Recovery & CLI Parity]([COMPLETED]_phase05_project-hub-routing-start-page-and-cli.md) | done |
-| 06 | [Hub Notifier Cold-Start Bridge v2, Session-Aware Open & Mobile Relay]([IN-PROGRESS]_phase06_hub-notifier-cold-start-bridge-and-mobile-relay.md) | in progress |
+| 06 | [Hub Notifier Cold-Start Bridge v2, Session-Aware Open & Mobile Relay]([COMPLETED]_phase06_hub-notifier-cold-start-bridge-and-mobile-relay.md) | done |
